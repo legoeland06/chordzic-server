@@ -124,7 +124,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | POST | `/navig-click-start` / `/navig-click-stop` | Métronome en mode navigation |
 | POST | `/navig-play` | Lecture navigation (double canaux) |
 | POST | `/navig-play-midi` / `/navig-stop-midi` | Lecture MIDI de toutes les pistes (`exclude_channel` = play-along REC, `rec_after_beats` = décompte intégré avant l'enregistrement) |
-| POST | `/save` · GET `/grilles` · DELETE `/grilles/:name` | Persistance des grilles |
+| POST | `/save` · GET `/grilles` · GET/DELETE `/grilles/:name` | Persistance des grilles — `/grilles` = liste LÉGÈRE (métadonnées, sans le contenu) ; `/grilles/:name` = document complet (chargé au clic par le frontend) |
 
 ## Tracks MIDI par défaut
 
@@ -155,7 +155,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `samples.rs` — échantillons, recadrage sur la grille
 - `click.rs` — métronome
 - `dsp.rs` — traitement audio
-- `grilles.rs` — persistance des grilles
+- `grilles.rs` — persistance des grilles (fichiers JSON dans `~/ChordZIC/grilles/`, liste légère + chargement complet, suppression)
 
 ## Dépendances principales
 
@@ -173,12 +173,28 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-129 tests : parseur d'accords, patterns, walking bass, ticks SMF, entrée live
+143 tests : parseur d'accords, patterns, walking bass, ticks SMF, entrée live
 (ordre d'arrivée), écho MIDI, program change, enregistrement MIDI, TTS
 (serveur Piper factice), presets Surge (scan ≥ 600, best-of, résolution de
-chemins), SoundFonts, normalisation anti-saturation.
+chemins), SoundFonts, normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **v2.7.6 (23/08/2026)** — 🗄️ `GET /grilles` en liste légère (métadonnées +
+début de grille, sans les pianoNotes/tracks) + nouveau `GET /grilles/:name`
+(contenu complet) — le Load n'envoie plus des Mo de notes à chaque ouverture
+de la liste. Nettoyage : suppression du code mort (`set_preset`/`Cmd::SetPreset`,
+`LiveSource::from_str` hors tests, `Engine::label`), modules de test `render.rs`
+mis sous `#[cfg(test)]`, 0 warning de compilation.
+- **v2.7.5 (23/08/2026)** — 🐛 Repeat [L, R[ : le thread de lecture MIDI serveur
+  bouclait déjà l'intervalle correctement (tests réels start_at avec L/R) —
+  le correctif de cohérence (1er passage tronqué à R) était côté lecture Audio.
+- **v2.7.4 (23/08/2026)** — 🎵 Walking bass enrichi : accord complet passé à la
+  ligne (tierce/quinte/septième/neuvième), `detect_key` (tonalité par score des
+  24 gammes), approches diatoniques, tierce/septième placées sous la fondamentale,
+  runs sur accords multipliés (xN) avec ligne continue ; `/live-input` renvoie
+  `device: null` sans clavier (le serveur ne s'écoute plus lui-même) ; CC120/123
+  reçus vidés de `active`.
 
 - **v2.7.3 (21/08/2026)** — 🎸 Moteur live multi-source (thru / Surge XT → audio
   USB → haut-parleurs du Roland / FluidSynth) + rendu par piste (SFZ, presets

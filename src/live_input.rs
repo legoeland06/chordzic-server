@@ -155,7 +155,7 @@ pub enum OutputTarget {
     Fluid,
 }
 
-pub fn monitor_output_target(mpe: &MpeState, echo: &EchoConfig) -> OutputTarget {
+pub fn monitor_output_target(mpe: &MpeState, _echo: &EchoConfig) -> OutputTarget {
     if mpe.enabled && mpe.target == mpe::MpeTarget::Fluid {
         return OutputTarget::Fluid;
     }

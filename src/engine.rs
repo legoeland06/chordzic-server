@@ -43,15 +43,7 @@ pub enum Engine {
 }
 
 impl Engine {
-    /// Nom lisible du moteur (pour les logs/réponses).
-    pub fn label(&self) -> &str {
-        match self {
-            Engine::FluidSynth => "fluidsynth",
-            Engine::Sfz(_) => "sfz",
-            Engine::Vst3(_) => "vst3",
-            Engine::Sf2(_) => "sf2",
-        }
-    }
+    // (pas de méthode : l'étiquette de moteur est gérée par les réponses HTTP)
 }
 
 /// Résout le binaire sfizz_render : PATH d'abord, puis `~/.local/bin`.

@@ -1389,6 +1389,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 mod tests_courtes {
     use super::*;
 
@@ -1513,6 +1514,7 @@ mod tests_courtes {
     }
 }
 
+#[cfg(test)]
 mod tests_triolets {
     use super::*;
 
@@ -1566,7 +1568,6 @@ mod tests_triolets {
                             _ => 2,
                         };
                         let ch = status & 0x0f;
-                        let d1 = smf[i];
                         let d2 = if nbytes == 2 { smf[i + 1] } else { 0 };
                         i += nbytes;
                         running = Some(status);

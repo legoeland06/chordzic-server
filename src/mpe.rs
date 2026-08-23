@@ -129,6 +129,8 @@ impl Default for MpeState {
 
 impl MpeState {
     /// Vrai si l'état est neutre (rien à envoyer de particulier).
+    /// (utilisé par les tests : vérification du reset)
+    #[cfg(test)]
     pub fn is_neutral(&self) -> bool {
         self.bend == BEND_CENTER && self.pressure == 0 && self.timbre == TIMBRE_CENTER
     }

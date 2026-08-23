@@ -18,8 +18,8 @@
 //!
 //! `cpal::Stream` n'est PAS `Send` (pointeur ALSA) → il vit sur un thread
 //! moteur dédié (« vst3-live »), qui reçoit les commandes (start / stop /
-//! set_preset) par canal et garde le stream + l'hôte VST3 dans sa boucle.
-//! Le plugin (`Plugin` est `Send`) est déposé dans l'état partagé : le
+//! changement de preset) par canal et garde le stream + l'hôte VST3 dans sa
+//! boucle. Le plugin (`Plugin` est `Send`) est déposé dans l'état partagé : le
 //! callback audio (thread ALSA) le verrouille en `try_lock` (zéro blocage
 //! du thread RT), les routes HTTP en `lock` normal pour changer de preset.
 
@@ -40,7 +40,6 @@ pub const LIVE_BUFFER: usize = 256;
 /// Commande envoyée au thread moteur (chaque commande attend sa réponse).
 enum Cmd {
     Start { preset: String, reply: Sender<Result<(), String>> },
-    SetPreset { preset: String, reply: Sender<Result<(), String>> },
     Stop { reply: Sender<()> },
 }
 
@@ -64,6 +63,8 @@ impl LiveSource {
         }
     }
 
+    /// Parse inverse de `as_str` — utilisé par les tests uniquement.
+    #[cfg(test)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "thru" => Some(LiveSource::Thru),
@@ -511,21 +512,6 @@ pub fn start(state: &Arc<Vst3LiveState>, preset_arg: &str) -> Result<(), String>
     res
 }
 
-/// Change le preset à chaud (moteur actif) — glitch audio bref possible.
-pub fn set_preset(state: &Arc<Vst3LiveState>, preset_arg: &str) -> Result<(), String> {
-    let (preset_path, preset_name) = resolve_preset(preset_arg)?;
-    let tx = engine_channel(state)?;
-    let (reply, rx) = mpsc::channel();
-    tx.send(Cmd::SetPreset { preset: preset_path.clone(), reply })
-        .map_err(|_| "Thread moteur arrêté".to_string())?;
-    let res = rx.recv().map_err(|_| "Thread moteur arrêté".to_string())?;
-    if res.is_ok() {
-        *state.preset_path.lock().unwrap() = Some(preset_path);
-        *state.preset_name.lock().unwrap() = Some(preset_name);
-    }
-    res
-}
-
 /// Arrête le moteur et libère le device audio (drop du stream sur le
 /// thread moteur). Sans effet si déjà arrêté.
 pub fn stop(state: &Arc<Vst3LiveState>) {
@@ -569,10 +555,6 @@ fn engine_loop(state: Arc<Vst3LiveState>, rx: Receiver<Cmd>) {
                 if res.is_ok() {
                     restart_delay = 1;
                 }
-                let _ = reply.send(res);
-            }
-            Ok(Cmd::SetPreset { preset, reply }) => {
-                let res = engine_set_preset(&state, &preset);
                 let _ = reply.send(res);
             }
             Ok(Cmd::Stop { reply }) => {

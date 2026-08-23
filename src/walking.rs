@@ -313,7 +313,7 @@ fn scale_notes(tonic: u8, minor: bool) -> [bool; 12] {
     let intervals: &[u8] = if minor { &[0, 2, 3, 5, 7, 8, 10] } else { &[0, 2, 4, 5, 7, 9, 11] };
     let mut s = [false; 12];
     for &i in intervals {
-        s[((tonic as usize + i as usize) % 12)] = true;
+        s[(tonic as usize + i as usize) % 12] = true;
     }
     s
 }

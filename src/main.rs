@@ -3895,7 +3895,7 @@ mod tests {
     async fn api_pads_upload_liste_service() {
         let app = build_app(test_state());
         // Upload d'un faux WAV (octets arbitraires — le serveur ne décode pas)
-        let mut rb = axum::http::Request::builder()
+        let rb = axum::http::Request::builder()
             .method("POST")
             .uri("/pad-sample")
             .header("content-type", "application/octet-stream")
@@ -3933,7 +3933,7 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST);
 
         // Extension refusée
-        let mut rb = axum::http::Request::builder()
+        let rb = axum::http::Request::builder()
             .method("POST")
             .uri("/pad-sample")
             .header("content-type", "application/octet-stream")
@@ -3998,7 +3998,7 @@ mod tests {
     #[tokio::test]
     async fn api_render_wav_section_locators_duree_exacte() {
         let app = build_app(test_state());
-        let mut rb = axum::http::Request::builder()
+        let rb = axum::http::Request::builder()
             .method("POST")
             .uri("/render-wav")
             .header("content-type", "application/json");

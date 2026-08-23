@@ -241,7 +241,7 @@ pub fn open_by_name(substr: &str) -> Option<MidiHandle> {
             if n.to_lowercase().contains(&substr.to_lowercase()) {
                 return mo.connect(&p[i], "chords-server-rs")
                     .ok()
-                    .map(|c| (Arc::new(Mutex::new(c))));
+                    .map(|c| Arc::new(Mutex::new(c)));
             }
         }
     }
