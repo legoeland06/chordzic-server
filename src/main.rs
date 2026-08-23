@@ -3113,7 +3113,7 @@ fn build_app(state: AppState) -> Router {
         .route("/navig-stop-midi", post(navig_stop_midi))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
-        .route("/grilles/:name", axum::routing::delete(grilles::delete_grille))
+        .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
         .layer(CorsLayer::permissive())
         .with_state(state);
 

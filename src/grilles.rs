@@ -122,7 +122,10 @@ pub async fn save_grille(Json(body): Json<Value>) -> impl IntoResponse {
 }
 
 // ─── GET /grilles ────────────────────────────────────────────────────────
-/// Liste toutes les grilles (contenu complet), triée par date décroissante.
+/// Liste toutes les grilles — LÉGÈRE (métadonnées + début de grille, SANS le
+/// contenu complet : pianoNotes/tracks peuvent peser des Mo). Le document
+/// complet est chargé au clic via GET /grilles/<nom>.
+/// Triée par date décroissante.
 pub async fn list_grilles() -> impl IntoResponse {
     let mut out: Vec<Value> = Vec::new();
 
@@ -141,20 +144,35 @@ pub async fn list_grilles() -> impl IntoResponse {
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
 
-            let mut obj: Value = fs::read_to_string(&path)
+            let obj: Value = fs::read_to_string(&path)
                 .ok()
                 .and_then(|c| serde_json::from_str(&c).ok())
                 .unwrap_or(Value::Null);
-
             if !obj.is_object() {
                 continue;
             }
-            if obj.get("name").and_then(|v| v.as_str()).is_none() {
-                obj["name"] = json!(file.trim_end_matches(".json"));
-            }
-            obj["file"] = json!(file);
-            obj["date"] = json!(mtime);
-            out.push(obj);
+            let name = obj
+                .get("name").and_then(|v| v.as_str())
+                .unwrap_or(file.trim_end_matches(".json"))
+                .to_string();
+            let tempo = obj.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+            let sig = obj.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let input = obj.get("input").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            // Début de grille pour l'aperçu de la liste (jamais le contenu complet)
+            let truncated: String = input.chars().take(120).collect();
+            let input_preview = if input.chars().count() > 120 {
+                format!("{truncated}…")
+            } else {
+                truncated
+            };
+            out.push(json!({
+                "file": file,
+                "date": mtime,
+                "name": name,
+                "tempo": tempo,
+                "sig": sig,
+                "input": input_preview,
+            }));
         }
     }
 
@@ -164,6 +182,43 @@ pub async fn list_grilles() -> impl IntoResponse {
     });
 
     (StatusCode::OK, Json(json!(out)))
+}
+
+// ─── GET /grilles/<nom> ──────────────────────────────────────────────────
+/// Charge UNE grille COMPLÈTE (contenu intégral : pistes, notes des piano
+/// rolls, réglages…) — appelé par le frontend au clic sur une grille.
+pub async fn get_grille(Path(name): Path<String>) -> impl IntoResponse {
+    let Some(safe) = secure_path_name(&name) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "nom invalide"})));
+    };
+    let path = grilles_dir().join(format!("{safe}.json"));
+    if !path.exists() {
+        return (StatusCode::NOT_FOUND, Json(json!({"ok": false, "error": "grille introuvable"})));
+    }
+    let mut obj: Value = match fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+    {
+        Some(o) => o,
+        None => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "fichier illisible"})));
+        }
+    };
+    if !obj.is_object() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"ok": false, "error": "fichier invalide"})));
+    }
+    if obj.get("name").and_then(|v| v.as_str()).is_none() {
+        obj["name"] = json!(safe);
+    }
+    obj["file"] = json!(format!("{safe}.json"));
+    let mtime = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    obj["date"] = json!(mtime);
+    (StatusCode::OK, Json(obj))
 }
 
 // ─── DELETE /grilles/<nom> ───────────────────────────────────────────────
