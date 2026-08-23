@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE};
-use crate::walking::{generate_walking_bass, is_minor, MIN_NOTE};
+use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key};
 
 /// Handle MIDI partagé entre threads — wrapping atomique de la connection midir.
 pub type MidiHandle = Arc<Mutex<MidiOutputConnection>>;
@@ -625,7 +625,21 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
         let walking = lc.walking.load(Ordering::Relaxed);
         let mv = lc.master_vol.load(Ordering::Relaxed);
 
+        // Tonalité détectée sur la séquence (approches diatoniques de la
+        // walking bass : montées/descentes de gamme).
+        let scale = detect_key(
+            &ev.iter().map(|e| notes_from_vec(&e.notes)).collect::<Vec<_>>(),
+        );
+
         let mut seed: u64 = 0; // Seed pour la walking bass (déterministe)
+        // Ligne de walking du run COURANT d'accords identiques (multiplication
+        // « 1:Fm7x8 ») : générée au début du run, elle couvre TOUTES ses
+        // mesures — déclarée ICI (au niveau de la boucle de lecture, PAS dans
+        // la boucle par entrée) pour persister entre les entrées du run.
+        // `run_offset` = position de l'entrée courante dans le run (0 = 1re
+        // mesure du run, 1 = 2e, …).
+        let mut walking_notes: Vec<u8> = Vec::new();
+        let mut run_offset: usize = 0;
 
         // ── Parcours de la grille d'accords ─────────────────────
         for (i, e) in ev.iter().enumerate() {
@@ -680,32 +694,62 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             let mut prev_bass_note: u8 = 0;
 
             // ── Walking bass ────────────────────────────────────
-            // Générer 4 notes de walking pour la mesure courante
-            let mut walking_notes: [u8; 4] = [root, root, root, root];
+            // Générer la ligne de walking pour la mesure courante. Les
+            // accords IDENTIQUES consécutifs (multiplication « 1:Fm7x8 »)
+            // forment un RUN : la ligne est générée sur toute sa longueur
+            // (fondamentale ancrée à la 1re mesure du run seulement) et
+            // chaque mesure du run joue sa portion de ligne — la fondamentale
+            // ne revient pas à chaque début de mesure.
             if walking && PAT_REGGAE != lc.pattern.load(Ordering::Relaxed) {
-                // Récupérer la fondamentale de l'accord suivant (ou du premier si dernier)
-                let next_root = if let Some(ne) = ev.get(i + 1) {
-                    let nv = notes_from_vec(&ne.notes);
-                    if !nv.is_empty() { nv[0] } else { root }
-                } else {
-                    if let Some(ne) = ev.get(0) {
+                // Mêmes notes que l'entrée précédente → milieu d'un run : la
+                // ligne a déjà été générée au début du run.
+                let same_prev = i > 0 && {
+                    let pm = notes_from_vec(&ev[i - 1].notes);
+                    !pm.is_empty() && pm == m
+                };
+                if !same_prev {
+                    // Début d'un run : compter les entrées identiques.
+                    let mut run = 1;
+                    while i + run < ev.len() {
+                        let nm = notes_from_vec(&ev[i + run].notes);
+                        if nm == m { run += 1 } else { break }
+                    }
+                    // Fondamentale de l'accord APRÈS le run (ou du premier si
+                    // le run va jusqu'au bout) — la règle normale reprend.
+                    let next_root = if let Some(ne) = ev.get(i + run) {
                         let nv = notes_from_vec(&ne.notes);
                         if !nv.is_empty() { nv[0] } else { root }
-                    } else { root }
-                };
-                walking_notes = generate_walking_bass(
-                    &m,
-                    next_root,
-                    seed,
-                    m.len() >= 2 && is_minor(&m[1..]),
-                );
-                seed = seed.wrapping_add(1);
+                    } else if let Some(ne) = ev.get(0) {
+                        let nv = notes_from_vec(&ne.notes);
+                        if !nv.is_empty() { nv[0] } else { root }
+                    } else { root };
+                    walking_notes = generate_walking_line(
+                        &m,
+                        next_root,
+                        run,
+                        seed,
+                        m.len() >= 2 && is_minor(&m[1..]),
+                        scale,
+                    );
+                    seed = seed.wrapping_add(run as u64);
+                    run_offset = 0;
+                } else {
+                    run_offset += 1;
+                }
             }
 
             // ── Jouer la première note de basse ─────────────────
             if !bass_mute {
                 let bvol = sc(vol_bass, mv);
-                let bass_note = if walking { walking_notes[0] } else { root };
+                // `.get()` + repli : JAMAIS de panique d'index (la ligne du
+                // run peut être absente en reggae, ou plus courte que prévu
+                // si la séquence change d'ordre de notes en cours de run) —
+                // le son ne doit jamais s'arrêter à cause d'un détail.
+                let bass_note = if walking {
+                    walking_notes.get(run_offset * 4).copied().unwrap_or(root)
+                } else {
+                    root
+                };
                 no_mv(c, ch_bass, bass_note, bvol, mv);
                 prev_bass_note = bass_note;
                 last_b_bass = 0;
@@ -763,7 +807,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let bvol = sc(vol_bass, mv);
                         let bass_note = if walking {
                             let bi = (beat % 4) as usize;
-                            walking_notes[bi]
+                            walking_notes.get(run_offset * 4 + bi).copied().unwrap_or(root)
                         } else {
                             root
                         };

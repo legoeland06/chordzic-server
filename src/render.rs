@@ -20,7 +20,7 @@
 use std::process::Command;
 use serde::Serialize;
 use crate::patterns::sc;
-use crate::walking::{is_minor as is_minor_chord, generate_walking_bass as walking_bass_notes};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -282,6 +282,10 @@ pub fn generate_notes(
     let mut out: Vec<CustomNote> = Vec::new();
     let mut abs_beats = 0.0f64;   // Position absolue en beats
     let mut seed: u64 = 0;        // Seed pour la walking bass
+    // Tonalité détectée sur la séquence entière (gammes majeures/mineures
+    // scorées par les notes des accords) — les approches de la walking bass
+    // deviennent DIATONIQUES (montées/descentes de gamme).
+    let scale = detect_key(notes_arrays);
 
     for (ci, notes) in notes_arrays.iter().enumerate() {
         // Nombre de temps que dure cet accord (4.0 = mesure complète)
@@ -331,45 +335,72 @@ pub fn generate_notes(
         // ── Basse — walking bass ou note tenue ──
         if !bass_mute {
             let bv = sc(bass_vol, 127);
-            if cfg.walking && chord.len() >= 1 {
-                let next_root = notes_arrays.get(ci + 1)
-                    .and_then(|n| n.first()).copied()
-                    .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
-                    .unwrap_or(bass_note);
-
-                let wb_notes = walking_bass_notes(
-                    &[bass_note, chord[0], chord.get(1).copied().unwrap_or(bass_note)],
-                    next_root, seed,
-                    is_minor_chord(&[bass_note, chord[0]]),
-                );
-                seed = seed.wrapping_add(1);
-
+            if cfg.walking && chord.len() >= 1 && !short_chord {
+                // ── Walking bass (mesures complètes) ──
                 // Durée identique au SMF historique : off 1 tick avant la
-                // note suivante (legato brisé). Dernière note : jusqu'à la
-                // fin de l'accord. Si la durée est négative (accord < 3
-                // temps), la note était inaudible dans l'ancien rendu → on
-                // ne l'émet pas (comportement identique).
-                // Accord < 1 temps : une seule note tenue sur bc (la walking
-                // complète déborderait sur l'accord suivant).
+                // note suivante (legato brisé). Dernière note du run :
+                // jusqu'à la fin du run.
                 let short = (TICKS_PER_BEAT as f64 - 1.0) / tpb;
-                let nb = if short_chord { 1 } else { 4 };
-                for (bi, &bn) in wb_notes.iter().enumerate().take(nb) {
-                    let dur = if short_chord {
-                        bc
-                    } else if bi < 3 {
-                        short
-                    } else {
-                        bc - 3.0
-                    };
-                    if dur > 0.0 {
-                        out.push(CustomNote {
-                            channel: CH_BASS, start_time: abs_beats + bi as f64,
-                            pitch: bn, duration: dur, velocity: bv,
-                        });
+
+                // Run d'accords IDENTIQUES consécutifs (multiplication
+                // « 1:Fm7x8 ») : la ligne de walking est générée sur la
+                // LONGUEUR TOTALE des répétitions — la fondamentale n'est
+                // ancrée qu'au temps 1 de la PREMIÈRE mesure du run, elle ne
+                // revient pas à chaque début de mesure. La règle normale
+                // (fondamentale + approche) reprend quand un accord différent
+                // arrive.
+                let mut run = 1;
+                while ci + run < notes_arrays.len() && notes_arrays[ci + run] == *notes {
+                    run += 1;
+                }
+                let is_run_start = ci == 0 || notes_arrays[ci] != notes_arrays[ci - 1];
+                if is_run_start {
+                    let next_root = notes_arrays.get(ci + run)
+                        .and_then(|n| n.first()).copied()
+                        .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
+                        .unwrap_or(bass_note);
+
+                    // Accord COMPLET (basse + toutes les notes) : le
+                    // vocabulaire de la ligne inclut tierce, quinte, septième,
+                    // neuvième… — la quinte n'est plus absente.
+                    let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
+                    chord_with_bass.push(bass_note);
+                    chord_with_bass.extend_from_slice(chord);
+                    let line = walking_line_notes(
+                        &chord_with_bass,
+                        next_root, run, seed,
+                        is_minor_chord(&[bass_note, chord[0]]),
+                        scale,
+                    );
+                    seed = seed.wrapping_add(run as u64);
+
+                    let total_run_beats: f64 = (ci..ci + run)
+                        .map(|k| beats.get(k).copied().unwrap_or(4.0))
+                        .sum();
+                    for (bi, &bn) in line.iter().enumerate() {
+                        let dur = if bi == line.len() - 1 {
+                            total_run_beats - bi as f64
+                        } else if bi % 4 == 3 {
+                            // Dernière note de chaque mesure : tient jusqu'au
+                            // temps 1 de la mesure suivante (SMF historique).
+                            (beats.get(ci + bi / 4).copied().unwrap_or(4.0) - 3.0).max(0.0)
+                        } else {
+                            short
+                        };
+                        if dur > 0.0 {
+                            out.push(CustomNote {
+                                channel: CH_BASS, start_time: abs_beats + bi as f64,
+                                pitch: bn, duration: dur, velocity: bv,
+                            });
+                        }
                     }
                 }
+                // Entrées au milieu d'un run : la basse a déjà été générée
+                // par le début du run (la ligne couvre toutes les mesures).
             } else {
-                // Note tenue de basse sur toute la durée
+                // Note tenue de basse sur toute la durée (walking off, accord
+                // < 1 temps ou sans chord tones — 1 note = la fondamentale,
+                // identique à l'ancien comportement walking court).
                 out.push(CustomNote {
                     channel: CH_BASS, start_time: abs_beats, pitch: bass_note,
                     duration: bc, velocity: bv,
@@ -1418,6 +1449,52 @@ mod tests_courtes {
         assert!(out.iter().any(|n| n.channel == CH_DRUMS), "drums doivent jouer");
         assert!(out.iter().all(|n| n.start_time + n.duration <= 1.0 / 3.0 + 1e-9),
             "aucune note ne doit déborder de l'accord (12:)");
+    }
+
+    /// Walking bass sur un RUN d'accords identiques (multiplication
+    /// « 1:Fm7x8 ») : la fondamentale n'est ancrée qu'au début du run — elle
+    /// ne revient PAS à chaque début de mesure ; la règle normale
+    /// (fondamentale au temps 1) reprend quand un accord différent arrive.
+    #[test]
+    fn walking_run_multiplication_sans_fondamentale_a_chaque_mesure() {
+        let cfg = cfg_test(); // walking: true
+        // 3 × Fm7 (basse F=41, chord tones Ab C Eb → clamp 36/39/44) puis
+        // Cm7 (basse C=36) — l'accord change → règle normale.
+        let notes_arrays = vec![
+            vec![41, 44, 48, 51],
+            vec![41, 44, 48, 51],
+            vec![41, 44, 48, 51],
+            vec![36, 39, 43, 46],
+        ];
+        let beats = vec![4.0, 4.0, 4.0, 4.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        // 3 mesures × 4 notes + 1 mesure × 4 notes = 16 notes de basse
+        assert_eq!(basses.len(), 16, "4 mesures × 4 notes de walking");
+        let note_at = |beat: f64| -> u8 {
+            basses.iter().find(|n| (n.start_time - beat).abs() < 1e-9).unwrap().pitch
+        };
+        assert_eq!(note_at(0.0), 41, "fondamentale ancrée au début du run");
+        assert_ne!(note_at(4.0), 41, "pas de fondamentale au début de la 2e mesure du run");
+        assert_ne!(note_at(8.0), 41, "pas de fondamentale au début de la 3e mesure du run");
+        assert_eq!(note_at(12.0), 36, "accord différent → la règle normale revient (fondamentale)");
+    }
+
+    /// Walking bass : un accord isolé (run de 1) garde le comportement
+    /// historique — 4 notes par mesure, fondamentale au temps 1.
+    #[test]
+    fn walking_run_1_accord_garde_le_comportement_historique() {
+        let cfg = cfg_test();
+        let notes_arrays = vec![vec![48, 60, 64, 67]]; // Cmaj
+        let out = generate_notes(&notes_arrays, &[4.0], &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        assert_eq!(basses.len(), 4);
+        assert_eq!(basses[0].pitch, 48, "la fondamentale reste au temps 1");
+        assert_eq!(basses[0].start_time, 0.0);
+        // Les 4 notes sont espacées d'1 temps
+        for (i, n) in basses.iter().enumerate() {
+            assert!((n.start_time - i as f64).abs() < 1e-9);
+        }
     }
 
     /// Notation 3: (1,333 temps) : le lead skank joue (1 attaque), drums au

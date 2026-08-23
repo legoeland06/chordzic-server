@@ -313,11 +313,20 @@ pub fn apply_midi_message(active: &mut Vec<u8>, msg: &[u8]) {
         return;
     }
     let status = msg[0];
+    let high = status & 0xF0;
+    // All Sound Off (CC120) / All Notes Off (CC123) reçus du clavier : le
+    // serveur les envoie au Roland à l'arrêt de la lecture — si le clavier
+    // les retransmet en MIDI OUT, l'état des notes tenues doit se vider.
+    // Sinon le dernier accord de la séquence resterait « actif » et
+    // s'insérerait tout seul dans la grille après un Stop.
+    if high == 0xB0 && msg.len() >= 3 && (msg[1] == 120 || msg[1] == 123) {
+        active.clear();
+        return;
+    }
     let channel = status & 0x0F;
     if channel == DRUM_CHANNEL {
         return;
     }
-    let high = status & 0xF0;
     let pitch = msg[1];
     let is_on = match high {
         0x90 => msg.get(2).copied().unwrap_or(127) > 0, // vel 0 = note-off
@@ -350,6 +359,15 @@ pub fn start(shared: &Arc<LiveInputState>) {
     for (i, p) in ports.iter().enumerate() {
         if let Ok(n) = mi.port_name(p) {
             let lower = n.to_lowercase();
+            // ⚠️ Ne JAMAIS écouter ses propres ports (sortie → entrée) : sans
+            // vrai clavier, le serveur se connecte à sa propre sortie et
+            // reçoit les notes de la SÉQUENCE qu'il joue — le LivePiano
+            // affiche l'accord de la lecture au lieu du pianiste, et
+            // l'insertion automatique le réinjecte dans la grille (bug
+            // « le dernier accord entendu s'insère après Stop »).
+            if lower.contains("chords-server-rs") || lower.contains("chords-server-rs-in") {
+                continue;
+            }
             if lower.contains("roland") {
                 chosen = Some((i, n));
                 break;
@@ -505,6 +523,24 @@ mod tests {
         apply_midi_message(&mut a, &[0xC0, 5]); // program change (2 octets)
         apply_midi_message(&mut a, &[0x90]); // message trop court
         assert_eq!(a, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn all_notes_off_et_all_sound_off_vident_les_notes_tenues() {
+        // Le serveur envoie CC120/123 au Roland à l'arrêt de la lecture ;
+        // s'il les retransmet en MIDI OUT, l'état des notes tenues doit se
+        // vider (sinon le dernier accord resterait actif et s'insérerait
+        // tout seul après un Stop).
+        let mut a = vec![60, 64, 67];
+        apply_midi_message(&mut a, &[0xB0, 123, 0]); // All Notes Off
+        assert_eq!(a, Vec::<u8>::new());
+        let mut b = vec![60, 64];
+        apply_midi_message(&mut b, &[0xB0, 120, 0]); // All Sound Off
+        assert_eq!(b, Vec::<u8>::new());
+        // Sur le canal drums aussi (le serveur les envoie sur tous les canaux)
+        let mut c = vec![60];
+        apply_midi_message(&mut c, &[0xB9, 123, 0]);
+        assert_eq!(c, Vec::<u8>::new());
     }
 
     #[test]

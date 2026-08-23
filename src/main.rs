@@ -671,6 +671,11 @@ async fn conf(State(s): State<AppState>, Json(b): Json<Cfg>) -> impl IntoRespons
 /// POST /stop — Arrête la lecture live.
 async fn stop(State(s): State<AppState>) -> impl IntoResponse {
     s.live.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    // État de reconnaissance d'accords remis à zéro : les notes encore
+    // tenues (ou résiduelles) après l'arrêt ne doivent PAS déclencher
+    // d'insertion automatique dans la grille (bug « le dernier accord
+    // entendu s'injecte tout seul après le bouton Stop »).
+    s.live_input.active.lock().unwrap().clear();
     let link = s.midi.lock().unwrap().clone();
     if let Some(link) = link {
         if let Ok(mut c) = link.handle.lock() {
@@ -1617,6 +1622,8 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
 /// (CC120 All Sound Off + CC123 All Notes Off + CC121 Reset Controllers).
 async fn navig_stop_midi(State(s): State<AppState>) -> impl IntoResponse {
     s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // État de reconnaissance d'accords remis à zéro (idem POST /stop).
+    s.live_input.active.lock().unwrap().clear();
     for ch in 0..16u8 {
         // All Sound Off — coupe même les notes avec réverb/delay qui prolongent
         midi_send(&s, &[0xB0 | ch, 120, 0]);
