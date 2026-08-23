@@ -173,7 +173,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-143 tests : parseur d'accords, patterns, walking bass, ticks SMF, entrée live
+149 tests : parseur d'accords, patterns, walking bass, ticks SMF, entrée live
 (ordre d'arrivée), écho MIDI, program change, enregistrement MIDI, TTS
 (serveur Piper factice), presets Surge (scan ≥ 600, best-of, résolution de
 chemins), SoundFonts, normalisation anti-saturation, cycle de vie des grilles.

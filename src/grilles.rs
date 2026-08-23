@@ -270,3 +270,50 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_name_equivaut_a_la_logique_frontend() {
+        assert_eq!(sanitize_name("Autumn Leaves"), "Autumn_Leaves");
+        assert_eq!(sanitize_name("Grille: Test!"), "Grille_Test");
+        assert_eq!(sanitize_name("  grille  "), "grille");
+        assert_eq!(sanitize_name("???"), "grille");
+        assert_eq!(sanitize_name("Beauté de grille"), "Beauté_de_grille");
+        assert_eq!(sanitize_name("a___b"), "a_b");
+        // Équivalence serveur ↔ frontend : « Démo 1 » et « Démo_1 » → même fichier
+        assert_eq!(sanitize_name("Démo 1"), sanitize_name("Démo_1"));
+    }
+
+    #[test]
+    fn secure_path_name_neutralise_les_chemins_malveillants() {
+        assert_eq!(secure_path_name("normal"), Some("normal".to_string()));
+        // La sanitisation neutralise les séparateurs AVANT le check défensif :
+        // le résultat ne peut JAMAIS contenir / \ ou .. (aucun path traversal).
+        for evil in ["../etc", "a/b", "a\\b", "..", "../../etc/passwd", "a/../b"] {
+            let safe = secure_path_name(evil).expect("toujours sanitisable");
+            assert!(!safe.contains('/'), "{evil} → {safe}");
+            assert!(!safe.contains('\\'), "{evil} → {safe}");
+            assert!(!safe.contains(".."), "{evil} → {safe}");
+        }
+    }
+
+    #[test]
+    fn civil_from_days_epoch_et_date_2026() {
+        // Jour 0 → 1970-01-01
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        // 20 688 jours après l'epoch → 2026-08-23 (valeur calculée)
+        assert_eq!(civil_from_days(20_688), (2026, 8, 23));
+    }
+
+    #[test]
+    fn iso_now_est_bien_formee() {
+        let s = iso_now();
+        assert_eq!(s.len(), 20);
+        assert!(s.ends_with('Z'));
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[10..11], "T");
+    }
+}

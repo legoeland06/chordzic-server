@@ -62,3 +62,35 @@ pub fn get_available() -> serde_json::Value {
     }
     serde_json::Value::Object(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drum_dir_respecte_sammples_dir_ou_home() {
+        std::env::set_var("SAMPLES_DIR", "/tmp/samples-test");
+        assert_eq!(drum_dir(), "/tmp/samples-test");
+        std::env::remove_var("SAMPLES_DIR");
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        assert_eq!(drum_dir(), format!("{home}/samples/drums"));
+    }
+
+    #[test]
+    fn get_available_groupe_par_tempo_et_trie() {
+        let dir = std::env::temp_dir().join(format!("samples_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["snap5_160.wav", "snap6_160.wav", "kick_90.wav", "ignore.txt", "sans_tempo.wav"] {
+            std::fs::write(dir.join(f), b"data").unwrap();
+        }
+        std::env::set_var("SAMPLES_DIR", &dir);
+        let v = get_available();
+        // Trié par tempo, puis par nom ; seuls les <nom>_<bpm>.wav comptent
+        assert_eq!(v["90"][0], "kick");
+        assert_eq!(v["160"][0], "snap5");
+        assert_eq!(v["160"][1], "snap6");
+        assert!(v.get("120").is_none());
+        std::env::remove_var("SAMPLES_DIR");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
