@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN};
-use crate::render::piano_plaque;
+use crate::render::{piano_plaque, drum_jitter};
 use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Handle MIDI partagé entre threads — wrapping atomique de la connection midir.
@@ -869,7 +869,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                                     && coup >= seq_beat - 1e-9
                                     && coup < seq_beat + e.beats
                                 {
-                                    no(c, 9, pp, sc(dvol, pv));
+                                    // Humanisation : vélocité ±8 (seed global).
+                                    let (vd, _td) = drum_jitter(seed, pm, ptp, pp);
+                                    no(c, 9, pp, sc(dvol, pv.saturating_add_signed(vd)));
                                 }
                             }
                         }

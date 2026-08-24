@@ -284,6 +284,22 @@ pub fn piano_position(seed: u64, chord_idx: usize) -> f64 {
     }
 }
 
+/// Humanisation des drums par le seed : chaque coup reçoit un micro-décalage
+/// de vélocité (±8) et de timing (±1/48 de temps ≈ 10 ms à 120 BPM) —
+/// déterministe via (seed, mesure, position, pitch). Les drums varient d'un
+/// rendu à l'autre, comme la walking bass et le comping piano.
+pub fn drum_jitter(seed: u64, mes: u8, pt: u8, pitch: u8) -> (i8, f64) {
+    let h = mix64(
+        seed
+            .wrapping_add((mes as u64) << 40)
+            .wrapping_add((pt as u64) << 32)
+            .wrapping_add(pitch as u64),
+    );
+    let vel_delta = ((h & 0xFF) as i16 % 17) - 8; // −8..+8
+    let t = ((h >> 8) & 0xFF) as f64 / 255.0; // 0..1
+    (vel_delta as i8, (t - 0.5) / 24.0) // ±1/48 de temps
+}
+
 /// Durée du plaqué de piano — tirage déterministe via seed :
 /// - sec : 0.5 (croche)
 /// - MAINTENU : plus long qu'1 temps (1.5) — ou, pour un pickup (pos < 0),
@@ -676,12 +692,16 @@ pub fn generate_notes(
             let pm_cible = ((mes_debut / bpb) as u32) % 8;
             for &(pm, pt, pp, pv, pd) in JAZZ_PATTERN {
                 if pm == pm_cible as u8 {
-                    let start = mes_debut + pt as f64 / 3.0;
+                    // Humanisation : vélocité ±8, timing ±1/48 (seed global).
+                    // Le début est clampé à l'accord (un jitter négatif ne
+                    // doit pas sortir le coup de la mesure).
+                    let (vd, td) = drum_jitter(seed, pm, pt, pp);
+                    let start = (mes_debut + pt as f64 / 3.0 + td).max(abs_beats);
                     if start >= abs_beats && start < abs_beats + bc {
                         out.push(CustomNote {
                             channel: CH_DRUMS, start_time: start,
                             pitch: pp, duration: pd as f64 / 3.0,
-                            velocity: sc(dv, pv),
+                            velocity: sc(dv, pv.saturating_add_signed(vd)),
                         });
                     }
                 }
@@ -712,9 +732,12 @@ pub fn generate_notes(
 
                 // Durée drums : 1/16 (0.25 beat) — one-shot
                 let mut hit = |p: u8, v: u8, at: f64| {
+                    // Humanisation : vélocité ±8 (timing inchangé pour ne pas
+                    // déborder des accords courts).
+                    let (vd, _) = drum_jitter(seed, bar_beat as u8, (at * 12.0) as u8, p);
                     out.push(CustomNote {
                         channel: CH_DRUMS, start_time: at, pitch: p,
-                        duration: 0.25, velocity: v,
+                        duration: 0.25, velocity: v.saturating_add_signed(vd),
                     });
                 };
 
@@ -1963,18 +1986,19 @@ mod tests_courtes {
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
         assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len(),
             "pattern 8 mesures complet (77 coups)");
-        // Mes 1 (0.0) : ride 59, vélocité sc(100,76), tenu 1 temps.
-        let ride0 = drums.iter().find(|n| n.pitch == 59 && n.start_time.abs() < 1e-9).unwrap();
-        assert_eq!(ride0.velocity, sc(100, 76));
+        // Mes 1 (0.0) : ride 59, vélocité ≈ sc(100,76) ± jitter, tenu 1 temps.
+        let ride0 = drums.iter().find(|n| n.pitch == 59 && n.start_time.abs() < 0.1).unwrap();
+        let v_ref = sc(100, 76) as i16;
+        assert!((ride0.velocity as i16 - v_ref).abs() <= 8, "vélocité humanisée ±8");
         assert!((ride0.duration - 1.0).abs() < 1e-9, "ride tenu 1 temps");
-        // Mes 1 temps 2 (1.0) : ride + pedal HH 44.
-        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 1.0).abs() < 1e-9),
+        // Mes 1 temps 2 (1.0 ± jitter) : ride + pedal HH 44.
+        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 1.0).abs() < 0.1),
             "pedal HH temps 2");
-        // Mes 3 (8.0-12.0) : crash 49 à 11.0 (position 3.0).
-        assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 11.0).abs() < 1e-9),
+        // Mes 3 (8.0-12.0) : crash 49 à 11.0 (± jitter).
+        assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 11.0).abs() < 0.1),
             "crash mes 3");
-        // Mes 7 (24.0-28.0) : kick 36 à 24.0 (position 0.0).
-        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 24.0).abs() < 1e-9),
+        // Mes 7 (24.0-28.0) : kick 36 à 24.0 (± jitter).
+        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 24.0).abs() < 0.1),
             "kick mes 7");
         // 16 mesures → le pattern se répète (154 coups), aucune note hors bornes.
         let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
@@ -1983,8 +2007,28 @@ mod tests_courtes {
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
         assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len() * 2,
             "pattern répété sur 16 mesures");
-        assert!(drums.iter().all(|n| n.start_time >= 0.0 && n.start_time + n.duration <= 64.0 + 1e-9),
-            "aucun coup hors bornes");
+        assert!(drums.iter().all(|n| n.start_time >= -0.05 && n.start_time + n.duration <= 64.5 + 1e-9),
+            "aucun coup hors bornes (jitter inclus)");
+    }
+
+    /// Les drums varient avec le seed (humanisation) — comme la walking et
+    /// le comping piano.
+    #[test]
+    fn drums_varient_avec_le_seed() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "jazz".into();
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 4];
+        let beats = vec![4.0; 4];
+        cfg.seed = Some(1);
+        let d1 = generate_notes(&notes_arrays, &beats, &cfg);
+        cfg.seed = Some(2);
+        let d2 = generate_notes(&notes_arrays, &beats, &cfg);
+        let sig = |d: &[CustomNote]| -> Vec<(i64, u8, u8)> {
+            d.iter().filter(|n| n.channel == CH_DRUMS)
+                .map(|n| ((n.start_time * 1000.0) as i64, n.pitch, n.velocity))
+                .collect()
+        };
+        assert_ne!(sig(&d1), sig(&d2), "les drums doivent varier avec le seed");
     }
 
     /// Notation 3: (1,333 temps) : le lead skank joue (1 attaque), drums au
