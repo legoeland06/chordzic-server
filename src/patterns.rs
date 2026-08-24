@@ -218,37 +218,6 @@ pub const REGGAE_PATTERN: &[(u8, u8, u8, u8, u8)] = &[
     (7, 11, 53, 62, 2),
 ];
 
-// ─── Basse REGGAE — « mise en place » extraite de R.json (canal 2) ──────
-// La basse de la grille de référence joue principalement sur : le temps 1
-// (41 % des mesures), le contretemps du temps 2 (1.667, 34 %), le temps 3
-// (58 % — le « drop », le plus marqué), le 3e tiers du temps 3 (2.667) et le
-// temps 4. Cycle de 4 mesures, positions en triolets. Notes harmoniques :
-// fondamentale (rôle 0), octave (1) ou quinte (2) — toujours consonantes
-// avec l'accord, ramenées dans la tessiture par `bass_clamp`.
-// Format : (mesure 0-3, position en tiers, durée en tiers, rôle).
-pub const REGGAE_BASS_PATTERN: &[(u8, u8, u8, u8)] = &[
-    // Mesure 1 : temps 1 (fond, 2/3), and du temps 2 (octave), temps 3
-    // (fond TENUE 1 temps — le drop), temps 4 (fond court).
-    (0, 0, 2, 0),
-    (0, 5, 1, 1),
-    (0, 6, 3, 0),
-    (0, 9, 1, 0),
-    // Mesure 2 : temps 1 (fond court), temps 3 (fond tenue), and du temps 3
-    // (octave), temps 4 (fond court).
-    (1, 0, 1, 0),
-    (1, 6, 3, 0),
-    (1, 8, 1, 1),
-    (1, 9, 1, 0),
-    // Mesure 3 : temps 1 (fond, 2/3), and du temps 2 (quinte), temps 3 (fond tenue).
-    (2, 0, 2, 0),
-    (2, 5, 1, 2),
-    (2, 6, 3, 0),
-    // Mesure 4 : temps 1 (fond court), temps 3 (fond tenue), temps 4 (quinte tenue).
-    (3, 0, 1, 0),
-    (3, 6, 3, 0),
-    (3, 9, 2, 1),
-];
-
 // ─── Vélocités de base HH ────────────────────────────────────────────
 // Valeurs de vélocité de référence pour les hi-hats, utilisées comme
 // niveau de base avant scaling par le volume du track.

@@ -19,8 +19,8 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN, REGGAE_BASS_PATTERN};
-use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target, reggae_bass_note};
+use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -300,6 +300,40 @@ pub fn drum_jitter(seed: u64, mes: u8, pt: u8, pitch: u8) -> (i8, f64) {
     (vel_delta as i8, (t - 0.5) / 24.0) // ±1/48 de temps
 }
 
+/// Rythme de la basse REGGAE pour une mesure — positions en triolets tirées
+/// par seed selon les probabilités extraites de R.json (canal 2) : le temps
+/// 3 (pos 6, le « drop ») est TOUJOURS joué, les autres positions selon leur
+/// fréquence dans le fichier (temps 1 : 41 %, and du temps 2 : 34 %, 3e tiers
+/// du temps 3 : 30 %, temps 4 : 26 %…). Durées : temps 3 tenu (1 ou 2/3),
+/// temps 1 (2/3 ou 1/3), temps 4 court, and = 1/3. Retourne (position,
+/// durée en tiers), triées.
+pub fn reggae_bass_rythme(seed: u64, mesure: u32) -> Vec<(u8, u8)> {
+    // (position en tiers, probabilité % relevée dans R.json)
+    let cands: [(u8, u8); 8] = [
+        (0, 41), (2, 20), (3, 6), (5, 34), (6, 100), (8, 30), (9, 26), (11, 9),
+    ];
+    let mut out: Vec<(u8, u8)> = Vec::new();
+    for &(p, prob) in &cands {
+        let h = mix64(seed ^ ((mesure as u64) << 8) ^ (p as u64 * 0x9E37_79B9));
+        let joue = if p == 6 { true } else { (h % 100) < prob as u64 };
+        if joue {
+            let dur = match p {
+                0 => if h & 1 == 0 { 2 } else { 1 },
+                6 => if h % 3 == 0 { 2 } else { 3 },
+                9 => if h & 1 == 0 { 2 } else { 1 },
+                _ => 1,
+            };
+            out.push((p, dur));
+        }
+    }
+    // Toujours au moins 2 notes (le drop + le temps 1).
+    if out.len() <= 1 {
+        out.push((0, 2));
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Durée du plaqué de piano — tirage déterministe via seed :
 /// - sec : 0.5 (croche)
 /// - MAINTENU : plus long qu'1 temps (1.5) — ou, pour un pickup (pos < 0),
@@ -510,6 +544,16 @@ pub fn generate_notes(
             }
         }
 
+        // Run d'accords IDENTIQUES consécutifs (multiplication « 1:Fm7x8 ») :
+        // partagé entre la walking bass et la basse reggae — la ligne est
+        // générée sur la LONGUEUR TOTALE du run (fondamentale ancrée à la 1re
+        // mesure seulement).
+        let mut run = 1;
+        while ci + run < notes_arrays.len() && notes_arrays[ci + run] == *notes {
+            run += 1;
+        }
+        let is_run_start = ci == 0 || notes_arrays[ci] != notes_arrays[ci - 1];
+
         // ── Basse — walking bass ou note tenue ──
         if !bass_mute {
             let bv = sc(bass_vol, 127);
@@ -520,18 +564,12 @@ pub fn generate_notes(
                 // jusqu'à la fin du run.
                 let short = (TICKS_PER_BEAT as f64 - 1.0) / tpb;
 
-                // Run d'accords IDENTIQUES consécutifs (multiplication
-                // « 1:Fm7x8 ») : la ligne de walking est générée sur la
-                // LONGUEUR TOTALE des répétitions — la fondamentale n'est
-                // ancrée qu'au temps 1 de la PREMIÈRE mesure du run, elle ne
-                // revient pas à chaque début de mesure. La règle normale
-                // (fondamentale + approche) reprend quand un accord différent
-                // arrive.
-                let mut run = 1;
-                while ci + run < notes_arrays.len() && notes_arrays[ci + run] == *notes {
-                    run += 1;
-                }
-                let is_run_start = ci == 0 || notes_arrays[ci] != notes_arrays[ci - 1];
+                // Run d'accords IDENTIQUES consécutifs : la ligne de walking
+                // est générée sur la LONGUEUR TOTALE des répétitions — la
+                // fondamentale n'est ancrée qu'au temps 1 de la PREMIÈRE
+                // mesure du run, elle ne revient pas à chaque début de
+                // mesure. La règle normale (fondamentale + approche) reprend
+                // quand un accord différent arrive.
                 if is_run_start {
                     let next_root = notes_arrays.get(ci + run)
                         .and_then(|n| n.first()).copied()
@@ -620,21 +658,42 @@ pub fn generate_notes(
                 // Entrées au milieu d'un run : la basse a déjà été générée
                 // par le début du run (la ligne couvre toutes les mesures).
             } else if cfg.pattern == "reggae" {
-                // Basse REGGAE : « mise en place » extraite de R.json (canal 2)
-                // — motif en triolets (temps 1, and du temps 2, temps 3 TENU
-                // le drop, temps 4), notes harmoniques fondamentale/octave/
-                // quinte (toujours consonantes, tessiture via bass_clamp).
-                let mes = ((abs_beats / beats_per_bar as f64).floor() as u32) % 4;
-                for &(pm, pt, pd, role) in REGGAE_BASS_PATTERN {
-                    if pm == mes as u8 {
-                        let start = abs_beats + pt as f64 / 3.0;
-                        let dur = (pd as f64 / 3.0).min(abs_beats + bc - start);
-                        if start < abs_beats + bc && dur > 0.0 {
-                            out.push(CustomNote {
-                                channel: CH_BASS, start_time: start,
-                                pitch: reggae_bass_note(bass_note, role),
-                                duration: dur, velocity: bv,
-                            });
+                // Basse REGGAE — les NOTES viennent de la ligne de walking
+                // (accord complet + approches diatoniques vers l'accord
+                // suivant), jouées selon le RYTHME extrait de R.json (canal
+                // 2) : positions en triolets tirées par seed (temps 3 — le
+                // drop — toujours joué, durées variables). La ligne couvre
+                // tout le run ; chaque mesure du run reçoit son propre rythme.
+                if is_run_start {
+                    let next_root = notes_arrays.get(ci + run)
+                        .and_then(|n| n.first()).copied()
+                        .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
+                        .unwrap_or(bass_note);
+                    let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
+                    chord_with_bass.push(bass_note);
+                    chord_with_bass.extend_from_slice(chord);
+                    let line = walking_line_notes(
+                        &chord_with_bass, next_root, run, seed,
+                        is_minor_chord(&[bass_note, chord[0]]), scale,
+                    );
+                    seed = seed.wrapping_add(run as u64);
+                    let bpb = beats_per_bar as f64;
+                    for m in 0..run {
+                        let mes_debut = abs_beats
+                            + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
+                        let mes_abs = (mes_debut / bpb).floor() as u32;
+                        let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
+                        for &(pt, pd) in &reggae_bass_rythme(seed, mes_abs) {
+                            let start = mes_debut + pt as f64 / 3.0;
+                            let dur = (pd as f64 / 3.0).min(mes_debut + chord_bc - start);
+                            if dur > 0.0 {
+                                let bi = (pt / 3) as usize;
+                                let note = line.get(m * 4 + bi).copied().unwrap_or(bass_note);
+                                out.push(CustomNote {
+                                    channel: CH_BASS, start_time: start,
+                                    pitch: note, duration: dur, velocity: bv,
+                                });
+                            }
                         }
                     }
                 }
@@ -2077,44 +2136,51 @@ mod tests_courtes {
             "rock : durée 1/16");
     }
 
-    /// Basse REGGAE : motif « mise en place » de R.json — positions en
-    /// triolets (temps 1, and du temps 2, temps 3 tenu = le drop, temps 4),
-    /// notes harmoniques fondamentale/octave/quinte (consonances, tessiture
-    /// via bass_clamp), cycle de 4 mesures — remplace la fondamentale tenue.
+    /// Basse REGGAE v2 : les NOTES viennent de la ligne de walking (accord
+    /// complet + approches), jouées selon le RYTHME extrait de R.json — temps
+    /// 3 (drop) toujours joué, positions en triolets, rythme qui VARIE d'une
+    /// mesure à l'autre.
     #[test]
-    fn basse_reggae_motif_remplace_la_note_tenue() {
+    fn basse_reggae_ligne_walking_rythme_varie() {
         let mut cfg = cfg_test();
         cfg.pattern = "reggae".into();
         cfg.walking = false;
-        // 4 mesures de Cm (fondamentale 36) : le motif complet (14 notes).
-        let notes_arrays = vec![vec![36, 48, 52, 55]; 4];
-        let beats = vec![4.0; 4];
-        let out = generate_notes(&notes_arrays, &beats, &cfg);
-        let bass: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
-        assert_eq!(bass.len(), crate::patterns::REGGAE_BASS_PATTERN.len(),
-            "motif basse reggae 4 mesures complet (14 notes)");
-        // Mes 1 : fondamentale 36 au temps 1, durée 2/3.
-        let n0 = bass.iter().find(|n| n.start_time.abs() < 1e-9).unwrap();
-        assert_eq!(n0.pitch, 36, "fondamentale au temps 1");
-        assert!((n0.duration - 2.0 / 3.0).abs() < 1e-9, "durée 2/3");
-        // Mes 1 temps 3 (2.0) : fondamentale TENUE 1 temps (le drop).
-        let drop = bass.iter().find(|n| (n.start_time - 2.0).abs() < 1e-9).unwrap();
-        assert_eq!(drop.pitch, 36);
-        assert!((drop.duration - 1.0).abs() < 1e-9, "drop tenu 1 temps");
-        // Harmonique : toutes les notes sont la fondamentale (36) ou la quinte
-        // (G1 = 31 via clamp de 43) — jamais de note hors accord.
-        for n in &bass {
-            assert!(n.pitch >= 22 && n.pitch <= 42, "tessiture respectée");
-            assert!(n.pitch == 36 || n.pitch == 31,
-                "note harmonique de C (fond/quinte/octave), got {}", n.pitch);
-        }
-        // 8 mesures → le cycle de 4 se répète (28 notes).
+        // 8 mesures de Cmaj : la basse joue selon le rythme reggae, notes de
+        // la ligne de walking (tessiture [22, 42]).
         let notes_arrays = vec![vec![36, 48, 52, 55]; 8];
         let beats = vec![4.0; 8];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let bass: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
-        assert_eq!(bass.len(), crate::patterns::REGGAE_BASS_PATTERN.len() * 2,
-            "cycle répété sur 8 mesures");
+        // Au moins 2 notes par mesure (drop + temps 1) : 8 mesures → ≥ 16.
+        assert!(bass.len() >= 16, "≥ 2 notes/mesure, got {}", bass.len());
+        // Le temps 3 (pos 2.0) est joué dans CHAQUE mesure.
+        for m in 0..8 {
+            assert!(bass.iter().any(|n| (n.start_time - (m as f64 * 4.0 + 2.0)).abs() < 0.01),
+                "temps 3 (drop) joué, mesure {m}");
+        }
+        // Positions en triolets valides (0, 1/3 ou 2/3 dans le temps) et
+        // notes dans la tessiture.
+        for n in &bass {
+            let pos = n.start_time % 1.0;
+            let ok = pos.abs() < 1e-6
+                || (pos - 1.0 / 3.0).abs() < 1e-6
+                || (pos - 2.0 / 3.0).abs() < 1e-6;
+            assert!(ok, "position triolet valide : {pos}");
+            assert!(n.pitch >= 22 && n.pitch <= 42, "tessiture : {}", n.pitch);
+            assert!(n.duration > 0.0 && n.duration <= 1.0 + 1e-9);
+        }
+        // Diversité : le rythme varie d'une mesure à l'autre (≥ 3 signatures
+        // distinctes sur 8 mesures).
+        let mut sigs = std::collections::HashSet::new();
+        for m in 0..8 {
+            let mut v: Vec<(i64, u8)> = bass.iter()
+                .filter(|n| (m as f64 * 4.0) <= n.start_time && n.start_time < ((m + 1) as f64 * 4.0))
+                .map(|n| ((n.start_time * 1000.0) as i64, n.pitch))
+                .collect();
+            v.sort_unstable();
+            sigs.insert(v);
+        }
+        assert!(sigs.len() >= 3, "rythme varié entre mesures ({} signatures)", sigs.len());
     }
 
     /// Pattern REGGAE : les drums suivent le pattern 8 mesures de référence
