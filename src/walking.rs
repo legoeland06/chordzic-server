@@ -17,6 +17,44 @@ pub const MIN_NOTE: u8 = 22;
 /// Note MIDI la plus aiguë autorisée (E2).
 pub const MAX_NOTE: u8 = 42;
 
+// ── Note sourde (dead note) du walking bass ───────────────────────────
+// Effet de groove : pendant que la ligne de walking joue une note à chaque
+// temps, une note très grave et très courte est placée 1 triolet de croche
+// (1/3 de temps) AVANT une noire de la mesure. Le phénomène apparaît une
+// mesure sur deux (toutes les 2 mesures), jamais sur la première mesure
+// d'un run. La noire visée varie avec le seed (rendu déterministe).
+//
+// La hauteur n'est PAS fixe : c'est la note de la ligne jouée à la noire
+// visée, transposée d'une OCTAVE plus bas (clampée dans la tessiture
+// [MIN_NOTE, MAX_NOTE]) — un pitch fixe ultra-grave (C-1 ≈ 16 Hz) est
+// inaudible et hors plage du soundfont. Douce et très courte, elle sonne
+// comme une corde étouffée (ghost note).
+pub const DEAD_NOTE_OCTAVE_DOWN: u8 = 12;    // Transposition : note de la ligne − 1 octave
+pub const DEAD_NOTE_DURATION: f64 = 0.125;   // Très courte (triple-croche ≈ 36 ticks @288)
+pub const DEAD_NOTE_OFFSET: f64 = 1.0 / 3.0; // 1 triolet de croche (96 ticks @288) avant la noire
+pub const DEAD_NOTE_VEL: u8 = 127;           // Vélocité MAXIMALE : la ghost claque au même niveau que les notes de walking — elle ne peut pas être plus forte en MIDI ; le caractère « sourd » vient de la durée très courte + la hauteur grave
+// Règle (Eric) : avant chaque ghost, le bassiste LÂCHE la note précédente
+// un peu plus tôt — elle ne peut pas être une noire pleine. Durée fixe :
+// 1 noire − 1 triolet de croches = 2/3 de temps (192 ticks @288). La note
+// s'arrête pile quand la ghost commence → contraste accentué.
+pub const DEAD_NOTE_PREV_DURATION: f64 = 2.0 / 3.0;
+
+/// Hauteur de la ghost note : la note de la ligne jouée à la noire visée,
+/// transposée d'une OCTAVE plus bas et clampée dans la tessiture. Quand la
+/// note est déjà grave (≤ 33), le clamp la remonte à l'identique : la ghost
+/// partage alors le pitch de la noire (inoffensif en rendu, géré en live par
+/// la garde `dead_fired_beat`).
+pub fn dead_pitch_of(note: u8) -> u8 {
+    bass_clamp(note.saturating_sub(DEAD_NOTE_OCTAVE_DOWN))
+}
+
+/// Index (0..4) de la noire visée par la ghost dans sa mesure — déterministe
+/// via seed + index de mesure (le phénomène apparaît toutes les 2 mesures,
+/// la noire visée varie d'un rendu à l'autre avec le seed aléatoire).
+pub fn dead_target(seed: u64, measure_idx: usize) -> usize {
+    ((seed + measure_idx as u64) % 4) as usize
+}
+
 /// Maintient une note MIDI dans la tessiture basse [MIN_NOTE, MAX_NOTE].
 /// Transpose d'une octave vers le bas ou le haut si nécessaire.
 ///

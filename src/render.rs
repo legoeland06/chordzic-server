@@ -20,7 +20,7 @@
 use std::process::Command;
 use serde::Serialize;
 use crate::patterns::sc;
-use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -38,6 +38,23 @@ static RENDER_TAG: AtomicU64 = AtomicU64::new(0);
 pub fn next_render_tag() -> String {
     let n = RENDER_TAG.fetch_add(1, Ordering::Relaxed);
     format!("chordj_render_{}_{}", std::process::id(), n)
+}
+
+/// Seed aléatoire GLOBAL : change à chaque appel pour que les choix musicaux
+/// (ligne de walking bass, noire visée par les ghost notes, positions du
+/// comping piano) varient d'un rendu à l'autre — plus de motifs récurrents.
+/// Mélange l'horloge (nanosecondes) avec un compteur atomique (anti-collision
+/// entre deux appels rapprochés).
+pub fn random_seed() -> u64 {
+    use std::sync::atomic::AtomicU64;
+    static COUNTER: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    t ^ COUNTER
+        .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+        .rotate_left(17)
 }
 
 // ─── Helpers SMF ───────────────────────────────────────────────────────
@@ -89,6 +106,10 @@ pub struct RenderCfg {
     pub sig: String,                // Signature rythmique, ex "4/4"
     pub lead_inst: u16,             // Program MIDI pour le lead
     pub tracks: Vec<TrackCfg>,      // Configuration des pistes (DYNAMIQUE : ajout/suppression)
+    /// Seed des choix musicaux (walking bass, comping piano, ghost notes).
+    /// `None` = seed ALEATOIRE à chaque rendu (variété d'une écoute à
+    /// l'autre) ; `Some(n)` = rendu déterministe reproductible.
+    pub seed: Option<u64>,
 }
 
 /// Configuration d'une piste pour le render.
@@ -112,6 +133,7 @@ impl Default for RenderCfg {
     fn default() -> Self {
         Self {
             tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            seed: None,
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -228,6 +250,85 @@ pub fn generate_smf_fmt0(
     smf
 }
 
+/// Position (beats, relatif au début de l'accord) où le pianiste (piste
+/// Nappes, piano GM program 0) plaque son accord — déterministe via
+/// seed + index d'accord (hash de Fibonacci, bits hauts mélangés).
+///
+/// Distribution : 65 % temps 1 (0.0), 20 % un autre temps (1, 2 ou 3),
+/// 15 % le 3e triolet de croche d'un temps (t + 2/3) — le même placement
+/// que la ghost du contrebassiste, mais indépendant d'elle.
+pub fn piano_position(seed: u64, chord_idx: usize) -> f64 {
+    let h = seed
+        .wrapping_add(chord_idx as u64)
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let r = (h >> 33) as u32; // bits hauts = bon mélange
+    match r % 20 {
+        // 80 % temps 1 (renforcé : l'espacement minimal rejette certains
+        // temps 1 après un plaqué tardif — la dominance doit rester nette).
+        0..=15 => 0.0,
+        16..=17 => ((r / 20) % 2 + 1) as f64, // 10 % : temps 2 ou 3
+        _ => {
+            // 10 % : 3e triolet de croche (t + 2/3), t ∈ {0, 1, 2, 3}
+            let t = ((r / 20) % 4) as f64;
+            t + 2.0 / 3.0
+        }
+    }
+}
+
+/// Espacement minimal entre deux plaqués de piano (en temps) : le pianiste
+/// ne plaque jamais deux accords trop proches l'un de l'autre.
+pub const PIANO_MIN_GAP: f64 = 2.0;
+
+/// Choisit la position (beats, relatif au début de l'accord) du plaqué de
+/// piano, en appliquant les règles du pianiste :
+/// 1. Jamais deux plaqués à moins de `PIANO_MIN_GAP` temps l'un de l'autre.
+/// 2. Pas de plaqué en 2e partie de mesure (≥ 2.0 = dès le 3e temps) QUAND
+///    la mesure est suivie d'un accord DIFFÉRENT — la ligne de walking joue
+///    déjà l'harmonie de l'accord suivant à partir du 3e temps, le pianiste
+///    ne doit pas re-plaquer l'ancien accord par-dessus.
+///
+/// Le tirage original (`piano_position`) est essayé en premier ; s'il viole
+/// une règle, on retombe sur la première position autorisée dans l'ordre de
+/// préférence (temps 1, autres temps, 3e triolets). Retourne `None` si
+/// aucune position ne convient (le pianiste laisse respirer).
+pub fn piano_plaque_position(
+    seed: u64,
+    chord_idx: usize,
+    last_abs: Option<f64>,
+    abs_start: f64,
+    next_chord_diff: bool,
+    bc: f64,
+) -> Option<f64> {
+    let first = piano_position(seed, chord_idx);
+    // Ordre de préférence pour les replis : temps 1 d'abord, puis autres
+    // temps, puis 3e triolets de croche.
+    let replis: [f64; 8] = [
+        0.0, 1.0, 2.0, 3.0, 2.0 / 3.0, 1.0 + 2.0 / 3.0, 2.0 + 2.0 / 3.0, 3.0 + 2.0 / 3.0,
+    ];
+    let mut cands: Vec<f64> = Vec::with_capacity(9);
+    cands.push(first);
+    for c in replis {
+        if (c - first).abs() > 1e-12 {
+            cands.push(c);
+        }
+    }
+    for pos in cands {
+        if pos >= bc {
+            continue;
+        }
+        if next_chord_diff && pos >= 2.0 {
+            continue; // règle 2 : pas de plaqué en 2e partie avant changement
+        }
+        if let Some(la) = last_abs {
+            if (abs_start + pos - la).abs() < PIANO_MIN_GAP {
+                continue; // règle 1 : espacement minimal
+            }
+        }
+        return Some(pos);
+    }
+    None
+}
+
 /// Génère les notes MIDI structurées de toutes les pistes (mode classique).
 ///
 /// C'est la source de vérité musicale partagée entre :
@@ -240,10 +341,20 @@ pub fn generate_smf_fmt0(
 ///
 /// # Étapes (par accord)
 /// 1. Lead : pompe skank sur contretemps (8ème, staccato 16ème)
-/// 2. Basse : walking (4 notes/mesure) ou note tenue
-/// 3. Nappes : notes tenues sur toute la durée
+/// 2. Basse : walking (4 notes/mesure) ou note tenue — avec GHOST NOTES :
+///    une note très courte et grave (octave sous la ligne, vélocité max)
+///    placée 1 triolet de croche avant une noire, une mesure sur deux ;
+///    la note précédente est lâchée plus tôt (durée 2/3 = noire − 1 triolet)
+/// 3. Nappes : piano GM (program 0) = accords PLAQUÉS façon comping
+///    (majoritairement temps 1, espacement min 2 temps entre plaqués, pas
+///    de plaqué en 2e partie de mesure avant un changement d'accord) ;
+///    les autres instruments gardent les notes tenues
 /// 4. Drums : pattern complet selon le style
 /// 5. Accent : coup sur temps 2&4
+///
+/// Le SEED des choix musicaux (ligne de walking, noire visée par les ghost,
+/// positions du comping piano) est ALEATOIRE par défaut (`cfg.seed = None`)
+/// pour varier d'un rendu à l'autre ; `Some(n)` = rendu déterministe.
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -281,7 +392,12 @@ pub fn generate_notes(
 
     let mut out: Vec<CustomNote> = Vec::new();
     let mut abs_beats = 0.0f64;   // Position absolue en beats
-    let mut seed: u64 = 0;        // Seed pour la walking bass
+    // Seed des choix musicaux : aléatoire par défaut (variété entre les
+    // rendus), fixable via `cfg.seed` pour un rendu déterministe (tests,
+    // cohérence PianoRoll/audio côté frontend).
+    let mut seed: u64 = cfg.seed.unwrap_or_else(random_seed);
+    // Position absolue du DERNIER plaqué de piano (règle : espacement min).
+    let mut last_piano_abs: Option<f64> = None;
     // Tonalité détectée sur la séquence entière (gammes majeures/mineures
     // scorées par les notes des accords) — les approches de la walking bass
     // deviennent DIATONIQUES (montées/descentes de gamme).
@@ -387,6 +503,50 @@ pub fn generate_notes(
                         } else {
                             short
                         };
+
+                        // ── Note sourde (dead note) ──
+                        // Une mesure sur deux (jamais la 1re du run), une note
+                        // très courte est placée 1 triolet de croche avant une
+                        // noire de la mesure : la note de la ligne jouée à
+                        // cette noire, transposée d'une octave plus bas
+                        // (clampée dans la tessiture) = ghost note. La noire
+                        // visée dépend du seed (déterministe).
+                        //
+                        // Émise à l'itération de la NOIRE VISÉE (juste avant
+                        // son push) : la note précédente est déjà dans `out`
+                        // et est RACCOURCIE selon la règle d'Eric — durée
+                        // fixe = noire − 1 triolet de croches (2/3 de temps) :
+                        // le bassiste lâche la note avant la ghost, qui
+                        // commence pile à la fin de la note. Pas de
+                        // chevauchement, contraste accentué.
+                        let mesure = bi - bi % 4;
+                        if (mesure / 4) % 2 == 1 {
+                            let target = dead_target(seed, mesure as usize / 4);
+                            let nb = mesure + target; // noire visée dans la ligne
+                            if bi == nb && nb < line.len() && (nb as f64) < total_run_beats {
+                                let start = abs_beats + nb as f64 - DEAD_NOTE_OFFSET;
+                                if start >= abs_beats {
+                                    let dead_pitch = dead_pitch_of(line[nb]);
+                                    if let Some(prev) = out.iter_mut().rev()
+                                        .find(|n| n.channel == CH_BASS
+                                            && n.start_time + n.duration > start)
+                                    {
+                                        // Jamais plus longue que sa durée normale.
+                                        let ndur = DEAD_NOTE_PREV_DURATION.min(prev.duration);
+                                        if ndur > 0.0 {
+                                            prev.duration = ndur;
+                                        }
+                                    }
+                                    out.push(CustomNote {
+                                        channel: CH_BASS, start_time: start,
+                                        pitch: dead_pitch,
+                                        duration: DEAD_NOTE_DURATION,
+                                        velocity: sc(bv, DEAD_NOTE_VEL),
+                                    });
+                                }
+                            }
+                        }
+
                         if dur > 0.0 {
                             out.push(CustomNote {
                                 channel: CH_BASS, start_time: abs_beats + bi as f64,
@@ -408,16 +568,43 @@ pub fn generate_notes(
             }
         }
 
-        // ── Nappes (strings) — notes tenues sur toute la durée ──
-        // En reggae, les nappes ne jouent que sur les accords courts.
+        // ── Nappes — piano GM (program 0) : accords PLAQUÉS façon comping ──
+        // Le pianiste plaque majoritairement sur le temps 1 de la mesure,
+        // parfois sur un autre temps, parfois sur le 3e triolet de croche
+        // (t + 2/3 — comme la ghost du contrebassiste, mais indépendant).
+        // Les autres instruments (nappes tenues) gardent l'ancien
+        // comportement. En reggae, les nappes ne jouent que sur les accords
+        // courts.
         let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0;
         if !str_mute && !reggae_skip_nappe {
             let sv = sc(str_vol, 127);
-            for &n in chord {
-                out.push(CustomNote {
-                    channel: CH_STR, start_time: abs_beats, pitch: n,
-                    duration: bc, velocity: sv,
-                });
+            let is_piano = str_cfg.map_or(false, |t| t.program == 0);
+            if is_piano {
+                // Règles du pianiste : espacement minimal entre plaqués, et
+                // pas de plaqué en 2e partie de mesure quand l'accord suivant
+                // est différent (la walking joue déjà l'accord suivant).
+                let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
+                if let Some(pos) = piano_plaque_position(
+                    seed, ci, last_piano_abs, abs_beats, next_diff, bc,
+                ) {
+                    let dur = 0.5f64.min(bc - pos);
+                    if dur > 0.0 {
+                        for &n in chord {
+                            out.push(CustomNote {
+                                channel: CH_STR, start_time: abs_beats + pos,
+                                pitch: n, duration: dur, velocity: sv,
+                            });
+                        }
+                        last_piano_abs = Some(abs_beats + pos);
+                    }
+                }
+            } else {
+                for &n in chord {
+                    out.push(CustomNote {
+                        channel: CH_STR, start_time: abs_beats, pitch: n,
+                        duration: bc, velocity: sv,
+                    });
+                }
             }
         }
 
@@ -1148,6 +1335,7 @@ mod tests {
     fn render_tracks_synthetise_la_piste_drums_manquante() {
         let cfg = RenderCfg {
             tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(0),
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -1167,6 +1355,7 @@ mod tests {
         // Piste native canal 9 présente → rien d'ajouté
         let cfg2 = RenderCfg {
             tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(0),
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -1396,6 +1585,7 @@ mod tests_courtes {
     fn cfg_test() -> RenderCfg {
         RenderCfg {
             tempo: 120, pattern: "rock".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(0), // déterministe pour les tests
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -1470,8 +1660,14 @@ mod tests_courtes {
         let beats = vec![4.0, 4.0, 4.0, 4.0];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
-        // 3 mesures × 4 notes + 1 mesure × 4 notes = 16 notes de basse
-        assert_eq!(basses.len(), 16, "4 mesures × 4 notes de walking");
+        // 3 mesures × 4 notes + 1 mesure × 4 notes = 16 notes de walking,
+        // + 1 note sourde (phénomène toutes les 2 mesures, dans le run Fm7).
+        let is_dead = |n: &&CustomNote| (n.duration - DEAD_NOTE_DURATION).abs() < 1e-9;
+        let walking_notes: Vec<_> = basses.iter().filter(|n| n.pitch >= 20 && !is_dead(n)).collect();
+        assert_eq!(walking_notes.len(), 16, "4 mesures × 4 notes de walking");
+        let dead: Vec<_> = basses.iter().filter(|n| is_dead(n)).collect();
+        assert_eq!(dead.len(), 1, "une note sourde toutes les 2 mesures");
+        assert!((dead[0].duration - DEAD_NOTE_DURATION).abs() < 1e-9, "note sourde très courte");
         let note_at = |beat: f64| -> u8 {
             basses.iter().find(|n| (n.start_time - beat).abs() < 1e-9).unwrap().pitch
         };
@@ -1498,6 +1694,178 @@ mod tests_courtes {
         }
     }
 
+    /// Note sourde du walking : une note très grave et très courte, placée
+    /// 1 triolet de croche (1/3 de temps) avant une noire, une mesure sur
+    /// deux (toutes les 2 mesures) — jamais sur la 1re mesure d'un run.
+    #[test]
+    fn walking_note_sourde_toutes_les_2_mesures() {
+        let cfg = cfg_test(); // walking: true
+        // Run de 4 mesures identiques (1:Cmajx4) : sourdes attendues aux
+        // mesures 2 et 4 uniquement (une toutes les 2 mesures).
+        let notes_arrays = vec![
+            vec![48, 60, 64, 67],
+            vec![48, 60, 64, 67],
+            vec![48, 60, 64, 67],
+            vec![48, 60, 64, 67],
+        ];
+        let beats = vec![4.0, 4.0, 4.0, 4.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        // 16 notes de walking + 2 notes sourdes (durée 0.125 = ghost note)
+        let is_dead = |n: &&CustomNote| (n.duration - DEAD_NOTE_DURATION).abs() < 1e-9;
+        assert_eq!(basses.iter().filter(|n| n.pitch >= 20 && !is_dead(n)).count(), 16);
+        let dead: Vec<_> = basses.iter().filter(|n| is_dead(n)).collect();
+        assert_eq!(dead.len(), 2, "une note sourde toutes les 2 mesures (mesures 2 et 4)");
+        for d in &dead {
+            assert!((d.duration - DEAD_NOTE_DURATION).abs() < 1e-9, "note sourde très courte");
+            // Vélocité FORTE : la ghost se frappe (claquement) mais reste
+            // sourde grâce à sa durée très courte et sa hauteur grave.
+            assert_eq!(d.velocity, sc(100, DEAD_NOTE_VEL), "vélocité de la ghost");
+            // Hauteur dans la tessiture basse (octave sous la ligne, clampée).
+            assert!(d.pitch >= crate::walking::MIN_NOTE && d.pitch <= crate::walking::MAX_NOTE, "tessiture basse");
+            // La noire visée est 1 triolet de croche APRÈS la note sourde :
+            // elle tombe sur un temps entier (noire) de la grille.
+            let noire = d.start_time + DEAD_NOTE_OFFSET;
+            assert!((noire - noire.round()).abs() < 1e-9, "1 triolet de croche avant une noire");
+            let mi = (noire as u32) / 4; // index de mesure (0-based)
+            assert!(mi == 1 || mi == 3, "mesures 2 et 4 uniquement");
+            // Aucune note de basse ne chevauche la ghost : la note précédente
+            // est raccourcie pour finir avant elle (la noire suivante attaque nette).
+            for n in basses.iter().filter(|n| !is_dead(n)) {
+                assert!(n.start_time + n.duration <= d.start_time + 1e-6
+                    || n.start_time >= d.start_time + d.duration - 1e-6,
+                    "chevauchement ghost/note de walking");
+            }
+            // Règle d'Eric : la note précédant la ghost n'est pas une noire
+            // pleine — durée = noire − 1 triolet de croches (2/3 de temps),
+            // elle s'arrête pile quand la ghost commence.
+            let prev = basses.iter().find(|n|
+                (n.start_time - (d.start_time - DEAD_NOTE_PREV_DURATION)).abs() < 1e-6);
+            assert!(prev.is_some(), "note précédant la ghost présente");
+            assert!((prev.unwrap().duration - DEAD_NOTE_PREV_DURATION).abs() < 1e-9,
+                "durée = 2/3 (noire − 1 triolet de croches)");
+        }
+        // Aucune note sourde avant la 1re mesure du run ni hors du run.
+        assert!(basses.iter().all(|n| !is_dead(n)
+            || n.start_time >= 4.0 - DEAD_NOTE_OFFSET));
+    }
+
+    /// Piano GM (program 0) sur les nappes : accords PLAQUÉS façon comping
+    /// — majoritairement sur le temps 1, sinon autre temps ou 3e triolet de
+    /// croche (t + 2/3, comme la ghost mais indépendant). Déterministe.
+    #[test]
+    fn nappes_piano_plaquent_en_comping() {
+        let mut cfg = cfg_test();
+        for t in &mut cfg.tracks {
+            if t.channel == CH_STR { t.program = 0; } // piano GM
+        }
+        // 40 mesures identiques : un plaqué par accord, positions valides,
+        // majorité sur le temps 1, durée courte (plaqué piano).
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 40];
+        let beats = vec![4.0; 40];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let nappes: Vec<_> = out.iter().filter(|n| n.channel == CH_STR).collect();
+        // 40 plaqués × 3 chord tones = 120 notes
+        assert_eq!(nappes.len(), 120, "40 plaqués × 3 chord tones");
+        let mut starts: Vec<f64> = nappes.iter().map(|n| (n.start_time * 1000.0).round() / 1000.0).collect();
+        starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        starts.dedup();
+        assert_eq!(starts.len(), 40, "un plaqué par accord");
+        let t1 = starts.iter().filter(|s| (**s % 4.0).abs() < 1e-6).count();
+        assert!(t1 > starts.len() / 2, "la majorité des plaqués est sur le temps 1 ({t1}/40)");
+        // Règle 1 : jamais deux plaqués trop proches (espacement ≥ 2 temps).
+        for w in starts.windows(2) {
+            assert!(w[1] - w[0] >= crate::render::PIANO_MIN_GAP - 1e-6,
+                "espacement minimal entre plaqués : {} -> {}", w[0], w[1]);
+        }
+        for n in &nappes {
+            let pos = n.start_time % 4.0;
+            let ok = (pos - pos.round()).abs() < 1e-9
+                || {
+                    let t = pos.floor();
+                    (pos - (t + 2.0 / 3.0)).abs() < 1e-9
+                };
+            assert!(ok, "position rythmique valide : {pos}");
+            assert!(n.duration <= 0.5 + 1e-9, "plaqué court (piano)");
+            assert!(n.duration > 0.0 && n.duration <= 4.0 - pos + 1e-9,
+                "ne déborde pas de l'accord");
+        }
+    }
+
+    /// Règle 2 : avant un changement d'accord, la walking joue déjà l'accord
+    /// suivant dès le 3e temps → le pianiste ne plaque PAS en 2e partie de
+    /// mesure (pos ≥ 2.0) quand la mesure est suivie d'un accord DIFFÉRENT.
+    #[test]
+    fn nappes_piano_pas_de_plaque_en_2e_partie_avant_changement() {
+        let mut cfg = cfg_test();
+        for t in &mut cfg.tracks {
+            if t.channel == CH_STR { t.program = 0; } // piano GM
+        }
+        // Alternance Cmaj / Fmaj : chaque accord (sauf le dernier) est suivi
+        // d'un accord différent → plaqués limités à la 1re moitié de mesure.
+        let notes_arrays = vec![
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+            vec![48, 60, 64, 67], vec![41, 44, 48, 51],
+        ];
+        let beats = vec![4.0; 12];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let nappes: Vec<_> = out.iter().filter(|n| n.channel == CH_STR).collect();
+        assert!(!nappes.is_empty());
+        // Dernier accord (44.0-48.0) : pas d'accord suivant → exempté.
+        for n in nappes.iter().filter(|n| n.start_time < 44.0) {
+            let pos = n.start_time % 4.0;
+            assert!(pos < 2.0, "pas de plaqué en 2e partie avant changement (pos {pos})");
+        }
+    }
+
+    /// Nappes NON-piano : l'ancien comportement (notes tenues) est conservé.
+    #[test]
+    fn nappes_non_piano_restent_tenues() {
+        let cfg = cfg_test(); // piste nappes program 1 (pas piano)
+        let notes_arrays = vec![vec![48, 60, 64, 67], vec![41, 44, 48, 51]];
+        let beats = vec![4.0, 4.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let nappes: Vec<_> = out.iter().filter(|n| n.channel == CH_STR).collect();
+        assert_eq!(nappes.len(), 6, "3 chord tones × 2 accords");
+        assert!(nappes.iter().all(|n| (n.duration - 4.0).abs() < 1e-9),
+            "nappes tenues sur toute la durée");
+        assert!(nappes.iter().all(|n| (n.start_time % 4.0).abs() < 1e-9),
+            "plaquées au temps 1");
+    }
+
+    /// Seed aléatoire GLOBAL : varie d'un appel à l'autre (d'où la variété
+    /// des rendus) ; avec `cfg.seed = Some(n)` le rendu est strictement
+    /// déterministe (tests, cohérence PianoRoll ↔ audio côté frontend).
+    #[test]
+    fn seed_aleatoire_varie_et_seed_fixe_deterministe() {
+        // Aléatoire : sur 3 appels, au moins 2 valeurs distinctes.
+        let a = random_seed();
+        let b = random_seed();
+        let c = random_seed();
+        assert!(a != b || b != c, "le seed aléatoire doit varier ({a}, {b}, {c})");
+
+        // Déterministe : même seed → mêmes notes (walking + comping piano).
+        let mut cfg = cfg_test();
+        for t in &mut cfg.tracks {
+            if t.channel == CH_STR { t.program = 0; } // piano GM
+        }
+        cfg.seed = Some(42);
+        let notes_arrays = vec![vec![48, 60, 64, 67], vec![41, 44, 48, 51]];
+        let beats = vec![4.0, 4.0];
+        let n1 = generate_notes(&notes_arrays, &beats, &cfg);
+        let n2 = generate_notes(&notes_arrays, &beats, &cfg);
+        assert_eq!(n1.len(), n2.len(), "même seed → même nombre de notes");
+        for (x, y) in n1.iter().zip(n2.iter()) {
+            assert_eq!(x.start_time, y.start_time);
+            assert_eq!(x.pitch, y.pitch);
+            assert_eq!(x.duration, y.duration);
+        }
+    }
+
     /// Notation 3: (1,333 temps) : le lead skank joue (1 attaque), drums au
     /// temps 0, et le lead ne déborde pas (le contretemps 0,5 est dans l'accord).
     #[test]
@@ -1521,6 +1889,7 @@ mod tests_triolets {
     fn cfg_tt() -> RenderCfg {
         RenderCfg {
             tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(0),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },

@@ -21,7 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE};
-use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key};
+use crate::render::piano_plaque_position;
+use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Handle MIDI partagé entre threads — wrapping atomique de la connection midir.
 pub type MidiHandle = Arc<Mutex<MidiOutputConnection>>;
@@ -584,7 +585,7 @@ pub fn apply_tracks(lc: &Live, cfg: &[TrackCfg]) {
 /// - `ev`      : séquence d'accords (ChordEv)
 /// - `lc`      : état live partagé
 /// - `do_loop` : si vrai, boucle infinie
-pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop: bool) {
+pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop: bool, seed_opt: Option<u64>) {
     'outer: loop {
         // Reset : coupe toutes les notes, initialise les programmes
         rch(c);
@@ -616,6 +617,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
         let str_mute = t_str.map_or(true, |t| t.mute.load(Ordering::Relaxed));
         let drums_mute = t_drums.map_or(true, |t| t.mute.load(Ordering::Relaxed));
         let accent_mute = t_accent.map_or(true, |t| t.mute.load(Ordering::Relaxed));
+        // Piste Nappes = piano GM (program 0) → accords plaqués façon comping
+        // (replaqués rythmiques aux positions alternatives, voir generate_notes).
+        let is_piano_str = t_str.map_or(false, |t| t.program.load(Ordering::Relaxed) == 0);
         let vol_lead = t_lead.map(|t| t.volume.load(Ordering::Relaxed)).unwrap_or(0);
         let vol_bass = t_bass.map(|t| t.volume.load(Ordering::Relaxed)).unwrap_or(0);
         let vol_str = t_str.map(|t| t.volume.load(Ordering::Relaxed)).unwrap_or(0);
@@ -631,7 +635,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             &ev.iter().map(|e| notes_from_vec(&e.notes)).collect::<Vec<_>>(),
         );
 
-        let mut seed: u64 = 0; // Seed pour la walking bass (déterministe)
+        let mut seed: u64 = seed_opt.unwrap_or_else(crate::render::random_seed); // Seed musique (None = aléatoire)
         // Ligne de walking du run COURANT d'accords identiques (multiplication
         // « 1:Fm7x8 ») : générée au début du run, elle couvre TOUTES ses
         // mesures — déclarée ICI (au niveau de la boucle de lecture, PAS dans
@@ -640,8 +644,14 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
         // mesure du run, 1 = 2e, …).
         let mut walking_notes: Vec<u8> = Vec::new();
         let mut run_offset: usize = 0;
+        // Seed du run COURANT (avant incrément) — utilisé pour choisir la
+        // noire visée par la note sourde, cohérent avec generate_notes().
+        let mut run_seed: u64 = 0;
 
         // ── Parcours de la grille d'accords ─────────────────────
+        // Position absolue (beats) pour les règles du comping piano.
+        let mut seq_beat: f64 = 0.0;
+        let mut last_piano_abs: Option<f64> = None;
         for (i, e) in ev.iter().enumerate() {
             // Convertir les noms de notes textuels en MIDI
             let mut m: Vec<u8> = vec![];
@@ -671,6 +681,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                     }
                 }
                 if lc.stop.load(Ordering::Relaxed) { break 'outer; }
+                seq_beat += e.beats;
                 continue;
             }
 
@@ -692,6 +703,17 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             let mut last_b_drums = u64::MAX;
             let mut last_b_bass = 0u64;
             let mut prev_bass_note: u8 = 0;
+            // Note sourde (dead note) : jouée une fois par mesure éligible,
+            // coupée au pas suivant (le live échantillonne au 1/4 de temps).
+            let mut dead_fired = false;
+            let mut dead_off = false;
+            let mut dead_pitch_played: u8 = 0;
+            // Beat de basse connu au moment du déclenchement : si la basse a
+            // rejoué (beat avancé) entre la ghost et le pas suivant, c'est
+            // ELLE qui a coupé la ghost (no(prev)) — ne pas couper, sinon on
+            // tuerait la noire (surtout quand ghost et noire ont le même
+            // pitch, cas des notes graves clampées à l'octave).
+            let mut dead_fired_beat: u64 = 0;
 
             // ── Walking bass ────────────────────────────────────
             // Générer la ligne de walking pour la mesure courante. Les
@@ -731,6 +753,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         m.len() >= 2 && is_minor(&m[1..]),
                         scale,
                     );
+                    run_seed = seed;
                     seed = seed.wrapping_add(run as u64);
                     run_offset = 0;
                 } else {
@@ -761,13 +784,46 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             let pat = lc.pattern.load(Ordering::Relaxed);
             let short_chord = e.beats <= 1.0;
             let skip_nappe = pat == PAT_REGGAE && !short_chord;
+            // Piano GM (comping) : le plaqué n'est joué qu'à la position
+            // choisie (pas systématiquement au temps 1) — pos 0 = immédiat,
+            // sinon différé dans la boucle interne (nappe_pending). Mêmes
+            // règles que generate_notes : espacement minimal entre plaqués,
+            // pas de plaqué en 2e partie de mesure avant un changement
+            // d'accord.
+            let mut nappe_pending: Option<f64> = None;
+            let mut nappe_played = false;
             if !str_mute && !skip_nappe {
-                // Couper les nappes précédentes (Note Off = vélocité 0)
-                for n in &prev_nappe { no(c, ch_str, *n, 0); }
-                let str_vol = sc(vol_str, mv);
-                // Jouer toutes les chord tones en simultané (effet nappe)
-                for n in &nappe_notes { no_mv(c, ch_str, *n, str_vol, mv); }
-                prev_nappe = nappe_notes.clone();
+                if is_piano_str {
+                    // Règle 2 : pas de plaqué en 2e partie de mesure quand
+                    // l'accord suivant est différent (la walking joue déjà
+                    // l'accord suivant) — géré par piano_plaque_position.
+                    let next_diff = ev.get(i + 1).map_or(false, |ne| {
+                        let nm = notes_from_vec(&ne.notes);
+                        !nm.is_empty() && nm != m
+                    });
+                    if let Some(pos) = piano_plaque_position(
+                        seed, i, last_piano_abs, seq_beat, next_diff, e.beats,
+                    ) {
+                        if pos <= 0.0 {
+                            // Plaqué au temps 1 : immédiat
+                            for n in &prev_nappe { no(c, ch_str, *n, 0); }
+                            let str_vol = sc(vol_str, mv);
+                            for n in &nappe_notes { no_mv(c, ch_str, *n, str_vol, mv); }
+                            prev_nappe = nappe_notes.clone();
+                            nappe_played = true;
+                            last_piano_abs = Some(seq_beat + pos);
+                        } else {
+                            nappe_pending = Some(pos);
+                        }
+                    }
+                } else {
+                    // Nappes tenues classiques (non-piano)
+                    for n in &prev_nappe { no(c, ch_str, *n, 0); }
+                    let str_vol = sc(vol_str, mv);
+                    for n in &nappe_notes { no_mv(c, ch_str, *n, str_vol, mv); }
+                    prev_nappe = nappe_notes.clone();
+                    nappe_played = true;
+                }
             }
 
             // ── Boucle interne : chaque 1/4 de temps ──────────
@@ -819,6 +875,61 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                     }
                 }
 
+                // ── Nappes piano (comping) : plaqué différé ──
+                // Le pianiste plaque à la position choisie (autre temps ou
+                // 3e triolet de croche) — mêmes règles que generate_notes().
+                if !nappe_played {
+                    if let Some(ppos) = nappe_pending {
+                        if elapsed_ms / bd_ms >= ppos {
+                            for n in &prev_nappe { no(c, ch_str, *n, 0); }
+                            let str_vol = sc(vol_str, mv);
+                            for n in &nappe_notes { no_mv(c, ch_str, *n, str_vol, mv); }
+                            prev_nappe = nappe_notes.clone();
+                            nappe_played = true;
+                            last_piano_abs = Some(seq_beat + ppos);
+                        }
+                    }
+                }
+
+                // ── Note sourde (dead note) ─────────────
+                // Même phénomène que generate_notes() : une note très grave
+                // et très courte, placée 1 triolet de croche (1/3 de temps)
+                // AVANT une noire, une mesure sur deux du run (jamais la 1re).
+                // Le live échantillonne au 1/4 de temps : la note est jouée
+                // au pas le plus proche de la position théorique et coupée
+                // au pas suivant (~durée d'1 pas, très courte).
+                if walking && run_offset % 2 == 1 {
+                    if dead_off {
+                        // Ne couper que si la basse n'a PAS rejoué depuis le
+                        // déclenchement : sinon la ghost est déjà coupée par
+                        // le no(prev) de la basse et un no() ici couperait la
+                        // NOIRE (surtout si ghost et noire partagent le pitch).
+                        if last_b_bass == dead_fired_beat {
+                            no(c, ch_bass, dead_pitch_played, 0);
+                        }
+                        dead_off = false;
+                    } else if !dead_fired {
+                        let target = dead_target(run_seed, run_offset);
+                        let nb = run_offset * 4 + target; // noire visée dans la ligne
+                        if nb < walking_notes.len() && target < e.beats as usize {
+                            let dead_beat = target as f64 - DEAD_NOTE_OFFSET;
+                            if elapsed_ms / bd_ms >= dead_beat {
+                                // Hauteur = note de la ligne à la noire visée,
+                                // une octave plus bas (ghost note audible).
+                                let dead_pitch = dead_pitch_of(walking_notes[nb]);
+                                let bvol = sc(vol_bass, mv);
+                                no(c, ch_bass, prev_bass_note, 0);
+                                no_mv(c, ch_bass, dead_pitch, sc(bvol, DEAD_NOTE_VEL), mv);
+                                prev_bass_note = dead_pitch;
+                                dead_pitch_played = dead_pitch;
+                                dead_fired_beat = last_b_bass;
+                                dead_fired = true;
+                                dead_off = true;
+                            }
+                        }
+                    }
+                }
+
                 // ── Lead (pompe skank) ──────────────────
                 // Staccato sur contretemps : on au 3/4 de temps, off au 1/4 suivant
                 if !m.is_empty() {
@@ -854,6 +965,8 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
 
                 idx += 1;
             }
+
+            seq_beat += e.beats;
 
             // Vérifier le flag stop entre les accords
             if lc.stop.load(Ordering::Relaxed) { break 'outer; }

@@ -416,6 +416,8 @@ struct PlayReq {
     #[serde(default = "mv127")]
     master_vol: u8,                  // Volume master (0-127, défaut 127)
     #[serde(default)]
+    seed: Option<u64>,               // Seed des choix musicaux (None = aléatoire)
+    #[serde(default)]
     custom_notes: Vec<CustomNote>,    // Notes personnalisées du PianoRoll (optionnel)
     #[serde(default)]
     custom_channels: Vec<u8>,         // Canaux en mode PianoRoll (même vides) — les autres canaux jouent le mode classique
@@ -576,9 +578,10 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
         if !ev.is_empty() {
             let sq = ev.to_vec();
             let l = Arc::clone(lv);
+            let seed_opt = b.seed; // seed musical (None = aléatoire)
             std::thread::spawn(move || {
                 if let Ok(mut c) = h2.lock() {
-                    play_seq(&mut c, &sq, &l, do_loop);
+                    play_seq(&mut c, &sq, &l, do_loop, seed_opt);
                 }
             });
         } else if let Some(ref n) = b.notes {
@@ -735,6 +738,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         walking: b.walking.unwrap_or(false),
         sig: b.sig.clone(),
         lead_inst: b.inst_val,
+        seed: b.seed,
         tracks: tracks_cfg,
     };
 

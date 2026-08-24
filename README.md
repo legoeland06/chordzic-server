@@ -29,6 +29,14 @@ En mode **standalone**, le serveur embarque le frontend complet :
 
 - **Lecture MIDI temps réel** multi-pistes : Lead, Bass, Nappes, Drums, Accent
   (6 patterns batterie, walking bass, pompe skank, accent 2&4, A=432 Hz, master volume)
+- **🎸 Groove walking bass** : ghost notes (une note très courte et grave, octave
+  sous la ligne, vélocité max, 1 triolet de croche avant une noire, une mesure sur
+  deux — la note précédente est lâchée plus tôt, durée 2/3 = noire − 1 triolet) ;
+  **comping piano** (piste Nappes en GM 0 : accords plaqués façon jazz —
+  majoritairement temps 1, espacement min 2 temps, pas de plaqué en 2e partie de
+  mesure avant un changement d'accord) ; **seed musical aléatoire par rendu**
+  (ligne de walking, noires visées par les ghost, positions du comping varient
+  d'une écoute à l'autre — champ `seed` de la requête pour un rendu déterministe)
 - **🎹 Reconnaissance d'accords (mode Live)** : `GET /live-input` relaie les notes
   tenues sur le clavier du pianiste (Roland) — ordre d'arrivée **conservé** (l'ordre
   d'appui du pianiste est transmis tel quel, la reco trie elle-même ses classes)
@@ -173,13 +181,30 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-149 tests : parseur d'accords, patterns, walking bass, ticks SMF, entrée live
-(ordre d'arrivée), écho MIDI, program change, enregistrement MIDI, TTS
-(serveur Piper factice), presets Surge (scan ≥ 600, best-of, résolution de
-chemins), SoundFonts, normalisation anti-saturation, cycle de vie des grilles.
+154 tests : parseur d'accords, patterns, walking bass (lignes diatoniques,
+runs xN, ghost notes, tessiture), comping piano (positions, espacement,
+règle du changement d'accord, nappes tenues préservées), seed musical
+(aléatoire vs déterministe), ticks SMF, entrée live (ordre d'arrivée), écho
+MIDI, program change, enregistrement MIDI, TTS (serveur Piper factice),
+presets Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
+normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.0 (24/08/2026)** — 🎸 Groove & comping : ghost notes de walking bass
+  (très courte et grave, 1 triolet de croche avant une noire, une mesure sur
+deux, jamais la 1re d'un run — noire visée déterministe via seed ; la note
+précédente est lâchée plus tôt : durée 2/3 = noire − 1 triolet, elle s'arrête
+pile quand la ghost claque). Comping piano (piste Nappes en GM 0) : accords
+plaqués façon jazz (durée 0,5, majoritairement temps 1, parfois autre temps
+ou 3e triolet de croche — indépendant des ghost) ; règles : espacement min
+2 temps entre plaqués, pas de plaqué en 2e partie de mesure (≥ temps 3)
+quand l'accord suivant est différent (la walking y joue déjà l'accord
+suivant). Seed musical ALEATOIRE par rendu/lecture (walking, ghost, comping)
+— champ `seed` (Option) dans la requête pour un rendu déterministe ; les
+deux chemins (rendu Audio `generate_notes` + lecture MIDI `play_seq`)
+partagent les mêmes règles. Fix live : le note-off de la ghost ne coupe plus
+la noire suivante quand ils partagent le pitch (notes graves clampées).
 - **v2.7.6 (23/08/2026)** — 🗄️ `GET /grilles` en liste légère (métadonnées +
 début de grille, sans les pianoNotes/tracks) + nouveau `GET /grilles/:name`
 (contenu complet) — le Load n'envoie plus des Mo de notes à chaque ouverture
