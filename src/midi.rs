@@ -20,9 +20,9 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN, REGGAE_PATTERN};
+use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN, REGGAE_PATTERN, REGGAE_BASS_PATTERN};
 use crate::render::{piano_plaque, drum_jitter};
-use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
+use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target, reggae_bass_note};
 
 /// Handle MIDI partagé entre threads — wrapping atomique de la connection midir.
 pub type MidiHandle = Arc<Mutex<MidiOutputConnection>>;
@@ -695,6 +695,10 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             let root = m[0];
             // Les notes suivantes sont les chord tones (nappes, lead)
             let nappe_notes: Vec<u8> = m[1..].to_vec();
+            // Basse reggae : motif « mise en place » (R.json) quand la walking
+            // est désactivée — remplace la fondamentale tenue.
+            let reggae_motif = !walking && lc.pattern.load(Ordering::Relaxed) == PAT_REGGAE;
+            let mut last_bass_reggae: f64 = seq_beat - 0.001;
 
             // Durée de l'accord en ms
             let dur = (60_000.0 / lc.tempo.load(Ordering::Relaxed).max(20) as f64 * e.beats) as u64;
@@ -765,7 +769,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             }
 
             // ── Jouer la première note de basse ─────────────────
-            if !bass_mute {
+            if !bass_mute && !reggae_motif {
                 let bvol = sc(vol_bass, mv);
                 // `.get()` + repli : JAMAIS de panique d'index (la ligne du
                 // run peut être absente en reggae, ou plus courte que prévu
@@ -896,7 +900,30 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
 
                 // ── Basse (1 note par temps) ────────────
                 if !bass_mute {
-                    if beat > last_b_bass {
+                    if reggae_motif {
+                        // Basse reggae : motif en triolets déclenché par
+                        // position (même mécanique que les drums jazz/reggae).
+                        let cur_beat = seq_beat + elapsed_ms / bd_ms;
+                        let bpb = bars as f64;
+                        let mes_debut = (seq_beat / bpb).floor() * bpb;
+                        let mes = (mes_debut / bpb) as u32 % 4;
+                        let bvol = sc(vol_bass, mv);
+                        for &(pm, ptp, _pd, role) in REGGAE_BASS_PATTERN {
+                            if pm == mes as u8 {
+                                let coup = mes_debut + ptp as f64 / 3.0;
+                                if coup > last_bass_reggae && coup <= cur_beat
+                                    && coup >= seq_beat - 1e-9
+                                    && coup < seq_beat + e.beats
+                                {
+                                    let note = reggae_bass_note(root, role);
+                                    no(c, ch_bass, prev_bass_note, 0);
+                                    no_mv(c, ch_bass, note, bvol, mv);
+                                    prev_bass_note = note;
+                                    last_bass_reggae = coup;
+                                }
+                            }
+                        }
+                    } else if beat > last_b_bass {
                         let bvol = sc(vol_bass, mv);
                         let bass_note = if walking {
                             let bi = (beat % 4) as usize;

@@ -55,6 +55,19 @@ pub fn dead_target(seed: u64, measure_idx: usize) -> usize {
     ((seed + measure_idx as u64) % 4) as usize
 }
 
+/// Note de basse du motif REGGAE (mise en place de R.json) : fondamentale,
+/// octave ou quinte — toujours consonantes avec l'accord (règle d'harmonie).
+/// Les écarts sont ramenés dans la tessiture [MIN_NOTE, MAX_NOTE] par
+/// `bass_clamp` : une quinte ou une octave transposée d'octave reste la même
+/// note de l'accord.
+pub fn reggae_bass_note(root: u8, role: u8) -> u8 {
+    match role {
+        1 => bass_clamp(root + 12), // octave (repli sur root si trop haut)
+        2 => bass_clamp(root + 7),  // quinte (repli à l'octave inférieure)
+        _ => root,
+    }
+}
+
 /// Maintient une note MIDI dans la tessiture basse [MIN_NOTE, MAX_NOTE].
 /// Transpose d'une octave vers le bas ou le haut si nécessaire.
 ///

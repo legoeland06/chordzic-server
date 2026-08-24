@@ -19,8 +19,8 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN};
-use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
+use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN, REGGAE_BASS_PATTERN};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target, reggae_bass_note};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -612,6 +612,25 @@ pub fn generate_notes(
                 }
                 // Entrées au milieu d'un run : la basse a déjà été générée
                 // par le début du run (la ligne couvre toutes les mesures).
+            } else if cfg.pattern == "reggae" {
+                // Basse REGGAE : « mise en place » extraite de R.json (canal 2)
+                // — motif en triolets (temps 1, and du temps 2, temps 3 TENU
+                // le drop, temps 4), notes harmoniques fondamentale/octave/
+                // quinte (toujours consonantes, tessiture via bass_clamp).
+                let mes = ((abs_beats / beats_per_bar as f64).floor() as u32) % 4;
+                for &(pm, pt, pd, role) in REGGAE_BASS_PATTERN {
+                    if pm == mes as u8 {
+                        let start = abs_beats + pt as f64 / 3.0;
+                        let dur = (pd as f64 / 3.0).min(abs_beats + bc - start);
+                        if start < abs_beats + bc && dur > 0.0 {
+                            out.push(CustomNote {
+                                channel: CH_BASS, start_time: start,
+                                pitch: reggae_bass_note(bass_note, role),
+                                duration: dur, velocity: bv,
+                            });
+                        }
+                    }
+                }
             } else {
                 // Note tenue de basse sur toute la durée (walking off, accord
                 // < 1 temps ou sans chord tones — 1 note = la fondamentale,
@@ -2022,6 +2041,46 @@ mod tests_courtes {
                 .collect()
         };
         assert_ne!(sig(&d1), sig(&d2), "les drums doivent varier avec le seed");
+    }
+
+    /// Basse REGGAE : motif « mise en place » de R.json — positions en
+    /// triolets (temps 1, and du temps 2, temps 3 tenu = le drop, temps 4),
+    /// notes harmoniques fondamentale/octave/quinte (consonances, tessiture
+    /// via bass_clamp), cycle de 4 mesures — remplace la fondamentale tenue.
+    #[test]
+    fn basse_reggae_motif_remplace_la_note_tenue() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.walking = false;
+        // 4 mesures de Cm (fondamentale 36) : le motif complet (14 notes).
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 4];
+        let beats = vec![4.0; 4];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let bass: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        assert_eq!(bass.len(), crate::patterns::REGGAE_BASS_PATTERN.len(),
+            "motif basse reggae 4 mesures complet (14 notes)");
+        // Mes 1 : fondamentale 36 au temps 1, durée 2/3.
+        let n0 = bass.iter().find(|n| n.start_time.abs() < 1e-9).unwrap();
+        assert_eq!(n0.pitch, 36, "fondamentale au temps 1");
+        assert!((n0.duration - 2.0 / 3.0).abs() < 1e-9, "durée 2/3");
+        // Mes 1 temps 3 (2.0) : fondamentale TENUE 1 temps (le drop).
+        let drop = bass.iter().find(|n| (n.start_time - 2.0).abs() < 1e-9).unwrap();
+        assert_eq!(drop.pitch, 36);
+        assert!((drop.duration - 1.0).abs() < 1e-9, "drop tenu 1 temps");
+        // Harmonique : toutes les notes sont la fondamentale (36) ou la quinte
+        // (G1 = 31 via clamp de 43) — jamais de note hors accord.
+        for n in &bass {
+            assert!(n.pitch >= 22 && n.pitch <= 42, "tessiture respectée");
+            assert!(n.pitch == 36 || n.pitch == 31,
+                "note harmonique de C (fond/quinte/octave), got {}", n.pitch);
+        }
+        // 8 mesures → le cycle de 4 se répète (28 notes).
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let bass: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        assert_eq!(bass.len(), crate::patterns::REGGAE_BASS_PATTERN.len() * 2,
+            "cycle répété sur 8 mesures");
     }
 
     /// Pattern REGGAE : les drums suivent le pattern 8 mesures de référence
