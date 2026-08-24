@@ -995,15 +995,22 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 }
 
                 // ── Lead (pompe skank) ──────────────────
-                // Staccato sur contretemps : on au 3/4 de temps, off au 1/4 suivant
+                // Staccato sur contretemps : on au 3/4 de temps, off au 1/4
+                // suivant. En REGGAE : la pompe est sur le 3e triolet (2/3,
+                // fidèle à R.json) — jouée au pas 3/4 le plus proche, off au
+                // pas suivant (résolution 1/4 de temps).
                 if !m.is_empty() {
-                    // Note Off des notes précédentes (à idx=3, soit 3/4 du pas)
-                    if idx % 4 == 3 && !prev_lead.is_empty() {
+                    let reggae_pompe = pt == PAT_REGGAE;
+                    // Note Off des notes précédentes
+                    let off_at = if reggae_pompe { 0 } else { 3 };
+                    if idx % 4 == off_at && !prev_lead.is_empty() {
                         for &n in &prev_lead { no(c, ch_lead, n, 0); }
                         prev_lead.clear();
                     }
-                    // Note On sur contretemps (à idx=2, soit 2/4 = 1/2 pas)
-                    if idx % 4 == 2 && !lead_mute {
+                    // Note On sur contretemps (idx=2 : 1/2 pas) ou 3e triolet
+                    // (idx=3 : 3/4 pas, le plus proche de 2/3 en live)
+                    let on_at = if reggae_pompe { 3 } else { 2 };
+                    if idx % 4 == on_at && !lead_mute {
                         let lvol = sc(vol_lead, mv);
                         prev_lead = m.clone();
                         for &note in &m { no_mv(c, ch_lead, note, lvol, mv); }

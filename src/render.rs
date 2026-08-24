@@ -478,11 +478,14 @@ pub fn generate_notes(
         // Les notes suivantes = chord tones (lead, nappes, accent)
         let chord: &[u8] = if notes.len() > 1 { &notes[1..] } else { &[] };
 
-        // ── Lead — pompe skank : staccato sur contretemps 8ème ──
-        // Start = beat + 0.5 (contretemps), durée 0.25 (1/16 staccato).
+        // ── Lead — pompe skank : staccato sur contretemps ──
+        // Start = beat + 0.5 (contretemps 8ème), durée 0.25 (1/16 staccato).
+        // En REGGAE (fidèle à R.json, canal 0) : la pompe est sur le 3e
+        // TRIOLET (beat + 2/3) avec une durée de 1/12 — pas le contretemps.
         // Accord < 1 temps : plaqué au début (le contretemps déborderait).
         if !lead_mute {
             let lv = sc(lead_vol, 127);
+            let reggae_pompe = cfg.pattern == "reggae";
             if short_chord {
                 for &n in chord {
                     out.push(CustomNote {
@@ -492,11 +495,15 @@ pub fn generate_notes(
                 }
             } else {
                 for b in 0..nq {
-                    let start = abs_beats + b as f64 + 0.5;
+                    let (start, dur) = if reggae_pompe {
+                        (abs_beats + b as f64 + 2.0 / 3.0, 1.0 / 12.0)
+                    } else {
+                        (abs_beats + b as f64 + 0.5, 0.25)
+                    };
                     for &n in chord {
                         out.push(CustomNote {
                             channel: CH_LEAD, start_time: start, pitch: n,
-                            duration: 0.25, velocity: lv,
+                            duration: dur, velocity: lv,
                         });
                     }
                 }
@@ -2041,6 +2048,33 @@ mod tests_courtes {
                 .collect()
         };
         assert_ne!(sig(&d1), sig(&d2), "les drums doivent varier avec le seed");
+    }
+
+    /// Pompe LEAD en REGGAE : positionnée sur le 3e triolet (t + 2/3) comme
+    /// dans R.json (canal 0, positions 0.667/1.667/2.667/3.667), durée 1/12 —
+    /// au lieu du contretemps 1/2 (durée 1/16) des autres styles.
+    #[test]
+    fn lead_pompe_reggae_sur_3e_triolet() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 2];
+        let beats = vec![4.0, 4.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let leads: Vec<_> = out.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert_eq!(leads.len(), 24, "2 mesures × 4 temps × 3 chord tones");
+        // Position DANS le temps = 2/3 (3e triolet), quel que soit le temps.
+        assert!(leads.iter().all(|n| (n.start_time % 1.0 - 2.0 / 3.0).abs() < 1e-9),
+            "pompe sur le 3e triolet");
+        assert!(leads.iter().all(|n| (n.duration - 1.0 / 12.0).abs() < 1e-9),
+            "durée 1/12 (R.json)");
+        // Autres styles : contretemps 1/2 et durée 1/16 conservés.
+        let cfg2 = cfg_test(); // rock
+        let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
+        let leads2: Vec<_> = out2.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(leads2.iter().all(|n| (n.start_time % 1.0 - 0.5).abs() < 1e-9),
+            "rock : contretemps 1/2");
+        assert!(leads2.iter().all(|n| (n.duration - 0.25).abs() < 1e-9),
+            "rock : durée 1/16");
     }
 
     /// Basse REGGAE : motif « mise en place » de R.json — positions en
