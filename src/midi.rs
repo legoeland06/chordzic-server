@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE};
-use crate::render::piano_plaque_position;
+use crate::render::piano_plaque;
 use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Handle MIDI partagé entre threads — wrapping atomique de la connection midir.
@@ -801,11 +801,15 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let nm = notes_from_vec(&ne.notes);
                         !nm.is_empty() && nm != m
                     });
-                    if let Some(pos) = piano_plaque_position(
+                    if let Some((pos, _dur)) = piano_plaque(
                         seed, i, last_piano_abs, seq_beat, next_diff, e.beats,
                     ) {
-                        if pos <= 0.0 {
-                            // Plaqué au temps 1 : immédiat
+                        // Live : le pickup (pos < 0, 1 triolet avant le temps 1)
+                        // est joué au début de l'accord — la boucle échantillonne
+                        // au 1/4 de temps, approximation assumée.
+                        let pos_live = pos.max(0.0);
+                        if pos_live <= 0.0 {
+                            // Plaqué au temps 1 (ou pickup) : immédiat
                             for n in &prev_nappe { no(c, ch_str, *n, 0); }
                             let str_vol = sc(vol_str, mv);
                             for n in &nappe_notes { no_mv(c, ch_str, *n, str_vol, mv); }
@@ -813,7 +817,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                             nappe_played = true;
                             last_piano_abs = Some(seq_beat + pos);
                         } else {
-                            nappe_pending = Some(pos);
+                            nappe_pending = Some(pos_live);
                         }
                     }
                 } else {

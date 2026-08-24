@@ -257,15 +257,24 @@ pub fn generate_smf_fmt0(
 /// Distribution : 65 % temps 1 (0.0), 20 % un autre temps (1, 2 ou 3),
 /// 15 % le 3e triolet de croche d'un temps (t + 2/3) — le même placement
 /// que la ghost du contrebassiste, mais indépendant d'elle.
+/// Mélangeur déterministe 64 bits (splitmix64) — bien meilleure répartition
+/// que la simple multiplication pour les petits indices (les bits bas d'un
+/// hash multiplicatif sont corrélés).
+fn mix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 pub fn piano_position(seed: u64, chord_idx: usize) -> f64 {
-    let h = seed
-        .wrapping_add(chord_idx as u64)
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let r = (h >> 33) as u32; // bits hauts = bon mélange
-    match r % 20 {
-        // 80 % temps 1 (renforcé : l'espacement minimal rejette certains
-        // temps 1 après un plaqué tardif — la dominance doit rester nette).
-        0..=15 => 0.0,
+    let r = mix64(seed.wrapping_add(chord_idx as u64)) >> 32;
+    match (r % 20) as u32 {
+        // 70 % temps 1 (dominance préservée malgré les rejets d'espacement)
+        0..=13 => 0.0,
+        // 10 % : PICKUP — 1 triolet de croche avant le temps 1 de la mesure
+        // (l'accord est joué à l'avance, sec ou maintenu)
+        14..=15 => -1.0 / 3.0,
         16..=17 => ((r / 20) % 2 + 1) as f64, // 10 % : temps 2 ou 3
         _ => {
             // 10 % : 3e triolet de croche (t + 2/3), t ∈ {0, 1, 2, 3}
@@ -275,37 +284,59 @@ pub fn piano_position(seed: u64, chord_idx: usize) -> f64 {
     }
 }
 
+/// Durée du plaqué de piano — tirage déterministe via seed :
+/// - sec : 0.5 (croche)
+/// - MAINTENU : plus long qu'1 temps (1.5) — ou, pour un pickup (pos < 0),
+///   maintenu un temps entier EN PLUS du dernier triolet (1/3 + 1 = 4/3).
+/// La durée est bornée par la fin de l'accord (bc − pos).
+fn piano_duration(seed: u64, chord_idx: usize, pos: f64, bc: f64) -> f64 {
+    let r = mix64(seed.wrapping_add(chord_idx as u64).wrapping_add(0x517C_C1B7_2722_0A95));
+    let held = (r & 1) == 0; // 50 % maintenu, 50 % sec
+    let dur: f64 = if pos < 0.0 {
+        if held {
+            1.0 + 1.0 / 3.0 // pickup maintenu : 1/3 + 1 temps entier
+        } else {
+            0.5
+        }
+    } else if held {
+        1.5
+    } else {
+        0.5
+    };
+    dur.min(bc - pos)
+}
+
 /// Espacement minimal entre deux plaqués de piano (en temps) : le pianiste
 /// ne plaque jamais deux accords trop proches l'un de l'autre.
 pub const PIANO_MIN_GAP: f64 = 2.0;
 
-/// Choisit la position (beats, relatif au début de l'accord) du plaqué de
-/// piano, en appliquant les règles du pianiste :
+/// Choisit la position ET la durée du plaqué de piano (comping) — règles :
 /// 1. Jamais deux plaqués à moins de `PIANO_MIN_GAP` temps l'un de l'autre.
-/// 2. Pas de plaqué en 2e partie de mesure (≥ 2.0 = dès le 3e temps) QUAND
-///    la mesure est suivie d'un accord DIFFÉRENT — la ligne de walking joue
-///    déjà l'harmonie de l'accord suivant à partir du 3e temps, le pianiste
-///    ne doit pas re-plaquer l'ancien accord par-dessus.
+/// 2. Pas de plaqué en 2e partie de mesure (≥ 2.0) QUAND la mesure est
+///    suivie d'un accord DIFFÉRENT — sauf le PICKUP (pos < 0, 1 triolet de
+///    croche avant le temps 1) qui joue l'accord de la mesure courante et
+///    rejoint la walking bass (qui anticipe déjà l'accord suivant).
+/// 3. Durée : sec (0.5) ou maintenue (> 1 temps), voir `piano_duration`.
 ///
 /// Le tirage original (`piano_position`) est essayé en premier ; s'il viole
 /// une règle, on retombe sur la première position autorisée dans l'ordre de
-/// préférence (temps 1, autres temps, 3e triolets). Retourne `None` si
-/// aucune position ne convient (le pianiste laisse respirer).
-pub fn piano_plaque_position(
+/// préférence (temps 1, autres temps, pickup, 3e triolets). Retourne `None`
+/// si aucune position ne convient (le pianiste laisse respirer).
+pub fn piano_plaque(
     seed: u64,
     chord_idx: usize,
     last_abs: Option<f64>,
     abs_start: f64,
     next_chord_diff: bool,
     bc: f64,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     let first = piano_position(seed, chord_idx);
     // Ordre de préférence pour les replis : temps 1 d'abord, puis autres
-    // temps, puis 3e triolets de croche.
-    let replis: [f64; 8] = [
-        0.0, 1.0, 2.0, 3.0, 2.0 / 3.0, 1.0 + 2.0 / 3.0, 2.0 + 2.0 / 3.0, 3.0 + 2.0 / 3.0,
+    // temps, pickup, puis 3e triolets de croche.
+    let replis: [f64; 9] = [
+        0.0, 1.0, 2.0, 3.0, -1.0 / 3.0, 2.0 / 3.0, 1.0 + 2.0 / 3.0, 2.0 + 2.0 / 3.0, 3.0 + 2.0 / 3.0,
     ];
-    let mut cands: Vec<f64> = Vec::with_capacity(9);
+    let mut cands: Vec<f64> = Vec::with_capacity(10);
     cands.push(first);
     for c in replis {
         if (c - first).abs() > 1e-12 {
@@ -313,18 +344,23 @@ pub fn piano_plaque_position(
         }
     }
     for pos in cands {
+        let start_abs = abs_start + pos;
+        if start_abs < 0.0 {
+            continue; // pas avant le début du morceau (pickup du 1er accord)
+        }
         if pos >= bc {
-            continue;
+            continue; // la position doit être dans l'accord (le pickup < 0 anticipe)
         }
         if next_chord_diff && pos >= 2.0 {
             continue; // règle 2 : pas de plaqué en 2e partie avant changement
         }
         if let Some(la) = last_abs {
-            if (abs_start + pos - la).abs() < PIANO_MIN_GAP {
+            if (start_abs - la).abs() < PIANO_MIN_GAP {
                 continue; // règle 1 : espacement minimal
             }
         }
-        return Some(pos);
+        let dur = piano_duration(seed, chord_idx, pos, bc);
+        return Some((pos, dur));
     }
     None
 }
@@ -345,9 +381,12 @@ pub fn piano_plaque_position(
 ///    une note très courte et grave (octave sous la ligne, vélocité max)
 ///    placée 1 triolet de croche avant une noire, une mesure sur deux ;
 ///    la note précédente est lâchée plus tôt (durée 2/3 = noire − 1 triolet)
-/// 3. Nappes : piano GM (program 0) = accords PLAQUÉS façon comping
-///    (majoritairement temps 1, espacement min 2 temps entre plaqués, pas
-///    de plaqué en 2e partie de mesure avant un changement d'accord) ;
+/// 3. Nappes : piano GM (program 0) = accords PLAQUÉS façon comping :
+///    majoritairement temps 1 (70 %), sinon autre temps, 3e triolet de
+///    croche ou PICKUP (1 triolet avant le temps 1) ; durées SEC (0,5) ou
+///    MAINTENUES (> 1 temps, pickup maintenu = 4/3) ; espacement min 2
+///    temps entre plaqués ; pas de plaqué en 2e partie de mesure avant un
+///    changement d'accord ; accords < 2 temps → plaqué simple au temps 1 ;
 ///    les autres instruments gardent les notes tenues
 /// 4. Drums : pattern complet selon le style
 /// 5. Accent : coup sur temps 2&4
@@ -580,22 +619,38 @@ pub fn generate_notes(
             let sv = sc(str_vol, 127);
             let is_piano = str_cfg.map_or(false, |t| t.program == 0);
             if is_piano {
-                // Règles du pianiste : espacement minimal entre plaqués, et
-                // pas de plaqué en 2e partie de mesure quand l'accord suivant
-                // est différent (la walking joue déjà l'accord suivant).
-                let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
-                if let Some(pos) = piano_plaque_position(
-                    seed, ci, last_piano_abs, abs_beats, next_diff, bc,
-                ) {
-                    let dur = 0.5f64.min(bc - pos);
+                if bc < 2.0 {
+                    // Règle 2 (Eric) : accords de MOINS de 2 temps → toutes
+                    // les règles de comping disparaissent, plaqué simple sur
+                    // le premier temps.
+                    let dur = 0.5f64.min(bc);
                     if dur > 0.0 {
                         for &n in chord {
                             out.push(CustomNote {
-                                channel: CH_STR, start_time: abs_beats + pos,
+                                channel: CH_STR, start_time: abs_beats,
                                 pitch: n, duration: dur, velocity: sv,
                             });
                         }
-                        last_piano_abs = Some(abs_beats + pos);
+                        last_piano_abs = Some(abs_beats);
+                    }
+                } else {
+                    // Comping complet : espacement min entre plaqués, pas de
+                    // plaqué en 2e partie avant un changement d'accord, PICKUP
+                    // possible (1 triolet de croche avant le temps 1), durées
+                    // sec (0.5) ou maintenues (> 1 temps).
+                    let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
+                    if let Some((pos, dur)) = piano_plaque(
+                        seed, ci, last_piano_abs, abs_beats, next_diff, bc,
+                    ) {
+                        if dur > 0.0 {
+                            for &n in chord {
+                                out.push(CustomNote {
+                                    channel: CH_STR, start_time: abs_beats + pos,
+                                    pitch: n, duration: dur, velocity: sv,
+                                });
+                            }
+                            last_piano_abs = Some(abs_beats + pos);
+                        }
                     }
                 }
             } else {
@@ -1772,7 +1827,7 @@ mod tests_courtes {
         starts.dedup();
         assert_eq!(starts.len(), 40, "un plaqué par accord");
         let t1 = starts.iter().filter(|s| (**s % 4.0).abs() < 1e-6).count();
-        assert!(t1 > starts.len() / 2, "la majorité des plaqués est sur le temps 1 ({t1}/40)");
+        assert!(t1 > starts.len() / 2, "le temps 1 reste dominant ({t1}/40)");
         // Règle 1 : jamais deux plaqués trop proches (espacement ≥ 2 temps).
         for w in starts.windows(2) {
             assert!(w[1] - w[0] >= crate::render::PIANO_MIN_GAP - 1e-6,
@@ -1786,15 +1841,17 @@ mod tests_courtes {
                     (pos - (t + 2.0 / 3.0)).abs() < 1e-9
                 };
             assert!(ok, "position rythmique valide : {pos}");
-            assert!(n.duration <= 0.5 + 1e-9, "plaqué court (piano)");
-            assert!(n.duration > 0.0 && n.duration <= 4.0 - pos + 1e-9,
-                "ne déborde pas de l'accord");
+            assert!(n.start_time >= 0.0, "pas de note avant le début");
+            // Durée : sec (0.5), maintenu 1.5, ou pickup maintenu 4/3.
+            assert!(n.duration > 0.0 && n.duration <= 2.0, "durée de plaqué plausible");
         }
     }
 
     /// Règle 2 : avant un changement d'accord, la walking joue déjà l'accord
     /// suivant dès le 3e temps → le pianiste ne plaque PAS en 2e partie de
-    /// mesure (pos ≥ 2.0) quand la mesure est suivie d'un accord DIFFÉRENT.
+    /// mesure (pos ≥ 2.0) quand la mesure est suivie d'un accord DIFFÉRENT —
+    /// sauf le PICKUP (1 triolet de croche avant le temps 1, position 3.667
+    /// de la mesure précédente) qui joue l'accord de la mesure courante.
     #[test]
     fn nappes_piano_pas_de_plaque_en_2e_partie_avant_changement() {
         let mut cfg = cfg_test();
@@ -1802,7 +1859,7 @@ mod tests_courtes {
             if t.channel == CH_STR { t.program = 0; } // piano GM
         }
         // Alternance Cmaj / Fmaj : chaque accord (sauf le dernier) est suivi
-        // d'un accord différent → plaqués limités à la 1re moitié de mesure.
+        // d'un accord différent → plaqués normaux limités à la 1re moitié.
         let notes_arrays = vec![
             vec![48, 60, 64, 67], vec![41, 44, 48, 51],
             vec![48, 60, 64, 67], vec![41, 44, 48, 51],
@@ -1817,8 +1874,22 @@ mod tests_courtes {
         assert!(!nappes.is_empty());
         // Dernier accord (44.0-48.0) : pas d'accord suivant → exempté.
         for n in nappes.iter().filter(|n| n.start_time < 44.0) {
+            let mesure = (n.start_time / 4.0).floor() as usize;
             let pos = n.start_time % 4.0;
-            assert!(pos < 2.0, "pas de plaqué en 2e partie avant changement (pos {pos})");
+            let accord_m: &[u8] = if mesure % 2 == 0 { &[60, 64, 67] } else { &[44, 48, 51] };
+            let accord_m1: &[u8] = if (mesure + 1) % 2 == 0 { &[60, 64, 67] } else { &[44, 48, 51] };
+            if accord_m.contains(&n.pitch) {
+                // Plaqué normal de cette mesure : pas de 2e partie avant
+                // un changement d'accord.
+                assert!(pos < 2.0,
+                    "plaqué normal en 2e partie avant changement (mesure {mesure}, pos {pos})");
+            } else {
+                // Pickup : joue l'accord de la mesure suivante, placé 1
+                // triolet de croche avant son temps 1.
+                assert!(accord_m1.contains(&n.pitch), "pickup : pitch inattendu {}", n.pitch);
+                assert!((pos - (3.0 + 2.0 / 3.0)).abs() < 1e-6,
+                    "pickup à 1 triolet avant le temps 1 (pos {pos})");
+            }
         }
     }
 

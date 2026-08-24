@@ -32,11 +32,14 @@ En mode **standalone**, le serveur embarque le frontend complet :
 - **🎸 Groove walking bass** : ghost notes (une note très courte et grave, octave
   sous la ligne, vélocité max, 1 triolet de croche avant une noire, une mesure sur
   deux — la note précédente est lâchée plus tôt, durée 2/3 = noire − 1 triolet) ;
-  **comping piano** (piste Nappes en GM 0 : accords plaqués façon jazz —
-  majoritairement temps 1, espacement min 2 temps, pas de plaqué en 2e partie de
-  mesure avant un changement d'accord) ; **seed musical aléatoire par rendu**
-  (ligne de walking, noires visées par les ghost, positions du comping varient
-  d'une écoute à l'autre — champ `seed` de la requête pour un rendu déterministe)
+  **comping piano** (piste Nappes en GM 0 : accords plaqués façon jazz — 70 %
+  temps 1, sinon autre temps, 3e triolet ou PICKUP 1 triolet avant le temps 1 ;
+  durées sec (0,5) ou maintenues (> 1 temps, pickup maintenu = 4/3) ; espacement
+  min 2 temps ; pas de plaqué en 2e partie de mesure avant un changement d'accord ;
+  accords < 2 temps → plaqué simple au temps 1) ; **seed musical aléatoire par
+  rendu** (ligne de walking, noires visées par les ghost, positions/durées du
+  comping varient d'une écoute à l'autre — champ `seed` de la requête pour un
+  rendu déterministe)
 - **🎹 Reconnaissance d'accords (mode Live)** : `GET /live-input` relaie les notes
   tenues sur le clavier du pianiste (Roland) — ordre d'arrivée **conservé** (l'ordre
   d'appui du pianiste est transmis tel quel, la reco trie elle-même ses classes)
@@ -196,13 +199,15 @@ normalisation anti-saturation, cycle de vie des grilles.
 deux, jamais la 1re d'un run — noire visée déterministe via seed ; la note
 précédente est lâchée plus tôt : durée 2/3 = noire − 1 triolet, elle s'arrête
 pile quand la ghost claque). Comping piano (piste Nappes en GM 0) : accords
-plaqués façon jazz (durée 0,5, majoritairement temps 1, parfois autre temps
-ou 3e triolet de croche — indépendant des ghost) ; règles : espacement min
-2 temps entre plaqués, pas de plaqué en 2e partie de mesure (≥ temps 3)
-quand l'accord suivant est différent (la walking y joue déjà l'accord
-suivant). Seed musical ALEATOIRE par rendu/lecture (walking, ghost, comping)
-— champ `seed` (Option) dans la requête pour un rendu déterministe ; les
-deux chemins (rendu Audio `generate_notes` + lecture MIDI `play_seq`)
+plaqués façon jazz — 70 % temps 1, sinon autre temps, 3e triolet de croche
+ou PICKUP (1 triolet de croche avant le temps 1, sec ou maintenu 4/3) ;
+durées SEC (0,5) ou MAINTENUES (1,5) ; règles : espacement min 2 temps entre
+plaqués, pas de plaqué en 2e partie de mesure (≥ temps 3) quand l'accord
+suivant est différent (la walking y joue déjà l'accord suivant), accords de
+moins de 2 temps → plaqué simple au temps 1 (les règles de comping
+s'éteignent). Seed musical ALEATOIRE par rendu/lecture (walking, ghost,
+comping) — champ `seed` (Option) dans la requête pour un rendu déterministe ;
+les deux chemins (rendu Audio `generate_notes` + lecture MIDI `play_seq`)
 partagent les mêmes règles. Fix live : le note-off de la ghost ne coupe plus
 la noire suivante quand ils partagent le pitch (notes graves clampées).
 - **v2.7.6 (23/08/2026)** — 🗄️ `GET /grilles` en liste légère (métadonnées +
