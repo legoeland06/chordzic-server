@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{sc, JAZZ_PATTERN};
+use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -679,25 +679,28 @@ pub fn generate_notes(
             }
         }
 
-        // ── Drums JAZZ — pattern 8 mesures fidèle à WalkingBassline.json ──
-        // Coups en triolets de croche (12 par mesure) : générés hors de la
-        // boucle par temps (ils ne tombent pas sur les temps entiers). La
-        // mesure du pattern = mesure ABSOLUE de la grille (mod 8) ; les
-        // coups hors de l'accord courant sont filtrés. Vélocités et durées
-        // originales du fichier de référence.
-        if !drums_mute && cfg.pattern == "jazz" {
+        // ── Drums JAZZ / REGGAE — patterns 8 mesures fidèles aux grilles de
+        // référence (WalkingBassline.json / R.json) : coups en triolets de
+        // croche (12 par mesure), générés hors de la boucle par temps (ils ne
+        // tombent pas sur les temps entiers). La mesure du pattern = mesure
+        // ABSOLUE de la grille (mod 8) ; les coups hors de l'accord courant
+        // sont filtrés. Vélocités et durées originales, humanisées par le
+        // seed (vélocité ±8, timing ±1/48 — début clampé à l'accord).
+        if !drums_mute && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+            let pattern: &[(u8, u8, u8, u8, u8)] = if cfg.pattern == "jazz" {
+                JAZZ_PATTERN
+            } else {
+                REGGAE_PATTERN
+            };
             let dv = sc(drums_vol, 127);
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
             let pm_cible = ((mes_debut / bpb) as u32) % 8;
-            for &(pm, pt, pp, pv, pd) in JAZZ_PATTERN {
+            for &(pm, pt, pp, pv, pd) in pattern {
                 if pm == pm_cible as u8 {
-                    // Humanisation : vélocité ±8, timing ±1/48 (seed global).
-                    // Le début est clampé à l'accord (un jitter négatif ne
-                    // doit pas sortir le coup de la mesure).
                     let (vd, td) = drum_jitter(seed, pm, pt, pp);
                     let start = (mes_debut + pt as f64 / 3.0 + td).max(abs_beats);
-                    if start >= abs_beats && start < abs_beats + bc {
+                    if start < abs_beats + bc {
                         out.push(CustomNote {
                             channel: CH_DRUMS, start_time: start,
                             pitch: pp, duration: pd as f64 / 3.0,
@@ -727,8 +730,6 @@ pub fn generate_notes(
                 let hh55 = sc(dv, 55);
                 let hh45 = sc(dv, 45);
                 let hh40 = sc(dv, 10);      // HH ghost
-                let hh60 = sc(dv, 60);
-                let hh65 = sc(dv, 65);
 
                 // Durée drums : 1/16 (0.25 beat) — one-shot
                 let mut hit = |p: u8, v: u8, at: f64| {
@@ -743,16 +744,8 @@ pub fn generate_notes(
 
                 match cfg.pattern.as_str() {
                     "reggae" => {
-                        match bar_beat {
-                            0 | 1 | 3 => { hit(HH, hh60, t0); }
-                            2 => {
-                                hit(KICK, sc(dv, 120), t0);
-                                hit(HH, hh65, t0);
-                                hit(RIM, sc(dv, 90), t0);
-                            }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, hh40, up); }
+                        // Pattern reggae généré hors boucle (8 mesures,
+                        // triolets, fidèle à R.json) — voir plus haut.
                     }
                     "jazz" => {
                         // Drums jazz générés hors boucle (pattern 8 mesures en
@@ -2029,6 +2022,52 @@ mod tests_courtes {
                 .collect()
         };
         assert_ne!(sig(&d1), sig(&d2), "les drums doivent varier avec le seed");
+    }
+
+    /// Pattern REGGAE : les drums suivent le pattern 8 mesures de référence
+    /// (R.json, mes 34-41) — one-drop : HH sur temps + 3e triolets (ghost),
+    /// KICK+RIM+HH sur le temps 3, variantes (pedal HH, crash, HH ouverte,
+    /// ride-bell). Humanisé par le seed comme le jazz.
+    #[test]
+    fn drums_reggae_pattern_8_mesures() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        // 8 mesures : le pattern complet (78 coups) est joué.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
+        assert_eq!(drums.len(), crate::patterns::REGGAE_PATTERN.len(),
+            "pattern reggae 8 mesures complet (78 coups)");
+        // Mes 1 (0.0) : HH 42, vélocité ≈ sc(100,60) ± jitter.
+        let hh0 = drums.iter().find(|n| n.pitch == 42 && n.start_time.abs() < 0.1).unwrap();
+        assert!((hh0.velocity as i16 - sc(100, 60) as i16).abs() <= 8, "HH humanisé ±8");
+        // Mes 1 temps 3 (2.0 ± jitter) : le « drop » KICK 36 + RIM 37 + HH.
+        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 2.0).abs() < 0.1),
+            "kick du drop");
+        assert!(drums.iter().any(|n| n.pitch == 37 && (n.start_time - 2.0).abs() < 0.1),
+            "rim du drop");
+        // Mes 4 du pattern (pm 3, abs 12.0-16.0) : pedal HH 44 à 12.0,
+        // ride-bell 53 à 14.0.
+        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 12.0).abs() < 0.1),
+            "pedal HH mes 4");
+        assert!(drums.iter().any(|n| n.pitch == 53 && (n.start_time - 14.0).abs() < 0.1),
+            "ride-bell mes 4");
+        // Mes 7 (24.0-28.0) : crash 49 à 24.0. Mes 8 (28.0-32.0) : HH
+        // ouverte 46 à 30.0 (pm 7, pos 2.0).
+        assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 24.0).abs() < 0.1),
+            "crash mes 7");
+        assert!(drums.iter().any(|n| n.pitch == 46 && (n.start_time - 30.0).abs() < 0.1),
+            "HH ouverte mes 8");
+        // 16 mesures → le pattern se répète (156 coups), aucune note hors bornes.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
+        let beats = vec![4.0; 16];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
+        assert_eq!(drums.len(), crate::patterns::REGGAE_PATTERN.len() * 2,
+            "pattern répété sur 16 mesures");
+        assert!(drums.iter().all(|n| n.start_time >= -0.05 && n.start_time + n.duration <= 64.5 + 1e-9),
+            "aucun coup hors bornes (jitter inclus)");
     }
 
     /// Notation 3: (1,333 temps) : le lead skank joue (1 attaque), drums au

@@ -20,7 +20,7 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN};
+use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN, REGGAE_PATTERN};
 use crate::render::{piano_plaque, drum_jitter};
 use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
@@ -851,18 +851,23 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
 
                 // ── Drums ────────────────────────────────
                 if !drums_mute {
-                    if pt == PAT_JAZZ {
-                        // Pattern jazz 8 mesures (triolets) fidèle à
-                        // WalkingBassline.json : déclenché par POSITION en
-                        // tiers, pas par temps. La boucle échantillonne au
+                    if pt == PAT_JAZZ || pt == PAT_REGGAE {
+                        // Patterns JAZZ/REGGAE 8 mesures (triolets) fidèles
+                        // aux grilles de référence : déclenchés par POSITION
+                        // en tiers, pas par temps. La boucle échantillonne au
                         // 1/4 de temps — chaque coup est joué au pas le plus
                         // proche (erreur ≤ 1/4 de temps, comme les ghost).
+                        let pattern: &[(u8, u8, u8, u8, u8)] = if pt == PAT_JAZZ {
+                            JAZZ_PATTERN
+                        } else {
+                            REGGAE_PATTERN
+                        };
                         let cur_beat = seq_beat + elapsed_ms / bd_ms;
                         let bpb = bars as f64;
                         let mes_debut = (seq_beat / bpb).floor() * bpb;
                         let pm_cible = ((mes_debut / bpb) as u32) % 8;
                         let dvol = sc(vol_drums, mv);
-                        for &(pm, ptp, pp, pv, _pd) in JAZZ_PATTERN {
+                        for &(pm, ptp, pp, pv, _pd) in pattern {
                             if pm == pm_cible as u8 {
                                 let coup = mes_debut + ptp as f64 / 3.0;
                                 if coup > last_jazz_beat && coup <= cur_beat
