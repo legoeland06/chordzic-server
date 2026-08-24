@@ -28,7 +28,10 @@ En mode **standalone**, le serveur embarque le frontend complet :
 ## Fonctionnalités
 
 - **Lecture MIDI temps réel** multi-pistes : Lead, Bass, Nappes, Drums, Accent
-  (6 patterns batterie, walking bass, pompe skank, accent 2&4, A=432 Hz, master volume)
+  (6 patterns batterie dont JAZZ fidèle à la grille de référence
+  WalkingBassline.json — 8 mesures, triolets, ride/snare comping/pedal HH/
+  kick bombs, vélocités et durées originales —, walking bass, pompe skank,
+  accent 2&4, A=432 Hz, master volume)
 - **🎸 Groove walking bass** : ghost notes (une note très courte et grave, octave
   sous la ligne, vélocité max, 1 triolet de croche avant une noire, une mesure sur
   deux — la note précédente est lâchée plus tôt, durée 2/3 = noire − 1 triolet) ;
@@ -198,7 +201,12 @@ normalisation anti-saturation, cycle de vie des grilles.
   (très courte et grave, 1 triolet de croche avant une noire, une mesure sur
 deux, jamais la 1re d'un run — noire visée déterministe via seed ; la note
 précédente est lâchée plus tôt : durée 2/3 = noire − 1 triolet, elle s'arrête
-pile quand la ghost claque). Comping piano (piste Nappes en GM 0) : accords
+pile quand la ghost claque). 🥁 Pattern JAZZ refait à partir de la grille de
+référence WalkingBassline.json (piste drums canal 9) : cycle de 8 mesures,
+coups en triolets de croche, ride 59/51, hi-hat pédale 44, snare comping
+(vélocités 44-92), kick bombs, crash/toms — vélocités et durées originales
+(render) ; le live déclenche les coups par position en tiers. Comping piano
+(piste Nappes en GM 0) : accords
 plaqués façon jazz — 70 % temps 1, sinon autre temps, 3e triolet de croche
 ou PICKUP (1 triolet de croche avant le temps 1, sec ou maintenu 4/3) ;
 durées SEC (0,5) ou MAINTENUES (1,5) ; règles : espacement min 2 temps entre

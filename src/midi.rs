@@ -20,7 +20,7 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE};
+use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN};
 use crate::render::piano_plaque;
 use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
@@ -708,6 +708,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             let mut dead_fired = false;
             let mut dead_off = false;
             let mut dead_pitch_played: u8 = 0;
+            // Position (beats) du dernier pas traité pour le pattern jazz :
+            // réinitialisé juste avant l'entrée pour ne rejouer aucun coup.
+            let mut last_jazz_beat: f64 = seq_beat - 0.001;
             // Beat de basse connu au moment du déclenchement : si la basse a
             // rejoué (beat avancé) entre la ghost et le pas suivant, c'est
             // ELLE qui a coupé la ghost (no(prev)) — ne pas couper, sinon on
@@ -846,9 +849,32 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 let bars = (sig_val / 10).max(1) as u64;
                 let beat = (elapsed_ms / bd_ms) as u64;
 
-                // ── Drums (sur le temps) ─────────────────
+                // ── Drums ────────────────────────────────
                 if !drums_mute {
-                    if last_b_drums == u64::MAX || beat > last_b_drums {
+                    if pt == PAT_JAZZ {
+                        // Pattern jazz 8 mesures (triolets) fidèle à
+                        // WalkingBassline.json : déclenché par POSITION en
+                        // tiers, pas par temps. La boucle échantillonne au
+                        // 1/4 de temps — chaque coup est joué au pas le plus
+                        // proche (erreur ≤ 1/4 de temps, comme les ghost).
+                        let cur_beat = seq_beat + elapsed_ms / bd_ms;
+                        let bpb = bars as f64;
+                        let mes_debut = (seq_beat / bpb).floor() * bpb;
+                        let pm_cible = ((mes_debut / bpb) as u32) % 8;
+                        let dvol = sc(vol_drums, mv);
+                        for &(pm, ptp, pp, pv, _pd) in JAZZ_PATTERN {
+                            if pm == pm_cible as u8 {
+                                let coup = mes_debut + ptp as f64 / 3.0;
+                                if coup > last_jazz_beat && coup <= cur_beat
+                                    && coup >= seq_beat - 1e-9
+                                    && coup < seq_beat + e.beats
+                                {
+                                    no(c, 9, pp, sc(dvol, pv));
+                                }
+                            }
+                        }
+                        last_jazz_beat = cur_beat;
+                    } else if last_b_drums == u64::MAX || beat > last_b_drums {
                         let dvol = sc(vol_drums, mv);
                         drum_hit(c, beat, pt, true, false, bars, dvol, 127);
                         last_b_drums = beat;

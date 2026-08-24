@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::sc;
+use crate::patterns::{sc, JAZZ_PATTERN};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -663,6 +663,31 @@ pub fn generate_notes(
             }
         }
 
+        // ── Drums JAZZ — pattern 8 mesures fidèle à WalkingBassline.json ──
+        // Coups en triolets de croche (12 par mesure) : générés hors de la
+        // boucle par temps (ils ne tombent pas sur les temps entiers). La
+        // mesure du pattern = mesure ABSOLUE de la grille (mod 8) ; les
+        // coups hors de l'accord courant sont filtrés. Vélocités et durées
+        // originales du fichier de référence.
+        if !drums_mute && cfg.pattern == "jazz" {
+            let dv = sc(drums_vol, 127);
+            let bpb = beats_per_bar as f64;
+            let mes_debut = (abs_beats / bpb).floor() * bpb;
+            let pm_cible = ((mes_debut / bpb) as u32) % 8;
+            for &(pm, pt, pp, pv, pd) in JAZZ_PATTERN {
+                if pm == pm_cible as u8 {
+                    let start = mes_debut + pt as f64 / 3.0;
+                    if start >= abs_beats && start < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: start,
+                            pitch: pp, duration: pd as f64 / 3.0,
+                            velocity: sc(dv, pv),
+                        });
+                    }
+                }
+            }
+        }
+
         // ── Drums + Accent : par temps ────────────
         for b in 0..slots {
             // Beat absolu pour le pattern (wrap à beats_per_bar)
@@ -707,21 +732,8 @@ pub fn generate_notes(
                         if play_up { hit(HH, hh40, up); }
                     }
                     "jazz" => {
-                        let bb2 = bar_beat % 8; // Le jazz se répète sur 2 mesures
-                        match bb2 {
-                            0 | 2 | 6 => { hit(51, hh60, t0); } // Ride
-                            4 => {
-                                hit(51, hh60, t0);
-                                hit(44, sc(dv, 40), t0); // HH pedale
-                            }
-                            7 => {
-                                hit(51, hh60, t0);
-                                hit(44, sc(dv, 40), t0);
-                                hit(RIM, sc(dv, 50), t0);
-                            }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, 35, up); }
+                        // Drums jazz générés hors boucle (pattern 8 mesures en
+                        // triolets, fidèle à WalkingBassline.json) — voir plus haut.
                     }
                     "pop" => {
                         match bar_beat % 4 {
@@ -1935,6 +1947,44 @@ mod tests_courtes {
             assert_eq!(x.pitch, y.pitch);
             assert_eq!(x.duration, y.duration);
         }
+    }
+
+    /// Pattern JAZZ : les drums suivent le pattern 8 mesures de référence
+    /// (WalkingBassline.json) — ride 59 au temps 1, pedal HH 44, snare
+    /// comping aux triolets, durées en tiers, vélocités du fichier.
+    #[test]
+    fn drums_jazz_pattern_8_mesures() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "jazz".into();
+        // 8 mesures identiques : le pattern complet (77 coups) est joué.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
+        assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len(),
+            "pattern 8 mesures complet (77 coups)");
+        // Mes 1 (0.0) : ride 59, vélocité sc(100,76), tenu 1 temps.
+        let ride0 = drums.iter().find(|n| n.pitch == 59 && n.start_time.abs() < 1e-9).unwrap();
+        assert_eq!(ride0.velocity, sc(100, 76));
+        assert!((ride0.duration - 1.0).abs() < 1e-9, "ride tenu 1 temps");
+        // Mes 1 temps 2 (1.0) : ride + pedal HH 44.
+        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 1.0).abs() < 1e-9),
+            "pedal HH temps 2");
+        // Mes 3 (8.0-12.0) : crash 49 à 11.0 (position 3.0).
+        assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 11.0).abs() < 1e-9),
+            "crash mes 3");
+        // Mes 7 (24.0-28.0) : kick 36 à 24.0 (position 0.0).
+        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 24.0).abs() < 1e-9),
+            "kick mes 7");
+        // 16 mesures → le pattern se répète (154 coups), aucune note hors bornes.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
+        let beats = vec![4.0; 16];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
+        assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len() * 2,
+            "pattern répété sur 16 mesures");
+        assert!(drums.iter().all(|n| n.start_time >= 0.0 && n.start_time + n.duration <= 64.0 + 1e-9),
+            "aucun coup hors bornes");
     }
 
     /// Notation 3: (1,333 temps) : le lead skank joue (1 attaque), drums au
