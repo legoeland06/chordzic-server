@@ -57,7 +57,7 @@ use std::sync::{Arc, Mutex};
 use tower_http::cors::CorsLayer;
 use patterns::{groove_code, pat};
 use midi::{
-    apply_tracks, init_midi, note_midi, play_seq, play_notes, rch, pb, cc, pc, no_mv, ChordEv, Live, LiveTrack,
+    apply_tracks, init_midi, note_midi, play_notes, rch, pb, cc, pc, no_mv, ChordEv, Live, LiveTrack,
     MidiHandle, TrackCfg as MidiTrackCfg,
 };
 
@@ -590,17 +590,47 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
 
         // Séquence d'accords ou notes immédiates ?
         if !ev.is_empty() {
-            let sq = ev.to_vec();
-            let l = Arc::clone(lv);
-            // Seed musical : celui de la requête, sinon le seed de SESSION
-            // (fixé par le dernier render-notes/render-wav) → le live joue
-            // EXACTEMENT ce que le mode Navig affiche et entend.
-            let seed_opt = b.seed.or_else(|| *s.last_seed.lock().unwrap());
-            std::thread::spawn(move || {
-                if let Ok(mut c) = h2.lock() {
-                    play_seq(&mut c, &sq, &l, do_loop, seed_opt);
-                }
-            });
+            // 🎯 MODE LIVE ≡ MODE NAVIG : le Live joue les notes de
+            // generate_notes (le MÊME moteur que le Navig — render-wav /
+            // navig-play-midi), au lieu de play_seq qui ré-implémentait la
+            // génération en temps réel et divergeait (grooves, timing,
+            // instruments). Le seed de session est réutilisé → mêmes notes
+            // EXACTES que l'affichage et le WAV. Le pianiste continue de
+            // passer par live_input (thru/écho, indépendant).
+            let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+            apply_session_seed(&s, &mut rcfg, false);
+            let all_notes = build_all_notes(&b, &notes_arrays, &beats, &rcfg);
+            if all_notes.is_empty() {
+                return (StatusCode::BAD_REQUEST, "Aucune note à jouer").into_response();
+            }
+            let gen = s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let start_at = b.start_at.unwrap_or(0.0);
+            let total_beats = all_notes.iter()
+                .map(|n| n.start_time + n.duration).fold(0.0, f64::max);
+            let loop_start = b.loop_start.unwrap_or(0.0);
+            let loop_end = b.loop_end.unwrap_or(0.0);
+            let loop_end = if loop_end > loop_start + 0.01 { loop_end } else { total_beats };
+            midi_play_custom(
+                h2.clone(),
+                all_notes,
+                rcfg.tracks.to_vec(),
+                b.tempo,
+                start_at,
+                gen,
+                s.midi_gen.clone(),
+                s.click.clone(),
+                sig_code(&b.sig),
+                total_beats,
+                // Volume réel du Live (réglé via le fader → /config) — le
+                // frontend mode Live n'envoie pas master_vol dans /play.
+                lv.master_vol.load(std::sync::atomic::Ordering::Relaxed),
+                do_loop,
+                loop_start,
+                loop_end,
+                b.rec_after_beats,
+                s.live_input.rec.clone(),
+                b.click_in_render || b.click_separate, // clic serveur seulement si demandé (comportement play_seq)
+            );
         } else if let Some(ref n) = b.notes {
             let v = n.clone();
             let l2 = Arc::clone(lv);
@@ -613,9 +643,9 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
         }
     }
 
-    Json(Rsp {
+    (StatusCode::OK, axum::Json(Rsp {
         status: "ok".into(),
-    })
+    })).into_response()
 }
 
 /// POST /config — Modifie la configuration en temps réel.
@@ -694,6 +724,9 @@ async fn conf(State(s): State<AppState>, Json(b): Json<Cfg>) -> impl IntoRespons
 /// POST /stop — Arrête la lecture live.
 async fn stop(State(s): State<AppState>) -> impl IntoResponse {
     s.live.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Invalide aussi les lectures midi_play_custom (mode Live unifié et
+    // navig-play-midi) — un Stop doit tout couper instantanément.
+    s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // État de reconnaissance d'accords remis à zéro : les notes encore
     // tenues (ou résiduelles) après l'arrêt ne doivent PAS déclencher
     // d'insertion automatique dans la grille (bug « le dernier accord
@@ -1670,6 +1703,7 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
                 loop_end,
                 b.rec_after_beats,
                 s.live_input.rec.clone(),
+                true, // clic : le play-along Navig garde son métronome
             );
             drop(guard);
             let dur = all_notes.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max)
@@ -1721,6 +1755,7 @@ fn midi_play_custom(
     loop_end: f64,
     rec_after_beats: Option<f64>,
     rec_state: Arc<std::sync::Mutex<Option<live_input::RecSession>>>,
+    click_enabled: bool,
 ) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -1921,11 +1956,14 @@ fn midi_play_custom(
 
         let start = std::time::Instant::now();
         let now_ms = || start.elapsed().as_secs_f64() * 1000.0;
-        // Initialisation : premiers note-on + premier clic.
+        // Initialisation : premiers note-on + premier clic (seulement si le
+        // clic est demandé — le mode Live classique n'a pas de clic serveur).
         for i in 0..sorted.len() {
             plan_note!(i);
         }
-        plan_click!();
+        if click_enabled {
+            plan_click!();
+        }
 
         // Boucle d'horloge : joue les événements dus, dort jusqu'au suivant.
         let mut rec_started = false;

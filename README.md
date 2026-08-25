@@ -206,6 +206,18 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.8 (25/08/2026)** — 🎯 MODE LIVE = MÊME MOTEUR QUE LE NAVIG (Eric :
+« on dirait que le moteur de rendu n'est pas le même » — il avait raison) :
+la route /play (mode Live) utilisait `play_seq`, une ré-implémentation temps
+réel de la génération qui divergeait. Elle utilise désormais
+`midi_play_custom` (le scheduler µs-précis de /navig-play-midi) avec les
+notes de `generate_notes` — le MÊME moteur que render-wav : mêmes notes,
+même timing, mêmes instruments. `play_seq` SUPPRIMÉ (~600 lignes, avec
+drum_hit/setup_tracks/notes_from_vec et les constantes drums mortes). /stop
+invalide aussi midi_play_custom. Clic serveur en /play seulement si
+demandé (click_in_render/click_separate — comportement play_seq conservé).
+Le pianiste continue de passer par live_input (thru/écho, indépendant).
+180 tests, 0 warning.
 - **v2.8.7 (25/08/2026)** — 🎯 MODE LIVE ≡ MODE NAVIG (Eric : « différence
 énorme entre les deux ») :
   • **Seed de SESSION** : le pré-remplissage (render-notes) tire le seed

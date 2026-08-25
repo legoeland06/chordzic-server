@@ -41,19 +41,10 @@ pub fn groove_code(s: &str) -> u8 {
 // ─── Notes GM Drums ──────────────────────────────────────────────────
 // Références General MIDI Level 1 — Drum Key Map.
 // Utilisées via le canal 9 (10 en 1-based GM) qui est le kit drums.
-pub const DRUM_KICK: u8 = 36;   // Kick (grosse caisse)
-pub const DRUM_SNARE: u8 = 38;  // Snare (caisse claire acoustique)
-pub const DRUM_RIM: u8 = 37;    // Rimshot (side stick / bord de caisse)
-pub const DRUM_HH: u8 = 42;     // Hi-Hat fermée
-pub const DRUM_HH_OPEN: u8 = 47; // Hi-Hat ouverte (note 46) est rarement utilisée dans les patterns de base
-pub const DRUM_RIDE: u8 = 51;   // Ride cymbal (utilisé dans le jazz)
 
 // ─── Vélocités de base HH ────────────────────────────────────────────
 // Valeurs de vélocité de référence pour les hi-hats, utilisées comme
 // niveau de base avant scaling par le volume du track.
-pub const HH_BEAT: u8 = 80;   // HH sur les temps (fort)
-pub const HH_8TH: u8 = 65;    // HH sur les contretemps en 8ème (plus doux)
-
 /// Hash déterministe par (seed, mesure) — mêmes coups pour un même seed.
 /// (splitmix64 final, cf. mix64 dans render.rs — un seul tirage par mesure.)
 fn mes_hash(seed: u64, mes_abs: u32) -> u64 {
