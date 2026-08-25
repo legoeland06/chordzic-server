@@ -636,6 +636,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
         );
 
         let mut seed: u64 = seed_opt.unwrap_or_else(crate::render::random_seed); // Seed musique (None = aléatoire)
+        // GÉNÉRATEUR-HÔTE : seed STABLE (dérivé du seed d'origine, jamais
+        // muté par les instruments) — mêmes événements qu'en render.
+        let host_seed = crate::render::mix64(seed);
         // Ligne de walking du run COURANT d'accords identiques (multiplication
         // « 1:Fm7x8 ») : générée au début du run, elle couvre TOUTES ses
         // mesures — déclarée ICI (au niveau de la boucle de lecture, PAS dans
@@ -810,8 +813,14 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let nm = notes_from_vec(&ne.notes);
                         !nm.is_empty() && nm != m
                     });
+                    // Générateur-hôte : mêmes événements qu'en render (fonction
+                    // pure de seed + mesure) → le live respire pendant les
+                    // fills et plaque au temps 1 sur les repères de phrase.
+                    let bpb = (lc.sig.load(Ordering::Relaxed) / 10).max(1) as u64;
+                    let mes_abs = (seq_beat / bpb as f64).floor() as u32;
+                    let host_ev = crate::host::host_events(host_seed, mes_abs);
                     if let Some((pos, _dur)) = piano_plaque(
-                        seed, i, last_piano_abs, seq_beat, next_diff, e.beats,
+                        seed, i, last_piano_abs, seq_beat, next_diff, e.beats, host_ev,
                     ) {
                         // Live : le pickup (pos < 0, 1 triolet avant le temps 1)
                         // est joué au début de l'accord — la boucle échantillonne
@@ -872,9 +881,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let mes_debut = (cur_beat / bpb).floor() * bpb;
                         let mes_abs = (mes_debut / bpb) as u32;
                         let hits: Vec<(u8, u8, u8, u8)> = if pt == PAT_JAZZ {
-                            jazz_hits(seed, mes_abs)
+                            jazz_hits(seed, host_seed, mes_abs)
                         } else {
-                            reggae_hits(seed, mes_abs)
+                            reggae_hits(seed, host_seed, mes_abs)
                         };
                         let dvol = sc(vol_drums, mv);
                         for &(ptp, pp, pv, _pd) in &hits {

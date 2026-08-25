@@ -163,7 +163,10 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `engine.rs` — moteurs de rendu hors-ligne : FluidSynth, Sfz (sfizz_render), Vst3
   (preset .fxp = Surge XT + state XML), Sf2 (SoundFont par piste) ; normalisation
   RMS bornée par la crête (jamais de clipping, dynamique préservée)
-- `patterns.rs` — patterns batterie
+- `patterns.rs` — générateurs drums jazz/reggae par seed (socle fixe +
+  rythme variable + percussions), coordonnés par le générateur-hôte
+- `host.rs` — **générateur-hôte** : événements de phrase (début/fin, fill,
+  breath) par mesure, déterministes via seed, partagés par les instruments
 - `walking.rs` — walking bass
 - `render.rs` — rendu WAV hors-ligne (hound + synthèse)
 - `external_render.rs` — rendu externe (périphérique MIDI)
@@ -188,18 +191,30 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-159 tests : parseur d'accords, patterns drums (jazz/reggae générés par
-seed : socle fixe, contraintes de contretemps, variations de jeu),
-ghost notes, humanisation seed, basse reggae (ligne walking + rythme +
-legato), comping piano (positions, espacement, règle du changement
-D'ACCORD, nappes tenues préservées), pompe lead reggae (3e triolet), seed
-musical (aléatoire vs déterministe), ticks SMF, entrée live (ordre
-D'ARRIVÉE), écho MIDI, program change, enregistrement MIDI, TTS (serveur
-Piper factice), presets Surge (scan ≥ 600, best-of, résolution de chemins),
-SoundFonts, normalisation anti-saturation, cycle de vie des grilles.
+172 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+breath, déterminisme), patterns drums (jazz/reggae générés par seed :
+socle fixe, contraintes de contretemps, variations de jeu, fills de toms
+coordonnés), ghost notes, humanisation seed, basse reggae (ligne walking +
+rythme + legato), comping piano (positions, espacement, règle du changement
+D'ACCORD, respiration pendant les fills, nappes tenues préservées), pompe
+lead reggae (3e triolet), seed musical (aléatoire vs déterministe), ticks
+SMF, entrée live (ordre D'ARRIVÉE), écho MIDI, program change,
+enregistrement MIDI, TTS (serveur Piper factice), presets Surge (scan ≥
+600, best-of, résolution de chemins), SoundFonts, normalisation
+anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.3 (25/08/2026)** — 🎼 GÉNÉRATEUR-HÔTE (host.rs) : les générateurs
+ne tirent plus leurs choix indépendamment sur le seed global — un seed
+STABLE (`mix64` du seed d'origine, jamais muté par la walking) produit des
+ÉVÉNEMENTS de phrase identiques pour tous les instruments, en render comme
+en live : début/fin de phrase (cycle de 8 mesures), mesures de FILL (~25 %
+sur m 3/6), mesures « breath » (~50 % sur m 4/5). La drums y répond
+(fill de toms jazz à la place du comping, charley dense/allégée reggae,
+HH ouverte garantie en fin de phrase) et le PIANO RESPIRE pendant les
+fills (aucun plaqué) tout en marquant les débuts de phrase (plaqué au
+temps 1 garanti). 172 tests.
 - **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
 seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
 génèrent les coups mesure par mesure — le SOCLE du style reste fixe

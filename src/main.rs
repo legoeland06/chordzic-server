@@ -29,6 +29,7 @@ mod dsp;
 mod engine;
 mod external_render;
 mod grilles;
+mod host;
 mod live_input;
 mod midi;
 mod mpe;

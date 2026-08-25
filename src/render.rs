@@ -371,6 +371,11 @@ pub const PIANO_MIN_GAP: f64 = 2.0;
 ///    rejoint la walking bass (qui anticipe déjà l'accord suivant).
 /// 3. Durée : sec (0.5) ou maintenue (> 1 temps), voir `piano_duration`.
 ///
+/// GÉNÉRATEUR-HÔTE (`ev`) : pendant un FILL de drums, le pianiste RESPIRE
+/// (aucun plaqué — la drums fait sa descente, l'ensemble se repose) ; sur
+/// un début de phrase ou une mesure « breath », le plaqué est posé au
+/// temps 1 de façon GARANTIE (le repère fort) au lieu du tirage 70 %.
+///
 /// Le tirage original (`piano_position`) est essayé en premier ; s'il viole
 /// une règle, on retombe sur la première position autorisée dans l'ordre de
 /// préférence (temps 1, autres temps, pickup, 3e triolets). Retourne `None`
@@ -382,8 +387,17 @@ pub fn piano_plaque(
     abs_start: f64,
     next_chord_diff: bool,
     bc: f64,
+    ev: crate::host::HostEvents,
 ) -> Option<(f64, f64)> {
-    let first = piano_position(seed, chord_idx);
+    // FILL : la drums joue sa descente → le piano respire (lien événementiel).
+    if ev.fill {
+        return None;
+    }
+    // Début de phrase / breath : plaqué au temps 1 GARANTI (repère fort).
+    let mut first = piano_position(seed, chord_idx);
+    if ev.phrase_start || ev.breath {
+        first = 0.0;
+    }
     // Ordre de préférence pour les replis : temps 1 d'abord, puis autres
     // temps, pickup, puis 3e triolets de croche.
     let replis: [f64; 9] = [
@@ -460,6 +474,16 @@ pub fn piano_plaque(
 /// Le SEED des choix musicaux (ligne de walking, ghost, comping piano,
 /// drums, basse reggae) est ALEATOIRE par défaut (`cfg.seed = None`) pour
 /// varier d'un rendu à l'autre ; `Some(n)` = rendu déterministe.
+///
+/// # Générateur-HÔTE (host.rs)
+/// Les instruments ne tirent plus leurs choix INDÉPENDAMMENT : un
+/// `host_seed` STABLE (mix64 du seed d'origine, JAMAIS muté — la walking
+/// incrémente `seed`) produit les mêmes événements de phrase pour TOUS les
+/// générateurs, en render comme en live : début/fin de phrase (cycle de 8
+/// mesures), mesures de FILL (~25 % sur m 3/6) et mesures « breath »
+/// (~50 % sur m 4/5). La drums y répond par des fills de toms / charleys
+/// allégées-denses ; le piano RESPIRE pendant les fills (aucun plaqué) et
+/// plaque au temps 1 de façon garantie sur les débuts de phrase.
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -500,7 +524,13 @@ pub fn generate_notes(
     // Seed des choix musicaux : aléatoire par défaut (variété entre les
     // rendus), fixable via `cfg.seed` pour un rendu déterministe (tests,
     // cohérence PianoRoll/audio côté frontend).
-    let mut seed: u64 = cfg.seed.unwrap_or_else(random_seed);
+    let seed_orig: u64 = cfg.seed.unwrap_or_else(random_seed);
+    let mut seed: u64 = seed_orig;
+    // GÉNÉRATEUR-HÔTE : seed STABLE dérivé du seed d'origine, JAMAIS muté
+    // par les instruments (la walking incrémente `seed`) → tous les
+    // générateurs (piano, drums, bientôt basse) voient les MÊMES événements
+    // de phrase/fill/breath, en render comme en live (même fonction pure).
+    let host_seed = mix64(seed_orig);
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
     // Tonalité détectée sur la séquence entière (gammes majeures/mineures
@@ -765,8 +795,14 @@ pub fn generate_notes(
                     // possible (1 triolet de croche avant le temps 1), durées
                     // sec (0.5) ou maintenues (> 1 temps).
                     let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
+                    // Générateur-hôte : événements de la mesure courante (fill,
+                    // début/fin de phrase, breath) — le piano y réagit comme
+                    // les drums (respiration pendant un fill, plaqué au temps 1
+                    // sur un repère fort).
+                    let mes_abs = (abs_beats / beats_per_bar as f64).floor() as u32;
+                    let host_ev = crate::host::host_events(host_seed, mes_abs);
                     if let Some((pos, dur)) = piano_plaque(
-                        seed, ci, last_piano_abs, abs_beats, next_diff, bc,
+                        seed, ci, last_piano_abs, abs_beats, next_diff, bc, host_ev,
                     ) {
                         if dur > 0.0 {
                             for &n in chord {
@@ -805,9 +841,9 @@ pub fn generate_notes(
             let mes_debut = (abs_beats / bpb).floor() * bpb;
             let mes_abs = (mes_debut / bpb) as u32;
             let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
-                jazz_hits(seed, mes_abs)
+                jazz_hits(seed, host_seed, mes_abs)
             } else {
-                reggae_hits(seed, mes_abs)
+                reggae_hits(seed, host_seed, mes_abs)
             };
             for &(pt, pp, pv, pd) in &hits {
                 let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
@@ -1946,27 +1982,58 @@ mod tests_courtes {
 
     /// Piano GM (program 0) sur les nappes : accords PLAQUÉS façon comping
     /// — majoritairement sur le temps 1, sinon autre temps ou 3e triolet de
-    /// croche (t + 2/3, comme la ghost mais indépendant). Déterministe.
+    /// croche (t + 2/3, comme la ghost mais indépendant). GÉNÉRATEUR-HÔTE :
+    /// les mesures de FILL font respirer le piano (pas de plaqué) et les
+    /// débuts de phrase forcent le plaqué au temps 1. Déterministe.
     #[test]
     fn nappes_piano_plaquent_en_comping() {
         let mut cfg = cfg_test();
         for t in &mut cfg.tracks {
             if t.channel == CH_STR { t.program = 0; } // piano GM
         }
+        cfg.seed = Some(42); // déterministe
         // 40 mesures identiques : un plaqué par accord, positions valides,
         // majorité sur le temps 1, durée courte (plaqué piano).
         let notes_arrays = vec![vec![48, 60, 64, 67]; 40];
         let beats = vec![4.0; 40];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let nappes: Vec<_> = out.iter().filter(|n| n.channel == CH_STR).collect();
-        // 40 plaqués × 3 chord tones = 120 notes
-        assert_eq!(nappes.len(), 120, "40 plaqués × 3 chord tones");
-        let mut starts: Vec<f64> = nappes.iter().map(|n| (n.start_time * 1000.0).round() / 1000.0).collect();
+        let mut starts: Vec<f64> = nappes.iter()
+            .map(|n| (n.start_time * 1000.0).round() / 1000.0).collect();
         starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
         starts.dedup();
-        assert_eq!(starts.len(), 40, "un plaqué par accord");
+        // Générateur-hôte : un plaqué par accord SAUF sur les mesures de
+        // FILL (le pianiste respire pendant la descente de la drums) ;
+        // l'espacement (règle 1) peut en sauter d'autres. Le host a son
+        // propre seed STABLE (mix64 du seed d'origine — jamais muté).
+        let host_seed = crate::render::mix64(42);
+        let n_fill = (0..40).filter(|&m| crate::host::host_events(host_seed, m).fill).count();
+        assert!(starts.len() >= 30 && starts.len() <= 40 - n_fill,
+            "plaqués plausibles ({} sur 40, {} fills)", starts.len(), n_fill);
+        // Lien événementiel : AUCUN plaqué dont la mesure D'APPARTENANCE est
+        // un fill. (Un PICKUP a sa position dans la mesure précédente mais
+        // appartient à l'accord de la mesure suivante.)
+        let appartient = |s: f64| -> u32 {
+            let pos = s % 4.0;
+            if (pos - (4.0 - 1.0 / 3.0)).abs() < 0.01 {
+                (s / 4.0).floor() as u32 + 1 // pickup → mesure suivante
+            } else {
+                (s / 4.0).floor() as u32
+            }
+        };
+        for &s in &starts {
+            assert!(!crate::host::host_events(host_seed, appartient(s)).fill,
+                "pas de plaqué pendant un fill (mes {})", appartient(s));
+        }
+        // Début de phrase (m % 8 == 0) : plaqué au temps 1 GARANTI (repère
+        // fort du host — la drums marque le coup, le piano plaque).
+        for m in (0..40).step_by(8) {
+            let s = m as f64 * 4.0;
+            assert!(starts.iter().any(|x| (x - s).abs() < 1e-6),
+                "plaqué au temps 1 en début de phrase (mes {m})");
+        }
         let t1 = starts.iter().filter(|s| (**s % 4.0).abs() < 1e-6).count();
-        assert!(t1 > starts.len() / 2, "le temps 1 reste dominant ({t1}/40)");
+        assert!(t1 > starts.len() / 2, "le temps 1 reste dominant ({t1}/{})", starts.len());
         // Règle 1 : jamais deux plaqués trop proches (espacement ≥ 2 temps).
         for w in starts.windows(2) {
             assert!(w[1] - w[0] >= crate::render::PIANO_MIN_GAP - 1e-6,
