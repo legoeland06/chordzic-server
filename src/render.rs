@@ -429,11 +429,16 @@ pub fn piano_plaque(
 /// pitch, duration, velocity).
 ///
 /// # Étapes (par accord)
-/// 1. Lead : pompe skank sur contretemps (8ème, staccato 16ème)
+/// 1. Lead : pompe skank sur contretemps (8ème, staccato 16ème) — en REGGAE,
+///    sur le 3e TRIOLET (t + 2/3, durée 1/12, fidèle à R.json)
 /// 2. Basse : walking (4 notes/mesure) ou note tenue — avec GHOST NOTES :
 ///    une note très courte et grave (octave sous la ligne, vélocité max)
 ///    placée 1 triolet de croche avant une noire, une mesure sur deux ;
-///    la note précédente est lâchée plus tôt (durée 2/3 = noire − 1 triolet)
+///    la note précédente est lâchée plus tôt (durée 2/3 = noire − 1 triolet).
+///    En REGGAE (walking off) : les notes viennent de la ligne de walking
+///    (accord complet + approches diatoniques), jouées selon le RYTHME de
+///    R.json (positions en triolets tirées par seed, temps 3 toujours joué,
+///    durées legato 1 temps sur le drop, enchaînées sans chevauchement)
 /// 3. Nappes : piano GM (program 0) = accords PLAQUÉS façon comping :
 ///    majoritairement temps 1 (70 %), sinon autre temps, 3e triolet de
 ///    croche ou PICKUP (1 triolet avant le temps 1) ; durées SEC (0,5) ou
@@ -441,12 +446,15 @@ pub fn piano_plaque(
 ///    temps entre plaqués ; pas de plaqué en 2e partie de mesure avant un
 ///    changement d'accord ; accords < 2 temps → plaqué simple au temps 1 ;
 ///    les autres instruments gardent les notes tenues
-/// 4. Drums : pattern complet selon le style
+/// 4. Drums : pattern complet selon le style — JAZZ et REGGAE sont des
+///    patterns de 8 MESURES en triolets fidèles aux grilles de référence
+///    (WalkingBassline.json / R.json), humanisés par le seed (vélocité ±8,
+///    timing ±1/48) ; les autres styles gardent leurs patterns par temps
 /// 5. Accent : coup sur temps 2&4
 ///
-/// Le SEED des choix musicaux (ligne de walking, noire visée par les ghost,
-/// positions du comping piano) est ALEATOIRE par défaut (`cfg.seed = None`)
-/// pour varier d'un rendu à l'autre ; `Some(n)` = rendu déterministe.
+/// Le SEED des choix musicaux (ligne de walking, ghost, comping piano,
+/// drums, basse reggae) est ALEATOIRE par défaut (`cfg.seed = None`) pour
+/// varier d'un rendu à l'autre ; `Some(n)` = rendu déterministe.
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],

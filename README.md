@@ -30,8 +30,9 @@ En mode **standalone**, le serveur embarque le frontend complet :
 - **Lecture MIDI temps réel** multi-pistes : Lead, Bass, Nappes, Drums, Accent
   (6 patterns batterie dont JAZZ et REGGAE fidèles aux grilles de référence
   WalkingBassline.json / R.json — cycles de 8 mesures en triolets, vélocités
-  et durées originales, humanisés par le seed —, walking bass, pompe skank,
-  accent 2&4, A=432 Hz, master volume)
+  et durées originales, humanisés par le seed ; basse reggae en ligne de
+  walking rythmée (drop tenu en legato) ; pompe lead sur le 3e triolet en
+  reggae —, pompe skank, accent 2&4, A=432 Hz, master volume)
 - **🎸 Groove walking bass** : ghost notes (une note très courte et grave, octave
   sous la ligne, vélocité max, 1 triolet de croche avant une noire, une mesure sur
   deux — la note précédente est lâchée plus tôt, durée 2/3 = noire − 1 triolet) ;
@@ -187,41 +188,45 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-154 tests : parseur d'accords, patterns, walking bass (lignes diatoniques,
-runs xN, ghost notes, tessiture), comping piano (positions, espacement,
-règle du changement d'accord, nappes tenues préservées), seed musical
-(aléatoire vs déterministe), ticks SMF, entrée live (ordre d'arrivée), écho
-MIDI, program change, enregistrement MIDI, TTS (serveur Piper factice),
-presets Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
-normalisation anti-saturation, cycle de vie des grilles.
+159 tests : parseur d'accords, patterns (jazz/reggae 8 mesures en triolets,
+ghost notes, humanisation seed), basse reggae (ligne walking + rythme +
+legato), comping piano (positions, espacement, règle du changement
+D'ACCORD, nappes tenues préservées), pompe lead reggae (3e triolet), seed
+musical (aléatoire vs déterministe), ticks SMF, entrée live (ordre
+D'ARRIVÉE), écho MIDI, program change, enregistrement MIDI, TTS (serveur
+Piper factice), presets Surge (scan ≥ 600, best-of, résolution de chemins),
+SoundFonts, normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
-- **v2.8.0 (24/08/2026)** — 🎸 Groove & comping : ghost notes de walking bass
-  (très courte et grave, 1 triolet de croche avant une noire, une mesure sur
-deux, jamais la 1re d'un run — noire visée déterministe via seed ; la note
-précédente est lâchée plus tôt : durée 2/3 = noire − 1 triolet, elle s'arrête
-pile quand la ghost claque). 🥁 Pattern JAZZ refait à partir de la grille de
-référence WalkingBassline.json (piste drums canal 9) : cycle de 8 mesures,
-coups en triolets de croche, ride 59/51, hi-hat pédale 44, snare comping
-(vélocités 44-92), kick bombs, crash/toms — vélocités et durées originales
-(render) ; le live déclenche les coups par position en tiers. 🥁 Pattern
-REGGAE refait à partir de R.json (mes 34-41) : one-drop — HH sur temps +
-3e triolets (ghost vel 24), KICK+RIM+HH sur le temps 3, variantes pedal HH /
-HH ouverte / crash / ride-bell. Les deux patterns sont humanisés par le seed
-(vélocité ±8, timing ±1/48). Comping piano
-(piste Nappes en GM 0) : accords
-plaqués façon jazz — 70 % temps 1, sinon autre temps, 3e triolet de croche
-ou PICKUP (1 triolet de croche avant le temps 1, sec ou maintenu 4/3) ;
-durées SEC (0,5) ou MAINTENUES (1,5) ; règles : espacement min 2 temps entre
-plaqués, pas de plaqué en 2e partie de mesure (≥ temps 3) quand l'accord
-suivant est différent (la walking y joue déjà l'accord suivant), accords de
-moins de 2 temps → plaqué simple au temps 1 (les règles de comping
-s'éteignent). Seed musical ALEATOIRE par rendu/lecture (walking, ghost,
-comping) — champ `seed` (Option) dans la requête pour un rendu déterministe ;
-les deux chemins (rendu Audio `generate_notes` + lecture MIDI `play_seq`)
-partagent les mêmes règles. Fix live : le note-off de la ghost ne coupe plus
-la noire suivante quand ils partagent le pitch (notes graves clampées).
+- **v2.8.0 (24-25/08/2026)** — 🎸 Groove & comping, fidèle aux grilles de
+référence de l'utilisateur (`~/Téléchargements/WalkingBassline.json`,
+`~/Téléchargements/R.json`) :
+  • Ghost notes de walking bass (très courte et grave, 1 triolet de croche
+    avant une noire, une mesure sur deux, jamais la 1re d'un run ; la note
+    précédente est lâchée plus tôt : durée 2/3 = noire − 1 triolet).
+  • Comping piano (piste Nappes en GM 0) : accords plaqués façon jazz — 70 %
+    temps 1, sinon autre temps, 3e triolet ou PICKUP (1 triolet avant le
+    temps 1, sec ou maintenu 4/3) ; durées SEC (0,5) ou MAINTENUES (1,5) ;
+    espacement min 2 temps ; pas de plaqué en 2e partie avant changement
+    d'accord ; accords < 2 temps → plaqué simple au temps 1.
+  • 🥁 Pattern JAZZ refait (8 mesures, triolets, ride 59/51, snare comping,
+    pedal HH, kick bombs — vélocités/durées de WalkingBassline.json).
+  • 🥁 Pattern REGGAE refait (8 mesures, one-drop : HH temps + 3e triolets,
+    KICK+RIM+HH sur le temps 3, variantes pedal HH/HH ouverte/crash/ride-bell
+    — R.json).
+  • 🎸 Basse REGGAE : les NOTES viennent de la ligne de walking (accord
+    complet + approches diatoniques), jouées selon le RYTHME de R.json
+    (positions en triolets tirées par seed, temps 3 toujours joué, durées
+    legato 1 temps sur le drop — cymbales + grosse caisse —, enchaînées sans
+    chevauchement).
+  • 🎹 Pompe LEAD reggae sur le 3e triolet (t + 2/3, durée 1/12) au lieu du
+    contretemps 1/2.
+  • 🎲 Seed musical ALEATOIRE par rendu/lecture (walking, ghost, comping,
+    drums humanisés ±8/±1/48, basse reggae) — champ `seed` (Option) dans la
+    requête pour un rendu déterministe. Rendu Audio et lecture MIDI
+    partagent les mêmes règles. Fix live : le note-off de la ghost ne coupe
+    plus la noire suivante quand ils partagent le pitch.
 - **v2.7.6 (23/08/2026)** — 🗄️ `GET /grilles` en liste légère (métadonnées +
 début de grille, sans les pianoNotes/tracks) + nouveau `GET /grilles/:name`
 (contenu complet) — le Load n'envoie plus des Mo de notes à chaque ouverture
