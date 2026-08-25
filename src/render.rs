@@ -878,7 +878,7 @@ pub fn generate_notes(
             let mes_debut = (abs_beats / bpb).floor() * bpb;
             let mes_abs = (mes_debut / bpb) as u32;
             let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
-                jazz_hits(seed, host_seed, mes_abs)
+                jazz_hits(seed, host_seed, mes_abs, binaire)
             } else {
                 reggae_hits(seed, host_seed, mes_abs, binaire)
             };

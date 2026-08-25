@@ -191,7 +191,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-176 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+178 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
@@ -206,6 +206,15 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.5 (25/08/2026)** — 🎷 JAZZ BINAIRE + AUTO-BASCULE > 180 BPM : le
+jazz (comme le reggae) se joue aussi en CROCHES — ride sur les 4 temps
+(positions paires) + ornements sur contretemps, snare comping sur
+contretemps impairs {1,3,5,7}, HH pédale 2&4, kick bombs + crash en tête
+de phrase (mes 2), fills de toms / breath coordonnés par le
+générateur-hôte. `jazz_hits(seed, host, mes, binaire)` dispatch
+ternaire/binaire. Frontend : quand pattern jazz ET tempo > 180, le groove
+EFFECTIF passe automatiquement en binaire (badge ⚡ sur le toggle, le
+choix utilisateur reste persisté). 178 tests.
 - **v2.8.4 (25/08/2026)** — 🔀 GROOVE BINAIRE / TERNAIRE (toggle frontend,
 reggae) : la décomposition du reggae (faite en triolets de croches) existe
 aussi en CROCHES pour les pistes Pompe/Lead, Drums et Bass — l'Accent 2&4
@@ -225,7 +234,7 @@ sur m 3/6), mesures « breath » (~50 % sur m 4/5). La drums y répond
 (fill de toms jazz à la place du comping, charley dense/allégée reggae,
 HH ouverte garantie en fin de phrase) et le PIANO RESPIRE pendant les
 fills (aucun plaqué) tout en marquant les débuts de phrase (plaqué au
-temps 1 garanti). 176 tests.
+temps 1 garanti). 178 tests.
 - **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
 seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
 génèrent les coups mesure par mesure — le SOCLE du style reste fixe

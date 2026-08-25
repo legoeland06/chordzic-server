@@ -887,7 +887,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let mes_debut = (cur_beat / bpb).floor() * bpb;
                         let mes_abs = (mes_debut / bpb) as u32;
                         let hits: Vec<(u8, u8, u8, u8)> = if pt == PAT_JAZZ {
-                            jazz_hits(seed, host_seed, mes_abs)
+                            jazz_hits(seed, host_seed, mes_abs, binaire)
                         } else {
                             reggae_hits(seed, host_seed, mes_abs, binaire)
                         };

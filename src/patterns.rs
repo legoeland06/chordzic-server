@@ -80,17 +80,16 @@ fn shuffled_offbeats(h: u64) -> [u8; 8] {
     pos
 }
 
-/// Coups de drums JAZZ pour UNE mesure — générés par seed pour que le JEU
-/// varie entre les rendus (rythmique de la ride, du snare comping, du
-/// crash), pas seulement la vélocité. S'inspire de WalkingBassline.json
-/// (ride 59 sur les temps + ornements triolets, HH pédale 44 sur 2&4,
+/// Coups de drums JAZZ TERNAIRES (triolets de croches, 12 positions/mesure)
+/// pour UNE mesure — la décomposition de référence (WalkingBassline.json).
+/// Ride 59 sur les 4 temps + ornements triolets, HH pédale 44 sur 2&4,
 /// snare comping 38 sur contretemps vel 44-92, kick bombs et crash au
-/// début des phrases de 8 mesures, toms 47/43 et HH ouverte 46 en fills).
+/// début des phrases de 8 mesures, toms 47/43 et HH ouverte 46 en fills.
 /// COORDONNÉ par le générateur-hôte (host_events) : une mesure de FILL
 /// remplace le comping par un fill de toms, une mesure « breath » allège
 /// le jeu — pendant que le piano respire (voir render.rs).
 /// Format retour : (pos_tiers 0-11, pitch, vel, durée en tiers).
-pub fn jazz_hits(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn jazz_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
     let ev = crate::host::host_events(host_seed, mes_abs);
     let h = mes_hash(seed, mes_abs);
@@ -233,6 +232,163 @@ pub fn jazz_hits(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8
 
     out.sort_by_key(|&(p, _, _, _)| p);
     out
+}
+
+/// Coups de drums JAZZ BINAIRES (croches, 8 positions/mesure) pour UNE
+/// mesure — le jazz « rapide » (> 180 BPM, auto-bascule du frontend).
+/// Même logique que la version ternaire : ride 59 sur les 4 temps
+/// (positions paires) + ornements sur contretemps, HH pédale 44 sur 2&4,
+/// snare comping sur contretemps IMPAIRS {1,3,5,7}, kick bombs + crash
+/// en tête de phrase, fills de toms / breath coordonnés par le host.
+/// Format retour : (pos_croches 0-7, pitch, vel, durée en demis-temps).
+fn jazz_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let ev = crate::host::host_events(host_seed, mes_abs);
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;         // ornement ride / variantes
+    let r1 = (h >> 8) & 0xFF;  // densité du snare comping
+    let r2 = (h >> 16) & 0xFF; // vélos du comping / crash extra
+    let r3 = (h >> 24) & 0xFF; // variante HH pédale
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // ── Ride (59) : temps 1-4 (positions paires), tenu 1 temps (durée 2).
+    out.push((0, 59, 76, 2));
+    if !ev.fill {
+        out.push((2, 59, 76, 2));
+        out.push((4, 59, 76, 2));
+        out.push((6, 59, 76, 2));
+        if !ev.breath {
+            match r0 % 100 {
+                0..=34 => {}
+                35..=54 => out.push((5, 59, 76, 1)),    // et3
+                55..=74 => out.push((7, 59, 76, 1)),    // et4
+                75..=88 => {
+                    out.push((5, 59, 76, 1));
+                    out.push((7, 59, 76, 1));
+                }
+                89..=96 => out.push((1, 59, 76, 1)),    // et1
+                _ => out.retain(|&(p, pp, _, _)| pp != 59 || p == 4), // allégé : t3 seul
+            }
+        }
+    }
+    // Ride bell (51) : rare, m 3/5.
+    if (m == 3 || m == 5) && r0 % 100 >= 70 && !ev.fill {
+        out.push((7, 51, 100, 2));
+    }
+
+    // ── HH pédale (44) : temps 2 et 4 (positions 2 et 6) ──
+    out.push((2, 44, 100, 2));
+    out.push((6, 44, 100, 2));
+    if r3 % 100 < 20 && !ev.breath {
+        out.push((0, 44, 100, 1));
+        out.push((5, 44, 100, 1));
+        out.push((7, 44, 100, 1));
+    }
+
+    // ── Snare comping (38) : 0-4 coups sur contretemps IMPAIRS {1,3,5,7},
+    // vélos 44 ghost dominants, accents 60-92 rares. FILL → 0 (toms),
+    // breath → 1 max. ──
+    let dens = if ev.fill {
+        0
+    } else {
+        let d = match r1 % 100 {
+            0..=29 => 2,
+            30..=59 => 1,
+            60..=79 => 3,
+            80..=89 => 0,
+            _ => 4,
+        };
+        if ev.breath { d.min(1) } else { d }
+    };
+    if dens > 0 {
+        // Les 4 contretemps binaires (positions impaires).
+        let mut pos = [1u8, 3, 5, 7];
+        let mut x = crate::render::mix64(h);
+        for i in (1..4).rev() {
+            let j = (x % (i as u64 + 1)) as usize;
+            pos.swap(i, j);
+            x = crate::render::mix64(x);
+        }
+        for k in 0..dens {
+            let vh = crate::render::mix64(
+                h.wrapping_add((k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+            let vr = (vh >> 8) & 0xFF;
+            let vel = match vr % 100 {
+                0..=69 => 44,
+                70..=89 => 60 + (vr % 11) as u8,
+                _ => 92,
+            };
+            out.push((pos[k], 38, vel, 1));
+        }
+    } else if ev.fill {
+        // ── FILL de toms (coordonné : le piano respire) : descente sur les
+        // 3 derniers 8èmes + kick. ──
+        out.push((4, 36, 100, 1));
+        out.push((5, 47, 90, 1));
+        out.push((6, 45, 90, 1));
+        out.push((7, 43, 100, 1));
+    }
+
+    // ── Kick (36) — bombs : mes 2 (et3) et mes 6 (fidèle WalkingBassline) ──
+    if m == 2 {
+        out.push((5, 36, 100, 1)); // 2.5 (le « et » du temps 3)
+    }
+    if m == 6 && !ev.fill {
+        out.push((0, 36, 79, 1));
+        out.push((1, 36, 74, 1));
+    }
+
+    // ── Crash (49) : temps 4 de la mes 2 ; rare mes 6 ──
+    if m == 2 {
+        out.push((6, 49, 100, 1));
+    }
+    if m == 6 && r2 % 100 >= 75 && !ev.fill {
+        out.push((6, 49, 90, 1));
+    }
+
+    // ── E-snare (40) : mes 2 (t4 doux), mes 3 (t4 accent), phrase_end ──
+    if m == 2 {
+        out.push((6, 40, 76, 1));
+    }
+    if m == 3 && !ev.fill {
+        out.push((6, 40, 100, 2));
+    }
+    if ev.phrase_end {
+        out.push((6, 40, 95, 1));
+    }
+
+    // ── HH ouverte (46) : mes 0 (et4) et mes 1 (temps 2) ──
+    if m == 0 {
+        out.push((7, 46, 100, 1));
+    }
+    if m == 1 {
+        out.push((2, 46, 100, 2));
+    }
+
+    // ── Toms : mes 1 (47, temps 2) et mes 3 (43, temps 2) ──
+    if m == 1 {
+        out.push((2, 47, 100, 1));
+    }
+    if m == 3 && !ev.fill {
+        out.push((2, 43, 100, 1));
+    }
+
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
+/// Coups de drums JAZZ pour UNE mesure — TERNAIRES (triolets de croches,
+/// 12 positions/mesure) par défaut, BINAIRES (croches, 8 positions/mesure)
+/// quand `binaire` (auto-bascule > 180 BPM / toggle du frontend). Le format
+/// retour suit la subdivision du mode : (pos_sub, pitch, vel, durée_en_sub)
+/// — diviser par 3 (ternaire) ou 2 (binaire) pour des temps.
+pub fn jazz_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        jazz_hits_binaire(seed, host_seed, mes_abs)
+    } else {
+        jazz_hits_ternaire(seed, host_seed, mes_abs)
+    }
 }
 
 /// Coups de drums REGGAE TERNAIRES (triolets de croches, 12 positions/mesure)
@@ -606,7 +762,7 @@ mod tests {
         // les mesures d'un cycle (déterministe).
         for m in 0..8u32 {
             let fill = crate::host::host_events(7, m).fill;
-            let hits = jazz_hits(7, 7, m);
+            let hits = jazz_hits(7, 7, m, false);
             // Ride sur les 4 temps (ou temps 1 seul pendant un fill)
             let temps: &[u8] = if fill { &[0] } else { &[0, 3, 6, 9] };
             for &t in temps {
@@ -626,14 +782,14 @@ mod tests {
             assert!(hits.iter().all(|&(p, _, v, d)| p < 12 && v <= 127 && d >= 1 && d <= 3));
         }
         // Début de phrase : mes 2 du cycle → kick + crash au temps 4
-        let m2 = jazz_hits(7, 7, 2);
+        let m2 = jazz_hits(7, 7, 2, false);
         assert!(m2.iter().any(|&(p, pp, _, _)| p == 8 && pp == 36), "kick bomb mes 2");
         assert!(m2.iter().any(|&(p, pp, _, _)| p == 9 && pp == 49), "crash mes 2");
         // Mes 6 : bombs de kick (fidèle WalkingBassline)
-        let m6 = jazz_hits(7, 7, 6);
+        let m6 = jazz_hits(7, 7, 6, false);
         assert!(m6.iter().any(|&(p, pp, _, _)| p == 0 && pp == 36), "kick mes 6");
         // Mes 0 : HH ouverte 46 en fin de phrase
-        assert!(jazz_hits(7, 7, 0).iter().any(|&(p, pp, _, _)| p == 11 && pp == 46), "HH ouverte mes 0");
+        assert!(jazz_hits(7, 7, 0, false).iter().any(|&(p, pp, _, _)| p == 11 && pp == 46), "HH ouverte mes 0");
     }
 
     #[test]
@@ -645,7 +801,7 @@ mod tests {
         'outer: for seed in 0..200u64 {
             for m in 0..64u32 {
                 if !crate::host::host_events(seed, m).fill { continue; }
-                let hits = jazz_hits(seed, seed, m);
+                let hits = jazz_hits(seed, seed, m, false);
                 assert!(hits.iter().all(|&(_, pp, _, _)| pp != 38),
                     "pas de snare comping pendant un fill");
                 assert!(hits.iter().any(|&(p, pp, _, _)| matches!(pp, 47 | 45 | 43) && p >= 8),
@@ -668,7 +824,7 @@ mod tests {
         // — c'est ce qui fait le « jeu » jazz sur les contretemps.
         for seed in 0..50u64 {
             for m in 0..16u32 {
-                for &(p, pp, _, _) in &jazz_hits(seed, seed, m) {
+                for &(p, pp, _, _) in &jazz_hits(seed, seed, m, false) {
                     if pp == 38 {
                         assert!(
                             !matches!(p, 0 | 3 | 6 | 9),
@@ -682,14 +838,85 @@ mod tests {
     }
 
     #[test]
+    fn jazz_binaire_socle_et_contraintes() {
+        // Version BINAIRE (croches) : ride sur les 4 temps (positions
+        // paires 0,2,4,6), HHp sur 2&4, snare comping sur contretemps
+        // IMPAIRS, toutes les positions < 8.
+        for seed in 0..30u64 {
+            for m in 0..16u32 {
+                let hits = jazz_hits(seed, seed, m, true);
+                // SOCLE : le ride joue toujours au temps 1 (p 0) ou au
+                // temps 3 (p 4) — les variantes « allégé » et « fill » le
+                // réduisent, jamais en dessous de ce socle.
+                assert!(hits.iter().any(|&(p, pp, _, _)| pp == 59 && (p == 0 || p == 4)),
+                    "ride socle t1/t3 manquant (seed {seed}, mes {m})");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 2 && pp == 44), "HHp temps 2");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 44), "HHp temps 4");
+                assert!(hits.iter().all(|&(p, _, v, d)| p < 8 && v <= 127 && d >= 1 && d <= 3));
+                // Snare comping : jamais sur les temps (positions paires)
+                for &(p, pp, _, _) in &hits {
+                    if pp == 38 {
+                        assert!(p % 2 == 1, "snare comping sur contretemps impair (pos {p})");
+                    }
+                }
+            }
+        }
+        // Seed 7 (sans variante allégée ni fill sur un cycle) : ride sur
+        // les 4 temps pairs, HHp sur 2&4.
+        for m in 0..8u32 {
+            let hits = jazz_hits(7, 7, m, true);
+            for t in [0u8, 2, 4, 6] {
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == t && pp == 59),
+                    "ride temps {t} manquant (mes {m})");
+            }
+        }
+        // Début de phrase (mes 2) : kick + crash.
+        let m2 = jazz_hits(7, 7, 2, true);
+        assert!(m2.iter().any(|&(p, pp, _, _)| p == 5 && pp == 36), "kick bomb mes 2 (et3)");
+        assert!(m2.iter().any(|&(p, pp, _, _)| p == 6 && pp == 49), "crash mes 2");
+    }
+
+    #[test]
+    fn jazz_binaire_fill_et_variations() {
+        // FILL binaire : toms en descente + kick, pas de snare comping,
+        // ride réduit au temps 1 — coordonné par le générateur-hôte.
+        let mut fill_ok = false;
+        for seed in 0..300u64 {
+            for m in 0..32u32 {
+                if !crate::host::host_events(seed, m).fill { continue; }
+                let hits = jazz_hits(seed, seed, m, true);
+                assert!(hits.iter().all(|&(_, pp, _, _)| pp != 38), "pas de comping pendant un fill");
+                assert!(hits.iter().any(|&(p, pp, _, _)| matches!(pp, 47 | 45 | 43) && p >= 5),
+                    "fill de toms en descente");
+                assert!(hits.iter().filter(|&&(_, pp, _, _)| pp == 59).count() == 1,
+                    "ride temps 1 seul pendant un fill");
+                fill_ok = true;
+                break;
+            }
+        }
+        assert!(fill_ok, "au moins un fill binaire trouvé");
+        // Le JEU varie avec le seed (positions des coups, pas seulement vélos).
+        let mut differ = false;
+        for m in 0..8u32 {
+            let a: Vec<(u8, u8)> = jazz_hits(9, 9, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = jazz_hits(10, 10, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            if a != b {
+                differ = true;
+                break;
+            }
+        }
+        assert!(differ, "deux seeds doivent produire des jeux jazz binaires différents");
+    }
+
+    #[test]
     fn jazz_hits_varient_avec_le_seed() {
         // Le JEU (rythmique) change avec le seed : pas seulement la vélocité.
         // Sur 8 mesures, deux seeds différents produisent des positions de
         // snare comping différentes au moins une fois.
         let mut differ = false;
         for m in 0..8u32 {
-            let a: Vec<(u8, u8)> = jazz_hits(1, 1, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
-            let b: Vec<(u8, u8)> = jazz_hits(2, 2, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let a: Vec<(u8, u8)> = jazz_hits(1, 1, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = jazz_hits(2, 2, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
             if a != b {
                 differ = true;
                 break;
