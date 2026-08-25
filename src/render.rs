@@ -317,9 +317,12 @@ pub fn reggae_bass_rythme(seed: u64, mesure: u32) -> Vec<(u8, u8)> {
         let h = mix64(seed ^ ((mesure as u64) << 8) ^ (p as u64 * 0x9E37_79B9));
         let joue = if p == 6 { true } else { (h % 100) < prob as u64 };
         if joue {
+            // Durées : le temps 3 (drop, simultané aux cymbales + grosse
+            // caisse) est TENDU 1 temps (legato) presque toujours ; le temps
+            // 1 et le temps 4 peuvent aussi durer 1 temps ; les and = 1/3.
             let dur = match p {
-                0 => if h & 1 == 0 { 2 } else { 1 },
-                6 => if h % 3 == 0 { 2 } else { 3 },
+                0 => if h % 3 == 0 { 3 } else if h & 1 == 0 { 2 } else { 1 },
+                6 => if h % 5 == 0 { 2 } else { 3 },
                 9 => if h & 1 == 0 { 2 } else { 1 },
                 _ => 1,
             };
@@ -683,9 +686,18 @@ pub fn generate_notes(
                             + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
                         let mes_abs = (mes_debut / bpb).floor() as u32;
                         let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
-                        for &(pt, pd) in &reggae_bass_rythme(seed, mes_abs) {
+                        let positions = reggae_bass_rythme(seed, mes_abs);
+                        for i in 0..positions.len() {
+                            let (pt, pd) = positions[i];
                             let start = mes_debut + pt as f64 / 3.0;
-                            let dur = (pd as f64 / 3.0).min(mes_debut + chord_bc - start);
+                            // Legato : la durée ne dépasse ni le prochain coup
+                            // du rythme (enchaînement sans chevauchement) ni la
+                            // fin de l'accord — les notes tenues 1 temps (drop)
+                            // se prolongent jusqu'au silence suivant.
+                            let next = positions.get(i + 1)
+                                .map(|&(npt, _)| mes_debut + npt as f64 / 3.0)
+                                .unwrap_or(mes_debut + chord_bc);
+                            let dur = (pd as f64 / 3.0).min(next - start);
                             if dur > 0.0 {
                                 let bi = (pt / 3) as usize;
                                 let note = line.get(m * 4 + bi).copied().unwrap_or(bass_note);
@@ -2181,6 +2193,16 @@ mod tests_courtes {
             sigs.insert(v);
         }
         assert!(sigs.len() >= 3, "rythme varié entre mesures ({} signatures)", sigs.len());
+        // Legato : au moins une note tient 1 temps plein (le drop tenu).
+        assert!(bass.iter().any(|n| (n.duration - 1.0).abs() < 1e-9),
+            "legato 1 temps présent (drop tenu)");
+        // Aucun chevauchement : chaque note finit avant la suivante.
+        let mut sorted: Vec<_> = bass.iter().collect();
+        sorted.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap());
+        for w in sorted.windows(2) {
+            assert!(w[0].start_time + w[0].duration <= w[1].start_time + 1e-6,
+                "legato sans chevauchement");
+        }
     }
 
     /// Pattern REGGAE : les drums suivent le pattern 8 mesures de référence
