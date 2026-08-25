@@ -932,12 +932,15 @@ async fn render_wav(
 
     // Durée totale en secondes — limitée à la section [L, R[ si demandée
     // (l'export entre les locators ne rend que la partie utile).
-    let tempo_f = b.tempo.max(1) as f64;
+    // ⚠️ Grille EFFECTIVE : tempo MIDI arrondi à la µs (floor(60e6/tempo)) —
+    // la même que le meta event du SMF → la durée est un multiple exact de la
+    // mesure réelle (sinon la fin du morceau et le wrap décrochent du sample).
+    let tempo_us = tempo_us_of(b.tempo);
     let end_beats = b
         .section_end
         .map(|e| e.min(total_beats).max(0.0))
         .unwrap_or(total_beats);
-    let duration_sec = end_beats * 60.0 / tempo_f;
+    let duration_sec = end_beats * tempo_us / 1e6;
 
     // ── Rendu : moteur FluidSynth (historique) ou instruments libres ──
     // (`engine`: "fluidsynth" défaut | "sfz" | "vst3` ; `instruments`:
@@ -1080,7 +1083,7 @@ async fn render_wav(
             // le locator gauche ne sont pas exportées — la fin est déjà
             // limitée par la durée de rendu calculée plus haut).
             if let Some(start) = b.section_start {
-                let start_sec = start.max(0.0) * 60.0 / tempo_f;
+                let start_sec = start.max(0.0) * tempo_us / 1e6;
                 wav = render::slice_wav_from(&wav, start_sec);
             }
 
@@ -1196,7 +1199,7 @@ async fn render_tracks(
     let sf_path = s.soundfont.as_deref().unwrap_or(
         "/usr/share/sounds/sf3/MuseScore_General_Full.sf3"
     );
-    let duration_sec = total_beats * 60.0 / b.tempo.max(1) as f64;
+    let duration_sec = total_beats * tempo_us_of(b.tempo) / 1e6;
 
     match render::render_tracks_individual(&all_notes, &rcfg, sf_path, duration_sec) {
         Ok(tracks) => {
@@ -1614,7 +1617,7 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
             );
             drop(guard);
             let dur = all_notes.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max)
-                * 60.0 / b.tempo.max(1) as f64;
+                * tempo_us_of(b.tempo) / 1e6;
             (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true, "notes": all_notes.len(), "duration_sec": dur.round() }))).into_response()
         }
         None => (StatusCode::INTERNAL_SERVER_ERROR, "Aucun port MIDI connecté").into_response(),
@@ -1741,7 +1744,7 @@ fn midi_play_custom(
         // clic absents (surtout au repeat : les lectures non stoppées
         // s'accumulaient). Horloge UNIQUE (start.elapsed()) → clic et notes
         // parfaitement synchrones, même en boucle et après un scrub.
-        let tempo_ms = 60_000.0 / tempo.max(1) as f64;
+        let tempo_ms = tempo_us_of(tempo) / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même tempo que le SMF du rendu
         // DÉCOMPTE REC : le clic sonne seul pendant `rec_after_beats` beats
         // (pré-roll), puis le play-along (notes) ET l'enregistrement
         // démarrent ENSEMBLE — même instant, même horloge. Le backing joue
@@ -1963,10 +1966,21 @@ fn midi_play_custom(
 }
 
 /// Convertit start_at (beats) → secondes pour navig-play : offset de lecture
-/// du rendu WAV (main + clic) quand l'utilisateur déplace la tête de lecture.
+/// Tempo MIDI EFFECTIF en µs/noire (`floor(60e6/tempo)`) — la grille réelle
+/// du rendu FluidSynth (meta event 0x51, render.rs). TOUTE conversion
+/// beats → secondes doit utiliser CETTE durée, pas 60/tempo flottant : sinon
+/// la durée du morceau n'est pas un multiple exact de la mesure effective et
+/// la boucle sample décroche à la fin du morceau et à chaque répétition (le
+/// décalage s'accumule à chaque wrap — le bug « se décale à long terme »).
+fn tempo_us_of(tempo: u32) -> f64 {
+    (60_000_000u64 / tempo.max(1) as u64) as f64
+}
+
+/// Conversion start_at (beats) → secondes pour navig-play (offset de
+/// lecture du rendu WAV, main + clic alignés).
 fn start_sec_from_beats(start_at: Option<f64>, tempo: u32) -> f64 {
     match start_at {
-        Some(ba) if ba > 0.0 => (ba * 60.0) / tempo.max(1) as f64,
+        Some(ba) if ba > 0.0 => (ba * tempo_us_of(tempo)) / 1e6,
         _ => 0.0,
     }
 }
@@ -2101,7 +2115,8 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
         let ls = b.loop_start.unwrap_or(0.0);
         let le = b.loop_end.unwrap_or(0.0);
         if le > ls + 0.01 {
-            (ls * 60.0 / b.tempo.max(1) as f64, le * 60.0 / b.tempo.max(1) as f64)
+            let tus = tempo_us_of(b.tempo);
+            (ls * tus / 1e6, le * tus / 1e6)
         } else {
             (0.0, 0.0)
         }
@@ -2184,7 +2199,7 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
     };
 
     let sf_path = s.soundfont.as_deref().unwrap_or("/usr/share/sounds/sf3/MuseScore_General_Full.sf3");
-    let duration_sec = total_beats * 60.0 / b.tempo.max(1) as f64;
+    let duration_sec = total_beats * tempo_us_of(b.tempo) / 1e6;
     let has_fx = rcfg.tracks.iter().any(|t| !t.fx.is_off());
     let main_wav = if has_fx {
         render::render_wav_mixed(&all_notes, &rcfg, sf_path, duration_sec, b.master_vol)
@@ -3438,7 +3453,32 @@ mod tests {
         assert_eq!(start_sec_from_beats(Some(0.0), 120), 0.0);
         assert_eq!(start_sec_from_beats(Some(4.0), 120), 2.0);
         assert_eq!(start_sec_from_beats(Some(1.0), 60), 1.0);
-        assert!((start_sec_from_beats(Some(2.5), 123) - 1.219512195).abs() < 1e-6);
+        // Grille EFFECTIVE (tempo MIDI µs arrondi) : 123 BPM → 487804 µs/noire
+        // (pas 60/123 = 487804,878 µs) — la durée réelle du rendu FluidSynth.
+        assert!((start_sec_from_beats(Some(2.5), 123) - 1.21951).abs() < 1e-9);
+    }
+
+    /// La durée d'une mesure (4 noires) sur la grille effective : 133 BPM →
+    /// 4 × floor(60e6/133) µs = 1,804508 s — et 8 mesures = 14,436064 s EXACT
+    /// (multiple strict : la fin du morceau tombe sur une frontière de mesure,
+    /// le sample recadré sur cette grille ne décroche ni à la fin ni au wrap).
+    #[test]
+    fn duree_morceau_multiple_de_la_mesure_effective() {
+        let tempo = 133u32;
+        let tus = tempo_us_of(tempo);
+        assert_eq!(tus, 451_127.0); // floor(60e6/133)
+        let measure = 4.0 * tus / 1e6;
+        assert!((measure - 1.804508).abs() < 1e-12);
+        // 8 mesures (32 beats) : durée EXACTE, multiple strict de la mesure
+        let dur32 = 32.0 * tus / 1e6;
+        assert!((dur32 / measure - 8.0).abs() < 1e-12);
+        // L'ancienne grille (60/tempo) donnait 14,4360902 s — PAS multiple :
+        // la différence (26 µs par boucle du morceau) s'accumulait au wrap.
+        let old = 32.0 * 60.0 / tempo as f64;
+        assert!((old - dur32).abs() > 1e-6);
+        // Tempos diviseurs exacts de 60e6 : aucune différence (120 BPM).
+        assert_eq!(tempo_us_of(120), 500_000.0);
+        assert_eq!(tempo_us_of(160), 375_000.0);
     }
 
     /// Boucle MIDI : fenêtre temporelle (cible du note-on, fin de passe pour

@@ -30,7 +30,7 @@ pub struct TimedEv {
 
 /// Durée totale du morceau en secondes (max des fins de notes).
 pub fn total_duration_sec(notes: &[CustomNote], tempo: u32) -> f64 {
-    let tempo_ms = 60_000.0 / tempo.max(1) as f64;
+    let tempo_ms = (60_000_000u64 / tempo.max(1) as u64) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
     notes
         .iter()
         .map(|n| n.start_time + n.duration)
@@ -43,7 +43,7 @@ pub fn total_duration_sec(notes: &[CustomNote], tempo: u32) -> f64 {
 /// absolu (ms). Deux événements au même temps gardent l'ordre on → off
 /// (l'off d'une note très courte ne coupe pas le on suivant au même instant).
 pub fn plan_events(notes: &[CustomNote], tempo: u32) -> Vec<TimedEv> {
-    let tempo_ms = 60_000.0 / tempo.max(1) as f64;
+    let tempo_ms = (60_000_000u64 / tempo.max(1) as u64) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
     let mut evs: Vec<TimedEv> = Vec::with_capacity(notes.len() * 2);
     for n in notes {
         evs.push(TimedEv {
