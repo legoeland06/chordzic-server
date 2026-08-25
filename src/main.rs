@@ -264,6 +264,12 @@ struct AppState {
     /// Lectures serveur des pads en cours (fichier → process ffplay) —
     /// route POST /pad-trigger (retrigger) ; POST /pad-stop coupe tout.
     pad_players: Arc<Mutex<HashMap<String, std::process::Child>>>,
+    /// Dernier seed musical EFFECTIF utilisé par un rendu (render-notes /
+    /// render-wav) : le live (play) le réutilise quand la requête n'en
+    /// fournit pas → le mode Live joue EXACTEMENT ce que le mode Navig
+    /// affiche (PianoRoll) et entend (WAV), au lieu d'un groove aléatoire
+    /// différent à chaque lecture.
+    last_seed: Arc<Mutex<Option<u64>>>,
 }
 
 /// Ports MIDI disponibles, en cache (TTL ~250 ms) : l'énumération ALSA via
@@ -586,7 +592,10 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
         if !ev.is_empty() {
             let sq = ev.to_vec();
             let l = Arc::clone(lv);
-            let seed_opt = b.seed; // seed musical (None = aléatoire)
+            // Seed musical : celui de la requête, sinon le seed de SESSION
+            // (fixé par le dernier render-notes/render-wav) → le live joue
+            // EXACTEMENT ce que le mode Navig affiche et entend.
+            let seed_opt = b.seed.or_else(|| *s.last_seed.lock().unwrap());
             std::thread::spawn(move || {
                 if let Ok(mut c) = h2.lock() {
                     play_seq(&mut c, &sq, &l, do_loop, seed_opt);
@@ -757,6 +766,28 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
     (notes_arrays, beats, rcfg)
 }
 
+/// Seed musical EFFECTIF pour un rendu — DANS LES DEUX CAS stocké comme
+/// seed de SESSION (le live /play le réutilise → le mode Live joue
+/// exactement ce que le mode Navig affiche et entend). Injecté dans `rcfg`
+/// pour que generate_notes utilise précisément ce seed (et pas un second
+/// tirage aléatoire).
+/// `fresh = true` (render-notes, le PRÉ-REMPLISSAGE) : nouveau seed à chaque
+/// appel → variété quand les réglages changent ; c'est lui qui fixe la
+/// référence musicale. `fresh = false` (render-wav, bounce, lectures) :
+/// RÉUTILISE le seed de session → le son correspond à l'affichage.
+fn apply_session_seed(s: &AppState, rcfg: &mut render::RenderCfg, fresh: bool) -> u64 {
+    let seed_eff = if fresh {
+        rcfg.seed.unwrap_or_else(render::random_seed)
+    } else {
+        rcfg.seed
+            .or_else(|| *s.last_seed.lock().unwrap())
+            .unwrap_or_else(render::random_seed)
+    };
+    rcfg.seed = Some(seed_eff);
+    *s.last_seed.lock().unwrap() = Some(seed_eff);
+    seed_eff
+}
+
 /// POST /render-notes — notes générées par le mode classique (base PianoRoll).
 ///
 /// Renvoie la liste des notes MIDI (channel, start_time, pitch, duration,
@@ -764,12 +795,18 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
 /// la configuration données. Le frontend s'en sert pour pré-remplir les
 /// PianoRolls de chaque piste.
 async fn render_notes(
-    State(_s): State<AppState>,
+    State(s): State<AppState>,
     Json(b): Json<PlayReq>,
 ) -> impl IntoResponse {
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    // Seed de session : l'affichage (PianoRoll) définit le groove de référence.
+    apply_session_seed(&s, &mut rcfg, true); // fresh : nouveau groove à chaque pré-remplissage
     let notes = render::generate_notes(&notes_arrays, &beats, &rcfg);
-    axum::Json(serde_json::json!({ "notes": notes }))
+    // Le seed EFFECTIF est renvoyé : le frontend (et les tests) peuvent
+    // vérifier que la lecture (render-wav) réutilise bien le seed de
+    // l'affichage.
+    let seed_eff = rcfg.seed.unwrap_or(0);
+    axum::Json(serde_json::json!({ "notes": notes, "seed": seed_eff }))
 }
 
 /// POST /note — audition d'une note en direct (preview PianoRoll).
@@ -883,7 +920,10 @@ async fn render_wav(
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à rendre").into_response();
     }
 
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    // Seed de session : le WAV joue le MÊME groove que l'affichage (le
+    // dernier render-notes a fixé le seed de référence).
+    apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
 
     // ── Choix du mode de rendu ─────────────────────────────
     // Si des notes personnalisées (PianoRoll) sont fournies, on les
@@ -1170,7 +1210,9 @@ async fn render_tracks(
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à rendre").into_response();
     }
 
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    // Seed de session (le bounce reflète l'affichage / le WAV).
+    apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
 
     // Même construction des notes que /render-wav (classique + PianoRoll)
     let (total_beats, all_notes) = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
@@ -1514,7 +1556,8 @@ async fn render_external(
     if ev.is_empty() && b.custom_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à rendre").into_response();
     }
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
     let all_notes = build_all_notes(&b, &notes_arrays, &beats, &rcfg);
     if all_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Aucune note à rendre").into_response();
@@ -1589,7 +1632,8 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
     if ev.is_empty() && b.custom_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à jouer").into_response();
     }
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
     let all_notes = build_all_notes(&b, &notes_arrays, &beats, &rcfg);
     if all_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Aucune note à jouer").into_response();
@@ -2168,7 +2212,8 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
     if ev.is_empty() && b.custom_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à jouer").into_response();
     }
-    let (notes_arrays, beats, rcfg) = render_inputs(&b);
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
     let (smf, total_beats, all_notes) = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
         let custom_channels: std::collections::HashSet<u8> = b.custom_channels
             .iter()
@@ -3235,6 +3280,7 @@ async fn main() {
         midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         soundfont,
         pad_players: Arc::new(Mutex::new(HashMap::new())),
+        last_seed: Arc::new(Mutex::new(None)),
         live: Arc::new(Live {
             tracks: Mutex::new(vec![
                 LiveTrack::new(0, 51, 60),
@@ -3713,6 +3759,7 @@ mod tests {
             midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             soundfont: None,
             pad_players: Arc::new(Mutex::new(HashMap::new())),
+            last_seed: Arc::new(Mutex::new(None)),
             live: Arc::new(Live {
                 tracks: Mutex::new(vec![
                     LiveTrack::new(0, 51, 60),
@@ -4029,6 +4076,33 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST, "préfixe pad_ exigé");
         let (s, _) = req(&app, "POST", "/pad-trigger", Some(serde_json::json!({ "file": "pad_absent_xyz.wav" }))).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "fichier absent → 404");
+    }
+
+    /// Seed de SESSION : le PRÉ-REMPLISSAGE (render-notes, fresh) tire un
+    /// nouveau seed et le stocke ; les LECTURES (render-wav, live) le
+    /// RÉUTILISENT → le mode Live joue exactement ce que le mode Navig
+    /// affiche (PianoRoll) et entend (WAV).
+    #[test]
+    fn apply_session_seed_stocke_et_injecte() {
+        let st = test_state();
+        let mut cfg = render::RenderCfg::default();
+        // fresh (render-notes) : nouveau seed stocké ET injecté.
+        let s1 = apply_session_seed(&st, &mut cfg, true);
+        assert_eq!(cfg.seed, Some(s1), "seed injecté dans la config");
+        assert_eq!(*st.last_seed.lock().unwrap(), Some(s1), "seed stocké en session");
+        // lecture (render-wav) sans seed : RÉUTILISE le seed de session.
+        cfg.seed = None;
+        let s2 = apply_session_seed(&st, &mut cfg, false);
+        assert_eq!(s2, s1, "la lecture réutilise le seed du pré-remplissage");
+        // Seed explicite (requête) : respecté ET stocké (devient la référence).
+        cfg.seed = Some(123);
+        let s3 = apply_session_seed(&st, &mut cfg, false);
+        assert_eq!(s3, 123, "seed explicite respecté");
+        assert_eq!(*st.last_seed.lock().unwrap(), Some(123), "nouveau seed de référence");
+        // fresh après un seed explicite : nouveau tirage (variété).
+        cfg.seed = None;
+        let s4 = apply_session_seed(&st, &mut cfg, true);
+        assert_ne!(s4, 123, "le pré-remplissage relance la variété");
     }
 
     /// POST /render-wav avec une séquence valide : rendu WAV réel (via

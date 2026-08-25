@@ -191,7 +191,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-179 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+180 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
@@ -206,6 +206,23 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.7 (25/08/2026)** — 🎯 MODE LIVE ≡ MODE NAVIG (Eric : « différence
+énorme entre les deux ») :
+  • **Seed de SESSION** : le pré-remplissage (render-notes) tire le seed
+    musical EFFECTIF, le STOCKE côté serveur et le renvoie dans sa réponse ;
+    render-wav / render-tracks / navig-play / /play le RÉUTILISENT quand la
+    requête n'en fournit pas → le mode Live joue EXACTEMENT ce que le mode
+    Navig affiche (PianoRoll) et entend (WAV), au lieu d'un groove aléatoire
+    différent à chaque lecture. Un nouveau pré-remplissage (changement de
+    réglage) relance la variété (fresh).
+  • **Résolution live 1/12 de temps** (au lieu de 1/4) : la pompe lead
+    reggae (2/3), les ghost notes (1/3 avant la noire), les pickups du
+    piano et les coups de drums en triolets sont joués à mieux que 1/24 de
+    temps près (~20 ms à 120 BPM) — le live ne « cavale » plus (erreur
+    max ±1/8 avant, ~62 ms). Lead on_at=8/off_at=0 (ternaire) ou 6/9
+    (binaire) ; accent %24==12.
+  • `render-notes` renvoie `seed` (le seed effectif) — vérifiable par le
+    frontend et les tests. 180 tests.
 - **v2.8.6 (25/08/2026)** — 🎸 LA BASSE est branchée sur le générateur-hôte
 (comme la drums et le piano — le trio joue ENSEMBLE) : pendant un FILL elle
 se pose (note du temps 1 tenue sur la mesure entière, pendant la descente
@@ -243,7 +260,7 @@ sur m 3/6), mesures « breath » (~50 % sur m 4/5). La drums y répond
 (fill de toms jazz à la place du comping, charley dense/allégée reggae,
 HH ouverte garantie en fin de phrase) et le PIANO RESPIRE pendant les
 fills (aucun plaqué) tout en marquant les débuts de phrase (plaqué au
-temps 1 garanti). 179 tests.
+temps 1 garanti). 180 tests.
 - **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
 seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
 génèrent les coups mesure par mesure — le SOCLE du style reste fixe

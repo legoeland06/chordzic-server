@@ -13,8 +13,12 @@
 /// Contraintes temps réel :
 /// - Tout partage d'état se fait via Atomic* pour éviter les locks sur le chemin
 ///   critique (le thread audio ne doit pas être bloqué).
-/// - Le thread audio tourne en boucle serrée avec sleep précis (delay_ms ≈ 60ms
-///   à 100 BPM pour une résolution en 16ème de note ~= 30ms min).
+/// - Le thread audio tourne en boucle serrée avec sleep précis. La boucle
+///   interne échantillonne au 1/12 de TEMPS (triolets de croches — la même
+///   subdivision que les patterns jazz/reggae ternaires) : la pompe lead sur
+///   le 3e triolet (2/3), les ghost notes (1/3 avant la noire), les pickups
+///   du piano et les coups de drums en triolets sont joués à mieux que 1/24
+///   de temps près (≈ 20 ms à 120 BPM), au lieu de ±1/8 avec l'ancien pas 1/4.
 use midir::{MidiOutput, MidiOutputConnection};
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
@@ -859,7 +863,10 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
             while start.elapsed().as_secs_f64() * 1000.0 < dur_f && !lc.stop.load(Ordering::Relaxed) {
                 let tempo_f = lc.tempo.load(Ordering::Relaxed).max(20) as f64;
                 let bd_ms = 60_000.0 / tempo_f;        // Durée d'un temps
-                let delay_ms = (bd_ms / 4.0).max(30.0); // Pas = 1/4 de temps
+                // Pas = 1/12 de temps (triolets) : la même subdivision que les
+                // patterns jazz/reggae ternaires — le live ne « cavale » plus
+                // sur les triolets (pompe 2/3, ghost 1/3, coups drums).
+                let delay_ms = (bd_ms / 12.0).max(15.0);
                 let target = start + Duration::from_secs_f64(idx as f64 * delay_ms / 1000.0);
                 let now = std::time::Instant::now();
                 if target > now { std::thread::sleep(target - now); }
@@ -1049,18 +1056,18 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 if !m.is_empty() {
                     let reggae_pompe = pt == PAT_REGGAE;
                     // Note Off des notes précédentes : reggae TERNAIRE → pas
-                    // 0 (fin de cycle, la pompe est au 3/4) ; sinon → pas 3
-                    // (le quart suivant la pompe 1/2).
-                    let off_at = if reggae_pompe && !binaire { 0 } else { 3 };
-                    if idx % 4 == off_at && !prev_lead.is_empty() {
+                    // 0 (fin de cycle, la pompe est au 2/3 = pas 8) ; sinon →
+                    // pas 9 (le 1/4 suivant la pompe 1/2 = pas 6).
+                    let off_at = if reggae_pompe && !binaire { 0 } else { 9 };
+                    if idx % 12 == off_at && !prev_lead.is_empty() {
                         for &n in &prev_lead { no(c, ch_lead, n, 0); }
                         prev_lead.clear();
                     }
-                    // Note On : reggae TERNAIRE sur le 3e triolet (idx=3 :
-                    // 3/4 pas, le plus proche de 2/3) ; reggae BINAIRE et
-                    // autres styles sur le contretemps (idx=2 : 1/2 pas).
-                    let on_at = if reggae_pompe && !binaire { 3 } else { 2 };
-                    if idx % 4 == on_at && !lead_mute {
+                    // Note On : reggae TERNAIRE sur le 3e triolet (pas 8 =
+                    // 2/3, EXACT) ; reggae BINAIRE et autres styles sur le
+                    // contretemps (pas 6 = 1/2).
+                    let on_at = if reggae_pompe && !binaire { 8 } else { 6 };
+                    if idx % 12 == on_at && !lead_mute {
                         let lvol = sc(vol_lead, mv);
                         prev_lead = m.clone();
                         for &note in &m { no_mv(c, ch_lead, note, lvol, mv); }
@@ -1072,12 +1079,12 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 // les 4:, 8:, 16: qui sont trop courts pour un backbeat).
                 if !m.is_empty() && e.beats > 1.0 {
                     // Note Off (à idx=5)
-                    if idx % 8 == 5 && !prev_accent.is_empty() {
+                    if idx % 12 == 3 && !prev_accent.is_empty() {
                         for &n in &prev_accent { no(c, ch_accent, n, 0); }
                         prev_accent.clear();
                     }
                     // Note On sur temps 2 ou 4 (à idx=4)
-                    if idx % 8 == 4 && !accent_mute {
+                    if idx % 24 == 12 && !accent_mute {
                         let avol = sc(vol_accent, mv);
                         prev_accent = m.clone();
                         for &note in &m { no_mv(c, ch_accent, note, avol, mv); }
