@@ -85,6 +85,9 @@ pub struct Live {
     pub stop: AtomicBool,                 // Flag d'arrêt — thread audio vérifie à chaque beat
     pub sig: AtomicU16,                   // Signature rythmique encodée (ex: 44 = 4/4)
     pub walking: AtomicBool,              // Walking bass activée/désactivée
+    /// GROOVE rythmique : 0 = TERNAIRE (triolets de croches), 1 = BINAIRE
+    /// (croches — reggae skank, jazz rapide). Toggle frontend.
+    pub groove: AtomicU8,
     pub master_vol: AtomicU8,             // Master volume global (0-127)
     pub use432: AtomicBool,               // Accordage 432Hz au lieu de 440Hz
 }
@@ -639,6 +642,9 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
         // GÉNÉRATEUR-HÔTE : seed STABLE (dérivé du seed d'origine, jamais
         // muté par les instruments) — mêmes événements qu'en render.
         let host_seed = crate::render::mix64(seed);
+        // GROOVE : 1 = binaire (croches), 0 = ternaire (triolets).
+        let binaire = lc.groove.load(Ordering::Relaxed) == 1;
+        let sub = if binaire { 2.0 } else { 3.0 };
         // Ligne de walking du run COURANT d'accords identiques (multiplication
         // « 1:Fm7x8 ») : générée au début du run, elle couvre TOUTES ses
         // mesures — déclarée ICI (au niveau de la boucle de lecture, PAS dans
@@ -883,11 +889,11 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let hits: Vec<(u8, u8, u8, u8)> = if pt == PAT_JAZZ {
                             jazz_hits(seed, host_seed, mes_abs)
                         } else {
-                            reggae_hits(seed, host_seed, mes_abs)
+                            reggae_hits(seed, host_seed, mes_abs, binaire)
                         };
                         let dvol = sc(vol_drums, mv);
                         for &(ptp, pp, pv, _pd) in &hits {
-                            let coup = mes_debut + ptp as f64 / 3.0;
+                            let coup = mes_debut + ptp as f64 / sub;
                             if coup > last_jazz_beat && coup <= cur_beat
                                 && coup >= seq_beat - 1e-9
                                 && coup < seq_beat + e.beats
@@ -922,13 +928,13 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let mes_debut = (seq_beat / bpb).floor() * bpb;
                         let mes = (mes_debut / bpb) as u32;
                         let bvol = sc(vol_bass, mv);
-                        for &(pt, _pd) in &reggae_bass_rythme(seed, mes) {
-                            let coup = mes_debut + pt as f64 / 3.0;
+                        for &(pt, _pd) in &reggae_bass_rythme(seed, mes, binaire) {
+                            let coup = mes_debut + pt as f64 / sub;
                             if coup > last_bass_reggae && coup <= cur_beat
                                 && coup >= seq_beat - 1e-9
                                 && coup < seq_beat + e.beats
                             {
-                                let bi = (pt / 3) as usize;
+                                let bi = (pt / if binaire { 2 } else { 3 }) as usize;
                                 let note = walking_notes
                                     .get(run_offset * 4 + bi).copied().unwrap_or(root);
                                 no(c, ch_bass, prev_bass_note, 0);
@@ -990,7 +996,10 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         let target = dead_target(run_seed, run_offset);
                         let nb = run_offset * 4 + target; // noire visée dans la ligne
                         if nb < walking_notes.len() && target < e.beats as usize {
-                            let dead_beat = target as f64 - DEAD_NOTE_OFFSET;
+                            // Ghost BINAIRE : 1 croche avant la noire (grille
+                            // 8ème) au lieu d'1 triolet.
+                            let dead_offset = if binaire { 0.5 } else { DEAD_NOTE_OFFSET };
+                            let dead_beat = target as f64 - dead_offset;
                             if elapsed_ms / bd_ms >= dead_beat {
                                 // Hauteur = note de la ligne à la noire visée,
                                 // une octave plus bas (ghost note audible).
@@ -1015,15 +1024,18 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 // pas suivant (résolution 1/4 de temps).
                 if !m.is_empty() {
                     let reggae_pompe = pt == PAT_REGGAE;
-                    // Note Off des notes précédentes
-                    let off_at = if reggae_pompe { 0 } else { 3 };
+                    // Note Off des notes précédentes : reggae TERNAIRE → pas
+                    // 0 (fin de cycle, la pompe est au 3/4) ; sinon → pas 3
+                    // (le quart suivant la pompe 1/2).
+                    let off_at = if reggae_pompe && !binaire { 0 } else { 3 };
                     if idx % 4 == off_at && !prev_lead.is_empty() {
                         for &n in &prev_lead { no(c, ch_lead, n, 0); }
                         prev_lead.clear();
                     }
-                    // Note On sur contretemps (idx=2 : 1/2 pas) ou 3e triolet
-                    // (idx=3 : 3/4 pas, le plus proche de 2/3 en live)
-                    let on_at = if reggae_pompe { 3 } else { 2 };
+                    // Note On : reggae TERNAIRE sur le 3e triolet (idx=3 :
+                    // 3/4 pas, le plus proche de 2/3) ; reggae BINAIRE et
+                    // autres styles sur le contretemps (idx=2 : 1/2 pas).
+                    let on_at = if reggae_pompe && !binaire { 3 } else { 2 };
                     if idx % 4 == on_at && !lead_mute {
                         let lvol = sc(vol_lead, mv);
                         prev_lead = m.clone();
@@ -1119,6 +1131,7 @@ mod tests {
             stop: AtomicBool::new(false),
             sig: AtomicU16::new(44),
             walking: AtomicBool::new(false),
+            groove: AtomicU8::new(0), // ternaire
             master_vol: AtomicU8::new(127),
             use432: AtomicBool::new(false),
         }

@@ -31,6 +31,13 @@ pub fn pat(s: &str) -> u8 {
     }
 }
 
+/// Code du GROOVE rythmique : 0 = TERNAIRE (triolets de croches, la
+/// décomposition reggae/jazz de référence), 1 = BINAIRE (croches — reggae
+/// « skank », jazz rapide > 180 BPM). Toute valeur inconnue → ternaire.
+pub fn groove_code(s: &str) -> u8 {
+    if s == "binaire" { 1 } else { 0 }
+}
+
 // ─── Notes GM Drums ──────────────────────────────────────────────────
 // Références General MIDI Level 1 — Drum Key Map.
 // Utilisées via le canal 9 (10 en 1-based GM) qui est le kit drums.
@@ -228,18 +235,13 @@ pub fn jazz_hits(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8
     out
 }
 
-/// Coups de drums REGGAE pour UNE mesure — générés par seed. Le SOCLE
-/// one-drop est FIXE (kick+rim+HH au temps 3, le « drop ») ; la RYTHMIQUE
-/// DE LA CHARLEY varie par seed (5 variantes inspirées de
-/// MyBeautyFull_123.json : base, 2e triolet fort, allégée, dense, ghost
-/// t1) et des PERCUSSIONS DISCRÈTES colorent le pattern (ghost snare sur
-/// contretemps, HH pédale/ouverte, ride-bell, china, splash, doubles
-/// kicks en 2e moitié de cycle, crash au début du cycle).
-/// COORDONNÉ par le générateur-hôte (host_events) : FILL → ghost snare
-/// dense garanti + charley dense + kick ghost ; « breath » → charley
-/// allégée garantie, pas de ghost ; fin de phrase → HH ouverte garantie.
+/// Coups de drums REGGAE TERNAIRES (triolets de croches, 12 positions/mesure)
+/// pour UNE mesure — la décomposition de référence (R.json / MyBeautyFull).
+/// Le SOCLE one-drop est FIXE (kick+rim+HH au temps 3, le « drop ») ; la
+/// RYTHMIQUE DE LA CHARLEY varie par seed (5 variantes) et des PERCUSSIONS
+/// DISCRÈTES colorent le pattern. COORDONNÉ par le générateur-hôte.
 /// Format retour : (pos_tiers 0-11, pitch, vel, durée en tiers).
-pub fn reggae_hits(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
     let ev = crate::host::host_events(host_seed, mes_abs);
     let h = mes_hash(seed, mes_abs);
@@ -386,6 +388,173 @@ pub fn reggae_hits(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, 
     out
 }
 
+
+/// Coups de drums REGGAE BINAIRES (croches, 8 positions/mesure) pour UNE
+/// mesure — la décomposition « skank » (toggle Binaire/Ternaire). Même
+/// logique que la version ternaire : socle one-drop FIXE (kick+rim+HH au
+/// temps 3 = position 4), charley en CROCHES (temps + contretemps ghost),
+/// 5 variantes adaptées, percussions discrètes sur les contretemps
+/// impairs {1,3,5,7}, coordonné par le générateur-hôte (fills/breath).
+/// Format retour : (pos_croches 0-7, pitch, vel, durée en demis-temps).
+fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let ev = crate::host::host_events(host_seed, mes_abs);
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;         // variante charley + kick ghost
+    let r1 = (h >> 8) & 0xFF;  // HH pédale/ouverte + ride-bell
+    let r2 = (h >> 16) & 0xFF; // ghost snare + china/splash
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // ── SOCLE one-drop : kick + rim + HH au temps 3 (pos 4) ──
+    out.push((4, 36, 120, 1));
+    out.push((4, 37, 90, 1));
+    out.push((4, 42, 65, 1));
+
+    // ── Charley (42) en croches : variante par seed — « breath » force
+    // l'allégée, FILL force la dense. Positions 0..7 = t1 et1 t2 et2 t3 et3 t4 et4.
+    let v = if ev.breath {
+        70 // allégée
+    } else if ev.fill {
+        82 // dense
+    } else {
+        r0 % 100
+    };
+    match v {
+        0..=49 => {
+            // vA base : temps + contretemps ghost (croches régulières)
+            out.push((0, 42, 60, 1));
+            out.push((1, 42, 24, 1));
+            out.push((2, 42, 60, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((6, 42, 60, 1));
+            out.push((7, 42, 24, 1));
+        }
+        50..=64 => {
+            // vB : contretemps du t1 FORT (72), t4 plus doux (38)
+            out.push((0, 42, 60, 1));
+            out.push((1, 42, 72, 1));
+            out.push((2, 42, 60, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((6, 42, 60, 1));
+            out.push((7, 42, 38, 1));
+        }
+        65..=79 => {
+            // vC allégée : pas de t1 (respiration)
+            out.push((2, 42, 60, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((6, 42, 60, 1));
+            out.push((7, 42, 38, 1));
+        }
+        80..=89 => {
+            // vD dense : ghost et1 et et2, pas de t4
+            out.push((0, 42, 60, 1));
+            out.push((1, 42, 24, 1));
+            out.push((2, 42, 60, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+        }
+        _ => {
+            // vE : ghost t1 (9) + contretemps t1 fort (72)
+            out.push((0, 42, 9, 1));
+            out.push((1, 42, 72, 1));
+            out.push((2, 42, 24, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((6, 42, 63, 1));
+            out.push((7, 42, 38, 1));
+        }
+    }
+
+    // ── HH pédale (44) : coups discrets ──
+    if r1 % 100 < 40 {
+        out.push((4, 44, 55, 1)); // avec le drop
+    }
+    if r1 % 100 < 15 {
+        out.push((0, 44, 45, 1)); // temps 1
+    }
+    if r2 % 100 < 12 && !ev.fill {
+        out.push((6, 44, 50, 1)); // temps 4
+    }
+
+    // ── HH ouverte (46) : fin de phrase GARANTIE, sinon rare ──
+    if ev.phrase_end || r1 % 100 >= 80 {
+        out.push((7, 46, 70, 1)); // et4 (ouverte)
+    }
+    if r2 % 100 >= 88 {
+        out.push((0, 46, 55, 1)); // temps 1
+    }
+
+    // ── Ghost snare (38) : percussions discrètes sur les contretemps
+    // impairs {1,3,5,7} — FILL → 3 garanti, breath → aucun. ──
+    let (prob, max_n) = if ev.fill {
+        (100, 3)
+    } else if ev.breath {
+        (0, 0)
+    } else if m >= 4 {
+        (55, 3)
+    } else {
+        (30, 2)
+    };
+    if r2 % 100 < prob && max_n > 0 {
+        // Les 4 contretemps binaires (positions impaires 1,3,5,7).
+        let pos: [u8; 4] = [1, 3, 5, 7];
+        let n = 1 + (r2 % (max_n as u64)) as usize;
+        for k in 0..n {
+            let vh = crate::render::mix64(
+                h.wrapping_add((k as u64 + 3).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+            let vel = 24 + ((vh >> 8) & 0x0F) as u8; // 24..39 — ghost
+            out.push((pos[k], 38, vel, 1));
+        }
+    }
+
+    // ── Kick ghost (doubles) : 2e moitié de cycle ; GARANTI sur FILL ──
+    if ev.fill || (m >= 4 && r0 % 100 >= 70) {
+        let kp = match r0 % 3 {
+            0 => 0u8,
+            1 => 1u8,
+            _ => 3u8,
+        };
+        out.push((kp, 36, 70, 1));
+    }
+
+    // ── Couleurs rares : ride-bell (53), china (52), splash (55) ──
+    if r1 % 100 >= 90 {
+        out.push((4, 53, 62, 1)); // ride-bell avec le drop
+    }
+    if r2 % 100 < 8 {
+        out.push((0, 52, 100, 1)); // china temps 1
+    }
+    if r2 % 100 >= 92 && m >= 4 && !ev.fill {
+        out.push((6, 55, 60, 1)); // splash temps 4 (2e moitié)
+    }
+
+    // ── Crash (49) : temps 1 de la 1re mesure du cycle (repère) ──
+    if m == 0 {
+        out.push((0, 49, 60, 1));
+    }
+
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
+/// Coups de drums REGGAE pour UNE mesure — TERNAIRES (triolets de croches,
+/// 12 positions/mesure) par défaut, BINAIRES (croches, 8 positions/mesure)
+/// quand `binaire` (toggle Binaire/Ternaire du frontend). Socle one-drop
+/// FIXE, rythme de charley variable par seed, percussions discrètes,
+/// coordonné par le générateur-hôte (fills/breath). Le format retour suit
+/// la subdivision du mode : (pos_sub, pitch, vel, durée_en_sub) — diviser
+/// par 3 (ternaire) ou 2 (binaire) pour des temps.
+pub fn reggae_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        reggae_hits_binaire(seed, host_seed, mes_abs)
+    } else {
+        reggae_hits_ternaire(seed, host_seed, mes_abs)
+    }
+}
 
 /// Scale une vélocité par le volume d'un track et le master volume.
 ///
@@ -535,7 +704,7 @@ mod tests {
         // pour TOUTES les mesures et tous les seeds.
         for seed in 0..30u64 {
             for m in 0..16u32 {
-                let hits = reggae_hits(seed, seed, m);
+                let hits = reggae_hits(seed, seed, m, false);
                 assert!(hits.iter().any(|&(p, pp, v, _)| p == 6 && pp == 36 && v == 120), "kick drop (seed {seed}, mes {m})");
                 assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 37), "rim drop (seed {seed}, mes {m})");
                 assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 42), "HH drop (seed {seed}, mes {m})");
@@ -552,7 +721,7 @@ mod tests {
         // Les ghost snare (percussions discrètes) restent sur les contretemps.
         for seed in 0..50u64 {
             for m in 0..16u32 {
-                for &(p, pp, v, _) in &reggae_hits(seed, seed, m) {
+                for &(p, pp, v, _) in &reggae_hits(seed, seed, m, false) {
                     if pp == 38 {
                         assert!(!matches!(p, 0 | 3 | 6 | 9), "ghost snare sur un temps");
                         assert!(v <= 39, "ghost snare discret (vel {v})");
@@ -563,12 +732,80 @@ mod tests {
     }
 
     #[test]
+    fn reggae_binaire_socle_et_contraintes() {
+        // Version BINAIRE (croches) : le drop est au temps 3 = position 4,
+        // toutes les positions < 8, ghost snare sur contretemps impairs.
+        for seed in 0..30u64 {
+            for m in 0..16u32 {
+                let hits = reggae_hits(seed, seed, m, true);
+                assert!(hits.iter().any(|&(p, pp, v, _)| p == 4 && pp == 36 && v == 120),
+                    "kick drop pos 4 (seed {seed}, mes {m})");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 4 && pp == 37), "rim drop pos 4");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 4 && pp == 42), "HH drop pos 4");
+                assert!(hits.iter().all(|&(p, _, _, _)| p < 8), "positions en croches (0-7)");
+                // Ghost snare : jamais sur les temps pairs (0,2,4,6)
+                for &(p, pp, v, _) in &hits {
+                    if pp == 38 {
+                        assert!(p % 2 == 1, "ghost snare sur contretemps impair (pos {p})");
+                        assert!(v <= 39, "ghost snare discret (vel {v})");
+                    }
+                }
+            }
+        }
+        // Crash en tête de cycle (mes 0) et charley présente.
+        assert!(reggae_hits(3, 3, 0, true).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49),
+            "crash début de cycle (binaire)");
+        assert!(reggae_hits(3, 3, 0, true).iter().any(|&(_, pp, _, _)| pp == 42), "charley présente");
+    }
+
+    #[test]
+    fn reggae_binaire_variations_de_jeu() {
+        // Deux seeds → des grooves binaires différents (rythmique, pas
+        // seulement la vélocité).
+        let mut differ = false;
+        for m in 0..8u32 {
+            let a: Vec<(u8, u8)> = reggae_hits(5, 5, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = reggae_hits(6, 6, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            if a != b {
+                differ = true;
+                break;
+            }
+        }
+        assert!(differ, "deux seeds doivent produire des grooves binaires différents");
+    }
+
+    #[test]
+    fn reggae_binaire_fill_breath_coordonnes() {
+        // Le générateur-hôte coordonne aussi la version binaire : fill →
+        // ghost snare garanti, breath → charley allégée (pas de t1 = pos 0).
+        let mut fill_ok = false;
+        let mut breath_ok = false;
+        for seed in 0..300u64 {
+            for m in 0..32u32 {
+                let ev = crate::host::host_events(seed, m);
+                let hits = reggae_hits(seed, seed, m, true);
+                if ev.fill && !fill_ok {
+                    assert!(hits.iter().any(|&(_, pp, _, _)| pp == 38),
+                        "fill binaire → ghost snare garanti");
+                    fill_ok = true;
+                }
+                if ev.breath && !breath_ok {
+                    assert!(!hits.iter().any(|&(p, pp, _, _)| p == 0 && pp == 42),
+                        "breath binaire → charley allégée (pas de t1)");
+                    breath_ok = true;
+                }
+            }
+        }
+        assert!(fill_ok && breath_ok, "fills et breath binaires trouvés parmi les seeds");
+    }
+
+    #[test]
     fn reggae_hits_varient_avec_le_seed() {
         // La RYTHMIQUE DE LA CHARLEY change avec le seed (variantes A-E).
         let mut differ = false;
         for m in 0..8u32 {
-            let a: Vec<(u8, u8)> = reggae_hits(3, 3, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
-            let b: Vec<(u8, u8)> = reggae_hits(4, 4, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let a: Vec<(u8, u8)> = reggae_hits(3, 3, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = reggae_hits(4, 4, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
             if a != b {
                 differ = true;
                 break;
@@ -576,6 +813,6 @@ mod tests {
         }
         assert!(differ, "deux seeds doivent produire des grooves reggae différents");
         // Le crash marque le début du cycle (mes 0).
-        assert!(reggae_hits(3, 3, 0).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
+        assert!(reggae_hits(3, 3, 0, false).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
     }
 }

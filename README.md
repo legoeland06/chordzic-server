@@ -191,20 +191,31 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-172 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
-breath, déterminisme), patterns drums (jazz/reggae générés par seed :
+176 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
-coordonnés), ghost notes, humanisation seed, basse reggae (ligne walking +
-rythme + legato), comping piano (positions, espacement, règle du changement
-D'ACCORD, respiration pendant les fills, nappes tenues préservées), pompe
-lead reggae (3e triolet), seed musical (aléatoire vs déterministe), ticks
-SMF, entrée live (ordre D'ARRIVÉE), écho MIDI, program change,
-enregistrement MIDI, TTS (serveur Piper factice), presets Surge (scan ≥
-600, best-of, résolution de chemins), SoundFonts, normalisation
-anti-saturation, cycle de vie des grilles.
+coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
+seed, basse reggae (ligne walking + rythme ternaire/binaire + legato),
+comping piano (positions, espacement, règle du changement D'ACCORD,
+respiration pendant les fills, nappes tenues préservées), pompe lead
+reggae (3e triolet / contretemps), seed musical (aléatoire vs
+déterministe), ticks SMF, entrée live (ordre D'ARRIVÉE), écho MIDI,
+program change, enregistrement MIDI, TTS (serveur Piper factice), presets
+Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
+normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.4 (25/08/2026)** — 🔀 GROOVE BINAIRE / TERNAIRE (toggle frontend,
+reggae) : la décomposition du reggae (faite en triolets de croches) existe
+aussi en CROCHES pour les pistes Pompe/Lead, Drums et Bass — l'Accent 2&4
+ne change pas. Le toggle (♪ Ternaire / ♫ Binaire) déclenche une
+régénération complète comme un changement de tempo ; persisté dans les
+grilles. Serveur : `groove` dans PlayReq/Cfg/RenderCfg/Live, `reggae_hits`
+binaire (drop au temps 3 = pos 4, charley en croches, ghost snare sur
+contretemps impairs), `reggae_bass_rythme` binaire, pompe lead au
+contretemps, GHOST notes de walking binaires (1 croche avant la noire).
+176 tests. Le jazz binaire (> 180 BPM) suivra.
 - **v2.8.3 (25/08/2026)** — 🎼 GÉNÉRATEUR-HÔTE (host.rs) : les générateurs
 ne tirent plus leurs choix indépendamment sur le seed global — un seed
 STABLE (`mix64` du seed d'origine, jamais muté par la walking) produit des
@@ -214,7 +225,7 @@ sur m 3/6), mesures « breath » (~50 % sur m 4/5). La drums y répond
 (fill de toms jazz à la place du comping, charley dense/allégée reggae,
 HH ouverte garantie en fin de phrase) et le PIANO RESPIRE pendant les
 fills (aucun plaqué) tout en marquant les débuts de phrase (plaqué au
-temps 1 garanti). 172 tests.
+temps 1 garanti). 176 tests.
 - **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
 seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
 génèrent les coups mesure par mesure — le SOCLE du style reste fixe

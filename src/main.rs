@@ -55,7 +55,7 @@ use std::sync::atomic::AtomicBool;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tower_http::cors::CorsLayer;
-use patterns::pat;
+use patterns::{groove_code, pat};
 use midi::{
     apply_tracks, init_midi, note_midi, play_seq, play_notes, rch, pb, cc, pc, no_mv, ChordEv, Live, LiveTrack,
     MidiHandle, TrackCfg as MidiTrackCfg,
@@ -409,6 +409,10 @@ struct PlayReq {
     sig: String,                     // Signature rythmique
     #[serde(default = "rk")]
     pattern: String,                 // Pattern drums
+    /// GROOVE rythmique : "ternaire" (défaut — triolets de croches) ou
+    /// "binaire" (croches — reggae skank, jazz rapide).
+    #[serde(default = "ternaire")]
+    groove: String,
     #[serde(default = "i51")]
     inst_val: u16,                   // Instrument lead (défaut = 51 = Synth Strings 1)
     loop_enabled: Option<bool>,      // Boucle activée ?
@@ -468,6 +472,7 @@ struct Cfg {
     arpeggios: Option<bool>,
     nappes: Option<bool>,
     pattern: Option<String>,
+    groove: Option<String>,
     tempo: Option<u16>,
     sig: Option<String>,
     instrument: Option<u16>,
@@ -483,6 +488,7 @@ fn t120() -> u32 { 120 }
 fn y() -> bool { true }
 fn n() -> bool { false }
 fn rk() -> String { "rock".to_string() }
+fn ternaire() -> String { "ternaire".to_string() }
 fn s44() -> String { "4/4".to_string() }
 fn i51() -> u16 { 51 }
 fn nv() -> u8 { 100 }
@@ -530,6 +536,7 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
     }
     lv.sig.store(sig_code(&b.sig), std::sync::atomic::Ordering::Relaxed);
     lv.pattern.store(pat(&b.pattern), std::sync::atomic::Ordering::Relaxed);
+    lv.groove.store(groove_code(&b.groove), std::sync::atomic::Ordering::Relaxed);
     lv.stop.store(false, std::sync::atomic::Ordering::Relaxed);
 
     if let Some(w) = b.walking {
@@ -634,6 +641,9 @@ async fn conf(State(s): State<AppState>, Json(b): Json<Cfg>) -> impl IntoRespons
     if let Some(ref p) = b.pattern {
         lv.pattern.store(pat(p), std::sync::atomic::Ordering::Relaxed);
     }
+    if let Some(ref g) = b.groove {
+        lv.groove.store(groove_code(g), std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(t) = b.tempo {
         lv.tempo.store(t, std::sync::atomic::Ordering::Relaxed);
     }
@@ -736,6 +746,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
     let rcfg = render::RenderCfg {
         tempo: b.tempo,
         pattern: b.pattern.clone(),
+        groove: b.groove.clone(),
         walking: b.walking.unwrap_or(false),
         sig: b.sig.clone(),
         lead_inst: b.inst_val,
@@ -3237,6 +3248,7 @@ async fn main() {
             stop: AtomicBool::new(false),
             sig: AtomicU16::new(44),
             walking: AtomicBool::new(false),
+            groove: AtomicU8::new(0), // ternaire
             master_vol: AtomicU8::new(127),
             use432: AtomicBool::new(false),
         }),
@@ -3714,6 +3726,7 @@ mod tests {
                 stop: AtomicBool::new(false),
                 sig: AtomicU16::new(44),
                 walking: AtomicBool::new(false),
+                groove: AtomicU8::new(0), // ternaire
                 master_vol: AtomicU8::new(127),
                 use432: AtomicBool::new(false),
             }),

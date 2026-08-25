@@ -106,6 +106,11 @@ pub struct RenderCfg {
     pub sig: String,                // Signature rythmique, ex "4/4"
     pub lead_inst: u16,             // Program MIDI pour le lead
     pub tracks: Vec<TrackCfg>,      // Configuration des pistes (DYNAMIQUE : ajout/suppression)
+    /// GROOVE rythmique : "ternaire" (défaut — triolets de croches,
+    /// décomposition reggae/jazz de référence) ou "binaire" (croches —
+    /// reggae skank, jazz rapide). Changé par le toggle du frontend ;
+    /// déclenche une régénération complète comme un changement de tempo.
+    pub groove: String,
     /// Seed des choix musicaux (walking bass, comping piano, ghost notes).
     /// `None` = seed ALEATOIRE à chaque rendu (variété d'une écoute à
     /// l'autre) ; `Some(n)` = rendu déterministe reproductible.
@@ -132,7 +137,7 @@ pub struct TrackCfg {
 impl Default for RenderCfg {
     fn default() -> Self {
         Self {
-            tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: None,
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -300,30 +305,35 @@ pub fn drum_jitter(seed: u64, mes: u8, pt: u8, pitch: u8) -> (i8, f64) {
     (vel_delta as i8, (t - 0.5) / 24.0) // ±1/48 de temps
 }
 
-/// Rythme de la basse REGGAE pour une mesure — positions en triolets tirées
-/// par seed selon les probabilités extraites de R.json (canal 2) : le temps
-/// 3 (pos 6, le « drop ») est TOUJOURS joué, les autres positions selon leur
-/// fréquence dans le fichier (temps 1 : 41 %, and du temps 2 : 34 %, 3e tiers
-/// du temps 3 : 30 %, temps 4 : 26 %…). Durées : temps 3 tenu (1 ou 2/3),
-/// temps 1 (2/3 ou 1/3), temps 4 court, and = 1/3. Retourne (position,
-/// durée en tiers), triées.
-pub fn reggae_bass_rythme(seed: u64, mesure: u32) -> Vec<(u8, u8)> {
-    // (position en tiers, probabilité % relevée dans R.json)
-    let cands: [(u8, u8); 8] = [
-        (0, 41), (2, 20), (3, 6), (5, 34), (6, 100), (8, 30), (9, 26), (11, 9),
-    ];
+/// Rythme de la basse REGGAE pour une mesure — positions tirées par seed
+/// selon les probabilités extraites de R.json (canal 2) : le temps 3
+/// (le « drop ») est TOUJOURS joué, les autres positions selon leur
+/// fréquence dans le fichier. TERNAIRE (défaut, triolets 12/mesure) ;
+/// BINAIRE quand `binaire` (croches 8/mesure : temps 1 41 %, et1 20 %,
+/// t2 6 %, et2 34 %, drop 100 %, et3 30 %, t4 26 %, et4 9 %). Durées en
+/// unités de subdivision (1 = tier ou croche). Retourne (position, durée),
+/// triées.
+pub fn reggae_bass_rythme(seed: u64, mesure: u32, binaire: bool) -> Vec<(u8, u8)> {
+    // (position en subdivision, probabilité % relevée dans R.json)
+    let cands: [(u8, u8); 8] = if binaire {
+        [(0, 41), (1, 20), (2, 6), (3, 34), (4, 100), (5, 30), (6, 26), (7, 9)]
+    } else {
+        [(0, 41), (2, 20), (3, 6), (5, 34), (6, 100), (8, 30), (9, 26), (11, 9)]
+    };
+    let drop: u8 = if binaire { 4 } else { 6 };
     let mut out: Vec<(u8, u8)> = Vec::new();
     for &(p, prob) in &cands {
         let h = mix64(seed ^ ((mesure as u64) << 8) ^ (p as u64 * 0x9E37_79B9));
-        let joue = if p == 6 { true } else { (h % 100) < prob as u64 };
+        let joue = if p == drop { true } else { (h % 100) < prob as u64 };
         if joue {
-            // Durées : le temps 3 (drop, simultané aux cymbales + grosse
-            // caisse) est TENDU 1 temps (legato) presque toujours ; le temps
-            // 1 et le temps 4 peuvent aussi durer 1 temps ; les and = 1/3.
+            // Durées (en unités de subdivision) : le drop (simultané aux
+            // cymbales + grosse caisse) est TENDU 1 temps presque toujours ;
+            // le temps 1 et le temps 4 peuvent aussi durer 1 temps.
             let dur = match p {
-                0 => if h % 3 == 0 { 3 } else if h & 1 == 0 { 2 } else { 1 },
-                6 => if h % 5 == 0 { 2 } else { 3 },
-                9 => if h & 1 == 0 { 2 } else { 1 },
+                0 => if h % 3 == 0 { if binaire { 2 } else { 3 } } else if h & 1 == 0 { 2 } else { 1 },
+                p if p == drop => if h % 5 == 0 { if binaire { 1 } else { 2 } } else { 2 },
+                // Temps 4 : ternaire pos 9, binaire pos 6.
+                p if p == if binaire { 6 } else { 9 } => if h & 1 == 0 { 2 } else { 1 },
                 _ => 1,
             };
             out.push((p, dur));
@@ -444,7 +454,8 @@ pub fn piano_plaque(
 ///
 /// # Étapes (par accord)
 /// 1. Lead : pompe skank sur contretemps (8ème, staccato 16ème) — en REGGAE,
-///    sur le 3e TRIOLET (t + 2/3, durée 1/12, fidèle à R.json)
+///    sur le 3e TRIOLET (t + 2/3, durée 1/12, fidèle à R.json), sauf en
+///    GROOVE BINAIRE où elle revient au contretemps 8ème (t + 0.5, 1/16).
 /// 2. Basse : walking (4 notes/mesure) ou note tenue — avec GHOST NOTES :
 ///    une note très courte et grave (octave sous la ligne, vélocité max)
 ///    placée 1 triolet de croche avant une noire, une mesure sur deux ;
@@ -474,6 +485,14 @@ pub fn piano_plaque(
 /// Le SEED des choix musicaux (ligne de walking, ghost, comping piano,
 /// drums, basse reggae) est ALEATOIRE par défaut (`cfg.seed = None`) pour
 /// varier d'un rendu à l'autre ; `Some(n)` = rendu déterministe.
+///
+/// # GROOVE rythmique (`cfg.groove`)
+/// "ternaire" (défaut) = triolets de croches (la décomposition reggae/jazz
+/// de référence) ; "binaire" = croches (reggae skank, jazz rapide). Le
+/// toggle frontend déclenche une régénération complète (comme un
+/// changement de tempo) : la pompe lead, les drums reggae, la basse reggae
+/// et les GHOST NOTES de la walking (1 croche avant la noire au lieu d'1
+/// triolet) passent sur la grille 8ème — l'Accent 2&4 ne change pas.
 ///
 /// # Générateur-HÔTE (host.rs)
 /// Les instruments ne tirent plus leurs choix INDÉPENDAMMENT : un
@@ -531,6 +550,13 @@ pub fn generate_notes(
     // générateurs (piano, drums, bientôt basse) voient les MÊMES événements
     // de phrase/fill/breath, en render comme en live (même fonction pure).
     let host_seed = mix64(seed_orig);
+    // GROOVE rythmique : "ternaire" (défaut, triolets de croches — la
+    // décomposition reggae/jazz de référence) ou "binaire" (croches —
+    // reggae skank, jazz rapide). La subdivision change la pompe lead, les
+    // drums et la basse reggae (l'Accent 2&4 ne change pas).
+    let binaire = cfg.groove == "binaire";
+    let sub = if binaire { 2.0 } else { 3.0 };        // unités par temps
+    let sub_u8: u8 = if binaire { 2 } else { 3 };
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
     // Tonalité détectée sur la séquence entière (gammes majeures/mineures
@@ -575,7 +601,13 @@ pub fn generate_notes(
                 }
             } else {
                 for b in 0..nq {
-                    let (start, dur) = if reggae_pompe {
+                    // Pompe : TERNAIRE reggae = 3e TRIOLET (t + 2/3, durée
+                    // 1/12) ; BINAIRE reggae = contretemps 8ème (t + 0.5,
+                    // durée 1/16) — le skank classique. Les autres styles
+                    // gardent le contretemps.
+                    let (start, dur) = if reggae_pompe && binaire {
+                        (abs_beats + b as f64 + 0.5, 0.25)
+                    } else if reggae_pompe {
                         (abs_beats + b as f64 + 2.0 / 3.0, 1.0 / 12.0)
                     } else {
                         (abs_beats + b as f64 + 0.5, 0.25)
@@ -670,7 +702,11 @@ pub fn generate_notes(
                             let target = dead_target(seed, mesure as usize / 4);
                             let nb = mesure + target; // noire visée dans la ligne
                             if bi == nb && nb < line.len() && (nb as f64) < total_run_beats {
-                                let start = abs_beats + nb as f64 - DEAD_NOTE_OFFSET;
+                                // Ghost BINAIRE : 1 CROCHE avant la noire
+                                // (contretemps) au lieu d'1 triolet — le
+                                // bassiste reste sur la grille 8ème.
+                                let dead_off = if binaire { 0.5 } else { DEAD_NOTE_OFFSET };
+                                let start = abs_beats + nb as f64 - dead_off;
                                 if start >= abs_beats {
                                     let dead_pitch = dead_pitch_of(line[nb]);
                                     if let Some(prev) = out.iter_mut().rev()
@@ -678,7 +714,8 @@ pub fn generate_notes(
                                             && n.start_time + n.duration > start)
                                     {
                                         // Jamais plus longue que sa durée normale.
-                                        let ndur = DEAD_NOTE_PREV_DURATION.min(prev.duration);
+                                        let prev_dur = if binaire { 0.5 } else { DEAD_NOTE_PREV_DURATION };
+                                        let ndur = prev_dur.min(prev.duration);
                                         if ndur > 0.0 {
                                             prev.duration = ndur;
                                         }
@@ -729,20 +766,20 @@ pub fn generate_notes(
                             + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
                         let mes_abs = (mes_debut / bpb).floor() as u32;
                         let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
-                        let positions = reggae_bass_rythme(seed, mes_abs);
+                        let positions = reggae_bass_rythme(seed, mes_abs, binaire);
                         for i in 0..positions.len() {
                             let (pt, pd) = positions[i];
-                            let start = mes_debut + pt as f64 / 3.0;
+                            let start = mes_debut + pt as f64 / sub;
                             // Legato : la durée ne dépasse ni le prochain coup
                             // du rythme (enchaînement sans chevauchement) ni la
                             // fin de l'accord — les notes tenues 1 temps (drop)
                             // se prolongent jusqu'au silence suivant.
                             let next = positions.get(i + 1)
-                                .map(|&(npt, _)| mes_debut + npt as f64 / 3.0)
+                                .map(|&(npt, _)| mes_debut + npt as f64 / sub)
                                 .unwrap_or(mes_debut + chord_bc);
-                            let dur = (pd as f64 / 3.0).min(next - start);
+                            let dur = (pd as f64 / sub).min(next - start);
                             if dur > 0.0 {
-                                let bi = (pt / 3) as usize;
+                                let bi = (pt / sub_u8) as usize;
                                 let note = line.get(m * 4 + bi).copied().unwrap_or(bass_note);
                                 out.push(CustomNote {
                                     channel: CH_BASS, start_time: start,
@@ -843,15 +880,15 @@ pub fn generate_notes(
             let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
                 jazz_hits(seed, host_seed, mes_abs)
             } else {
-                reggae_hits(seed, host_seed, mes_abs)
+                reggae_hits(seed, host_seed, mes_abs, binaire)
             };
             for &(pt, pp, pv, pd) in &hits {
                 let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-                let start = (mes_debut + pt as f64 / 3.0 + td).max(abs_beats);
+                let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
                 if start < abs_beats + bc {
                     out.push(CustomNote {
                         channel: CH_DRUMS, start_time: start,
-                        pitch: pp, duration: pd as f64 / 3.0,
+                        pitch: pp, duration: pd as f64 / sub,
                         velocity: sc(dv, pv.saturating_add_signed(vd)),
                     });
                 }
@@ -1564,7 +1601,7 @@ mod tests {
     #[test]
     fn render_tracks_synthetise_la_piste_drums_manquante() {
         let cfg = RenderCfg {
-            tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -1584,7 +1621,7 @@ mod tests {
             "pas de synthèse sans notes canal 9");
         // Piste native canal 9 présente → rien d'ajouté
         let cfg2 = RenderCfg {
-            tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             tracks: vec![
                 TrackCfg {
@@ -1814,7 +1851,7 @@ mod tests_courtes {
 
     fn cfg_test() -> RenderCfg {
         RenderCfg {
-            tempo: 120, pattern: "rock".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0), // déterministe pour les tests
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2294,6 +2331,57 @@ mod tests_courtes {
         }
     }
 
+    /// REGGAE BINAIRE (toggle Binaire/Ternaire) : la décomposition passe
+    /// des triolets de croches aux CROCHES — pompe lead sur le contretemps
+    /// (t + 0.5), basse sur la grille 8ème (le drop reste au temps 3),
+    /// drums en positions 0-7. L'Accent 2&4 ne change pas.
+    #[test]
+    fn reggae_binaire_lead_basse_drums() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.groove = "binaire".into();
+        cfg.seed = Some(42);
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+
+        // Lead : pompe sur le contretemps 8ème (pos % 1 ≈ 0.5), jamais 2/3.
+        let leads: Vec<_> = out.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(!leads.is_empty());
+        assert!(leads.iter().all(|n| {
+            let p = (n.start_time % 1.0).abs();
+            (p - 0.5).abs() < 1e-9
+        }), "pompe binaire au contretemps (t + 0.5)");
+
+        // Drums : le drop kick+rim au temps 3 (2.0) de chaque mesure, et
+        // AUCUN coup sur une position ternaire — distance CIRCULAIRE à la
+        // grille 8ème {0, 0.5} < 0.03 (jitter ±1/48), l'écart ternaire
+        // (1/3 ≈ 0.333) reste très au-dessus.
+        let sur_grille_8e = |t: f64| -> bool {
+            let p = t % 1.0;
+            let d = (p - 0.0).abs().min((p - 0.5).abs()).min(1.0 - p);
+            d < 0.03
+        };
+        let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
+        for m in 0..8 {
+            let t = m as f64 * 4.0 + 2.0;
+            assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - t).abs() < 0.1),
+                "kick drop mes {}", m + 1);
+        }
+        assert!(drums.iter().all(|n| sur_grille_8e(n.start_time)),
+            "drums binaires sur la grille 8ème uniquement");
+
+        // Basse : positions sur la grille 8ème (jamais 1/3 ni 2/3).
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        assert!(basses.iter().all(|n| sur_grille_8e(n.start_time)),
+            "basse binaire sur la grille 8ème");
+
+        // Accent 2&4 : inchangé (temps 2 et 4 = positions 1.0 et 3.0).
+        let acc: Vec<_> = out.iter().filter(|n| n.channel == CH_ACC).collect();
+        assert!(acc.iter().any(|n| (n.start_time % 4.0 - 1.0).abs() < 1e-6));
+        assert!(acc.iter().any(|n| (n.start_time % 4.0 - 3.0).abs() < 1e-6));
+    }
+
     /// Pattern REGGAE : les drums suivent la structure one-drop de
     /// référence (R.json / MyBeautyFull_123.json) — KICK+RIM+HH sur le
     /// temps 3 de CHAQUE mesure, charley dont la RYTHMIQUE varie avec le
@@ -2361,7 +2449,7 @@ mod tests_triolets {
 
     fn cfg_tt() -> RenderCfg {
         RenderCfg {
-            tempo: 120, pattern: "rock".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
