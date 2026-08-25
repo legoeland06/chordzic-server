@@ -870,6 +870,14 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 let bars = (sig_val / 10).max(1) as u64;
                 let beat = (elapsed_ms / bd_ms) as u64;
 
+                // GÉNÉRATEUR-HÔTE : événements de la MESURE COURANTE (les
+                // mêmes qu'en render) — partagés par la basse, la drums et
+                // le piano (fill/breath/phrase).
+                let host_ev = crate::host::host_events(
+                    host_seed,
+                    ((seq_beat + elapsed_ms / bd_ms) / bars as f64).floor() as u32,
+                );
+
                 // ── Drums ────────────────────────────────
                 if !drums_mute {
                     if pt == PAT_JAZZ || pt == PAT_REGGAE {
@@ -945,16 +953,32 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                         }
                     } else if beat > last_b_bass {
                         let bvol = sc(vol_bass, mv);
-                        let bass_note = if walking {
+                        if walking {
+                            // GÉNÉRATEUR-HÔTE (basse live) : FILL → la
+                            // fondamentale du temps 1 reste tenue (les autres
+                            // temps sont sautés — la drums fait sa descente) ;
+                            // BREATH → temps 1 et 3 seulement ; phrase_start
+                            // → attaque franche au temps 1.
                             let bi = (beat % 4) as usize;
-                            walking_notes.get(run_offset * 4 + bi).copied().unwrap_or(root)
+                            if !(host_ev.fill && bi != 0)
+                                && !(host_ev.breath && (bi == 1 || bi == 3))
+                            {
+                                let note = walking_notes
+                                    .get(run_offset * 4 + bi).copied().unwrap_or(root);
+                                let vel = if host_ev.phrase_start && bi == 0 {
+                                    bvol.saturating_add(15).min(127)
+                                } else {
+                                    bvol
+                                };
+                                no(c, ch_bass, prev_bass_note, 0);
+                                no_mv(c, ch_bass, note, vel, mv);
+                                prev_bass_note = note;
+                            }
                         } else {
-                            root
-                        };
-                        // Note Off de l'ancienne → Note On de la nouvelle
-                        no(c, ch_bass, prev_bass_note, 0);
-                        no_mv(c, ch_bass, bass_note, bvol, mv);
-                        prev_bass_note = bass_note;
+                            no(c, ch_bass, prev_bass_note, 0);
+                            no_mv(c, ch_bass, root, bvol, mv);
+                            prev_bass_note = root;
+                        }
                         last_b_bass = beat;
                     }
                 }
@@ -982,7 +1006,7 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 // Le live échantillonne au 1/4 de temps : la note est jouée
                 // au pas le plus proche de la position théorique et coupée
                 // au pas suivant (~durée d'1 pas, très courte).
-                if walking && run_offset % 2 == 1 {
+                if walking && run_offset % 2 == 1 && !host_ev.fill && !host_ev.breath {
                     if dead_off {
                         // Ne couper que si la basse n'a PAS rejoué depuis le
                         // déclenchement : sinon la ghost est déjà coupée par

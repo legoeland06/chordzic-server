@@ -191,7 +191,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-178 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+179 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
@@ -206,6 +206,15 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.6 (25/08/2026)** — 🎸 LA BASSE est branchée sur le générateur-hôte
+(comme la drums et le piano — le trio joue ENSEMBLE) : pendant un FILL elle
+se pose (note du temps 1 tenue sur la mesure entière, pendant la descente
+de toms de la drums et la respiration du piano), sur un BREATH elle
+s'allège (temps 1 et 3 seulement), en début de phrase elle attaque franche
+au temps 1 (vélocité +15). Ghost notes désactivées pendant fill/breath.
+Render et live partagent les mêmes événements (host_ev par mesure
+courante). Vérifié en réel : fill → basse posée + toms + piano absent.
+179 tests.
 - **v2.8.5 (25/08/2026)** — 🎷 JAZZ BINAIRE + AUTO-BASCULE > 180 BPM : le
 jazz (comme le reggae) se joue aussi en CROCHES — ride sur les 4 temps
 (positions paires) + ornements sur contretemps, snare comping sur
@@ -234,7 +243,7 @@ sur m 3/6), mesures « breath » (~50 % sur m 4/5). La drums y répond
 (fill de toms jazz à la place du comping, charley dense/allégée reggae,
 HH ouverte garantie en fin de phrase) et le PIANO RESPIRE pendant les
 fills (aucun plaqué) tout en marquant les débuts de phrase (plaqué au
-temps 1 garanti). 178 tests.
+temps 1 garanti). 179 tests.
 - **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
 seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
 génèrent les coups mesure par mesure — le SOCLE du style reste fixe

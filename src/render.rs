@@ -672,7 +672,30 @@ pub fn generate_notes(
                         .map(|k| beats.get(k).copied().unwrap_or(4.0))
                         .sum();
                     for (bi, &bn) in line.iter().enumerate() {
-                        let dur = if bi == line.len() - 1 {
+                        // GÉNÉRATEUR-HÔTE (basse) : les événements de la
+                        // mesure courante du run — la basse SE POSE pendant
+                        // les FILLS (fondamentale tenue, pendant la descente
+                        // de la drums et la respiration du piano), s'ALLÈGE
+                        // sur les BREATH (temps 1 et 3), attaque franche au
+                        // temps 1 des débuts de phrase.
+                        let m_run = bi / 4;
+                        let mes_abs = ((abs_beats
+                            + (0..m_run)
+                                .map(|k| beats.get(ci + k).copied().unwrap_or(4.0))
+                                .sum::<f64>())
+                            / beats_per_bar as f64)
+                            .floor() as u32;
+                        let ev = crate::host::host_events(host_seed, mes_abs);
+                        if ev.fill && bi % 4 != 0 {
+                            continue; // fill : fondamentale seule (tenue)
+                        }
+                        if ev.breath && (bi % 4 == 1 || bi % 4 == 3) {
+                            continue; // breath : temps 1 et 3 seulement
+                        }
+                        let chord_bc = beats.get(ci + m_run).copied().unwrap_or(4.0);
+                        let dur = if ev.fill {
+                            chord_bc // fondamentale tenue sur toute la mesure
+                        } else if bi == line.len() - 1 {
                             total_run_beats - bi as f64
                         } else if bi % 4 == 3 {
                             // Dernière note de chaque mesure : tient jusqu'au
@@ -680,6 +703,12 @@ pub fn generate_notes(
                             (beats.get(ci + bi / 4).copied().unwrap_or(4.0) - 3.0).max(0.0)
                         } else {
                             short
+                        };
+                        // Début de phrase : attaque franche au temps 1.
+                        let vel = if ev.phrase_start && bi % 4 == 0 {
+                            bv.saturating_add(15).min(127)
+                        } else {
+                            bv
                         };
 
                         // ── Note sourde (dead note) ──
@@ -696,9 +725,13 @@ pub fn generate_notes(
                         // fixe = noire − 1 triolet de croches (2/3 de temps) :
                         // le bassiste lâche la note avant la ghost, qui
                         // commence pile à la fin de la note. Pas de
-                        // chevauchement, contraste accentué.
+                        // chevauchement, contraste accentué. INACTIVE
+                        // pendant les FILLS/BREATH (la basse se pose).
                         let mesure = bi - bi % 4;
-                        if (mesure / 4) % 2 == 1 {
+                        if !ev.fill
+                            && !ev.breath
+                            && (mesure / 4) % 2 == 1
+                        {
                             let target = dead_target(seed, mesure as usize / 4);
                             let nb = mesure + target; // noire visée dans la ligne
                             if bi == nb && nb < line.len() && (nb as f64) < total_run_beats {
@@ -733,7 +766,7 @@ pub fn generate_notes(
                         if dur > 0.0 {
                             out.push(CustomNote {
                                 channel: CH_BASS, start_time: abs_beats + bi as f64,
-                                pitch: bn, duration: dur, velocity: bv,
+                                pitch: bn, duration: dur, velocity: vel,
                             });
                         }
                     }
@@ -2331,7 +2364,61 @@ mod tests_courtes {
         }
     }
 
-    /// REGGAE BINAIRE (toggle Binaire/Ternaire) : la décomposition passe
+    /// GÉNÉRATEUR-HÔTE — la BASSE est branchée sur les événements comme la
+    /// drums et le piano : pendant un FILL elle se pose (fondamentale tenue
+    /// sur la mesure entière), sur un BREATH elle s'allège (temps 1 et 3
+    /// seulement), en début de phrase elle attaque franche au temps 1.
+    #[test]
+    fn basse_branchee_sur_les_evenements_du_host() {
+        let mut cfg = cfg_test();
+        cfg.seed = Some(42);
+        // 16 mesures identiques : cherchons les événements par mesure.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
+        let beats = vec![4.0; 16];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        let host_seed = crate::render::mix64(42);
+
+        // FILL : exactement UNE note de basse par mesure de fill — la note
+        // de la ligne au temps 1 (la ligne n'est ancrée sur la fondamentale
+        // qu'au début du run), tenue sur la mesure entière.
+        let mut fill_ok = false;
+        for m in 0..16u32 {
+            if !crate::host::host_events(host_seed, m).fill { continue; }
+            let lo = m as f64 * 4.0;
+            let mes: Vec<_> = basses.iter()
+                .filter(|n| n.start_time >= lo - 1e-6 && n.start_time < lo + 4.0 - 1e-6)
+                .collect();
+            assert_eq!(mes.len(), 1, "1 note de basse pendant un fill (mes {m})");
+            assert!((mes[0].start_time - lo).abs() < 1e-6, "au temps 1 (mes {m})");
+            assert!(mes[0].duration >= 3.999, "tenue sur la mesure entière (mes {m})");
+            fill_ok = true;
+        }
+        assert!(fill_ok, "au moins un fill avec le seed 42");
+
+        // BREATH : 2 notes (temps 1 et 3), jamais de ghost.
+        let mut breath_ok = false;
+        for m in 0..16u32 {
+            if !crate::host::host_events(host_seed, m).breath { continue; }
+            let lo = m as f64 * 4.0;
+            let mes: Vec<_> = basses.iter()
+                .filter(|n| n.start_time >= lo - 1e-6 && n.start_time < lo + 4.0 - 1e-6)
+                .collect();
+            assert_eq!(mes.len(), 2, "2 notes de basse sur un breath (mes {m})");
+            assert!((mes[0].start_time - lo).abs() < 1e-6, "t1 présent (mes {m})");
+            assert!((mes[1].start_time - (lo + 2.0)).abs() < 1e-6, "t3 présent (mes {m})");
+            breath_ok = true;
+        }
+        assert!(breath_ok, "au moins un breath avec le seed 42");
+
+        // PHRASE_START (m % 8 == 0) : la vélocité du temps 1 dépasse la
+        // normale (attaque franche) — 15 de plus, clampée à 127.
+        let v_norm = sc(cfg.tracks.iter().find(|t| t.channel == CH_BASS).unwrap().volume, 127);
+        let m0 = basses.iter()
+            .find(|n| (n.start_time - 0.0).abs() < 1e-6).unwrap();
+        assert_eq!(m0.velocity as i16, (v_norm as i16 + 15).min(127),
+            "attaque franche au temps 1 du début de phrase");
+    }
     /// des triolets de croches aux CROCHES — pompe lead sur le contretemps
     /// (t + 0.5), basse sur la grille 8ème (le drop reste au temps 3),
     /// drums en positions 0-7. L'Accent 2&4 ne change pas.
