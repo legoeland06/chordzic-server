@@ -20,7 +20,7 @@ use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use crate::patterns::{sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE, JAZZ_PATTERN, REGGAE_PATTERN};
+use crate::patterns::{jazz_hits, reggae_hits, sc, DRUM_HH, DRUM_HH_OPEN, DRUM_KICK, DRUM_RIDE, DRUM_RIM, DRUM_SNARE, HH_8TH, HH_BEAT, PAT_BOSSA, PAT_JAZZ, PAT_ONEDROP, PAT_POP, PAT_REGGAE};
 use crate::render::{piano_plaque, drum_jitter, reggae_bass_rythme};
 use crate::walking::{generate_walking_line, is_minor, MIN_NOTE, detect_key, DEAD_NOTE_OFFSET, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
@@ -858,32 +858,34 @@ pub fn play_seq(c: &mut MidiOutputConnection, ev: &[ChordEv], lc: &Live, do_loop
                 // ── Drums ────────────────────────────────
                 if !drums_mute {
                     if pt == PAT_JAZZ || pt == PAT_REGGAE {
-                        // Patterns JAZZ/REGGAE 8 mesures (triolets) fidèles
-                        // aux grilles de référence : déclenchés par POSITION
-                        // en tiers, pas par temps. La boucle échantillonne au
-                        // 1/4 de temps — chaque coup est joué au pas le plus
-                        // proche (erreur ≤ 1/4 de temps, comme les ghost).
-                        let pattern: &[(u8, u8, u8, u8, u8)] = if pt == PAT_JAZZ {
-                            JAZZ_PATTERN
-                        } else {
-                            REGGAE_PATTERN
-                        };
+                        // JAZZ/REGGAE générés par seed (jazz_hits/reggae_hits) :
+                        // socle fixe + RYTHMIQUE variable (charley reggae,
+                        // ride/snare/crash jazz) + percussions discrètes.
+                        // Déclenchés par POSITION en tiers, pas par temps. La
+                        // boucle échantillonne au 1/4 de temps — chaque coup est
+                        // joué au pas le plus proche (erreur ≤ 1/4 de temps,
+                        // comme les ghost). La mesure du cycle = mesure COURANTE
+                        // (cur_beat, pas le début de l'accord) : un accord long
+                        // (ex. Fm7x8) fait progresser le pattern normalement.
                         let cur_beat = seq_beat + elapsed_ms / bd_ms;
                         let bpb = bars as f64;
-                        let mes_debut = (seq_beat / bpb).floor() * bpb;
-                        let pm_cible = ((mes_debut / bpb) as u32) % 8;
+                        let mes_debut = (cur_beat / bpb).floor() * bpb;
+                        let mes_abs = (mes_debut / bpb) as u32;
+                        let hits: Vec<(u8, u8, u8, u8)> = if pt == PAT_JAZZ {
+                            jazz_hits(seed, mes_abs)
+                        } else {
+                            reggae_hits(seed, mes_abs)
+                        };
                         let dvol = sc(vol_drums, mv);
-                        for &(pm, ptp, pp, pv, _pd) in pattern {
-                            if pm == pm_cible as u8 {
-                                let coup = mes_debut + ptp as f64 / 3.0;
-                                if coup > last_jazz_beat && coup <= cur_beat
-                                    && coup >= seq_beat - 1e-9
-                                    && coup < seq_beat + e.beats
-                                {
-                                    // Humanisation : vélocité ±8 (seed global).
-                                    let (vd, _td) = drum_jitter(seed, pm, ptp, pp);
-                                    no(c, 9, pp, sc(dvol, pv.saturating_add_signed(vd)));
-                                }
+                        for &(ptp, pp, pv, _pd) in &hits {
+                            let coup = mes_debut + ptp as f64 / 3.0;
+                            if coup > last_jazz_beat && coup <= cur_beat
+                                && coup >= seq_beat - 1e-9
+                                && coup < seq_beat + e.beats
+                            {
+                                // Humanisation : vélocité ±8 (seed global).
+                                let (vd, _td) = drum_jitter(seed, (mes_abs % 8) as u8, ptp, pp);
+                                no(c, 9, pp, sc(dvol, pv.saturating_add_signed(vd)));
                             }
                         }
                         last_jazz_beat = cur_beat;

@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{sc, JAZZ_PATTERN, REGGAE_PATTERN};
+use crate::patterns::{jazz_hits, reggae_hits, sc};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -260,7 +260,7 @@ pub fn generate_smf_fmt0(
 /// Mélangeur déterministe 64 bits (splitmix64) — bien meilleure répartition
 /// que la simple multiplication pour les petits indices (les bits bas d'un
 /// hash multiplicatif sont corrélés).
-fn mix64(x: u64) -> u64 {
+pub(crate) fn mix64(x: u64) -> u64 {
     let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -784,34 +784,35 @@ pub fn generate_notes(
             }
         }
 
-        // ── Drums JAZZ / REGGAE — patterns 8 mesures fidèles aux grilles de
-        // référence (WalkingBassline.json / R.json) : coups en triolets de
-        // croche (12 par mesure), générés hors de la boucle par temps (ils ne
-        // tombent pas sur les temps entiers). La mesure du pattern = mesure
-        // ABSOLUE de la grille (mod 8) ; les coups hors de l'accord courant
-        // sont filtrés. Vélocités et durées originales, humanisées par le
-        // seed (vélocité ±8, timing ±1/48 — début clampé à l'accord).
+        // ── Drums JAZZ / REGGAE — générés par seed, mesure par mesure :
+        // le SOCLE du style est fixe (ride sur les temps / one-drop), mais
+        // la RYTHMIQUE JOUE (charley reggae, ride+snare+crash jazz) et des
+        // percussions discrètes colorent le pattern (ghost snare, china,
+        // splash, ride-bell…). Positions en triolets de croche (12 par
+        // mesure), générées hors de la boucle par temps (elles ne tombent
+        // pas sur les temps entiers). La mesure du pattern = mesure ABSOLUE
+        // de la grille (mod 8) ; les coups hors de l'accord courant sont
+        // filtrés. Vélocités et durées originales, humanisées par le seed
+        // (vélocité ±8, timing ±1/48 — début clampé à l'accord).
         if !drums_mute && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
-            let pattern: &[(u8, u8, u8, u8, u8)] = if cfg.pattern == "jazz" {
-                JAZZ_PATTERN
-            } else {
-                REGGAE_PATTERN
-            };
             let dv = sc(drums_vol, 127);
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
-            let pm_cible = ((mes_debut / bpb) as u32) % 8;
-            for &(pm, pt, pp, pv, pd) in pattern {
-                if pm == pm_cible as u8 {
-                    let (vd, td) = drum_jitter(seed, pm, pt, pp);
-                    let start = (mes_debut + pt as f64 / 3.0 + td).max(abs_beats);
-                    if start < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: start,
-                            pitch: pp, duration: pd as f64 / 3.0,
-                            velocity: sc(dv, pv.saturating_add_signed(vd)),
-                        });
-                    }
+            let mes_abs = (mes_debut / bpb) as u32;
+            let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
+                jazz_hits(seed, mes_abs)
+            } else {
+                reggae_hits(seed, mes_abs)
+            };
+            for &(pt, pp, pv, pd) in &hits {
+                let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+                let start = (mes_debut + pt as f64 / 3.0 + td).max(abs_beats);
+                if start < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: start,
+                        pitch: pp, duration: pd as f64 / 3.0,
+                        velocity: sc(dv, pv.saturating_add_signed(vd)),
+                    });
                 }
             }
         }
@@ -2070,41 +2071,49 @@ mod tests_courtes {
         }
     }
 
-    /// Pattern JAZZ : les drums suivent le pattern 8 mesures de référence
-    /// (WalkingBassline.json) — ride 59 au temps 1, pedal HH 44, snare
-    /// comping aux triolets, durées en tiers, vélocités du fichier.
+    /// Pattern JAZZ : les drums suivent la structure 8 mesures de référence
+    /// (WalkingBassline.json) — ride 59 sur les 4 temps, pedal HH 44 sur 2&4,
+    /// snare comping UNIQUEMENT sur contretemps/triolets, crash + kick au
+    /// début des phrases de 8 mesures, durées en tiers. Le JEU (densité du
+    /// comping, ornements du ride) varie avec le seed.
     #[test]
     fn drums_jazz_pattern_8_mesures() {
         let mut cfg = cfg_test();
         cfg.pattern = "jazz".into();
-        // 8 mesures identiques : le pattern complet (77 coups) est joué.
+        cfg.seed = Some(42); // déterministe
+        // 8 mesures : cycle complet généré.
         let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
         let beats = vec![4.0; 8];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
-        assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len(),
-            "pattern 8 mesures complet (77 coups)");
-        // Mes 1 (0.0) : ride 59, vélocité ≈ sc(100,76) ± jitter, tenu 1 temps.
-        let ride0 = drums.iter().find(|n| n.pitch == 59 && n.start_time.abs() < 0.1).unwrap();
-        let v_ref = sc(100, 76) as i16;
-        assert!((ride0.velocity as i16 - v_ref).abs() <= 8, "vélocité humanisée ±8");
-        assert!((ride0.duration - 1.0).abs() < 1e-9, "ride tenu 1 temps");
-        // Mes 1 temps 2 (1.0 ± jitter) : ride + pedal HH 44.
+        assert!(!drums.is_empty(), "les drums jazz doivent jouer");
+        // Ride 59 sur les 4 temps de la 1re mesure (0, 1, 2, 3 ± jitter).
+        for t in 0..4 {
+            assert!(drums.iter().any(|n| n.pitch == 59 && (n.start_time - t as f64).abs() < 0.1),
+                "ride au temps {}", t + 1);
+        }
+        // Pedal HH 44 aux temps 2 et 4.
         assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 1.0).abs() < 0.1),
             "pedal HH temps 2");
-        // Mes 3 (8.0-12.0) : crash 49 à 11.0 (± jitter).
+        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 3.0).abs() < 0.1),
+            "pedal HH temps 4");
+        // Snare comping : uniquement sur contretemps/triolets (jamais les temps).
+        let snare_pos: Vec<i32> = drums.iter().filter(|n| n.pitch == 38)
+            .map(|n| ((n.start_time % 4.0) * 12.0).round() as i32 % 12).collect();
+        assert!(!snare_pos.is_empty(), "le snare comping doit jouer");
+        assert!(snare_pos.iter().all(|r| matches!(r, 1 | 2 | 4 | 5 | 7 | 8 | 10 | 11)),
+            "snare comping sur contretemps uniquement : {snare_pos:?}");
+        // Début de phrase (mes 2 du cycle, abs 8.0) : kick bomb à 10.67 et
+        // crash à 11.0 (± jitter).
         assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 11.0).abs() < 0.1),
-            "crash mes 3");
-        // Mes 7 (24.0-28.0) : kick 36 à 24.0 (± jitter).
-        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 24.0).abs() < 0.1),
-            "kick mes 7");
-        // 16 mesures → le pattern se répète (154 coups), aucune note hors bornes.
+            "crash début de phrase");
+        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 10.67).abs() < 0.15),
+            "kick bomb début de phrase");
+        // 16 mesures → le cycle se répète, aucun coup hors bornes (jitter inclus).
         let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
         let beats = vec![4.0; 16];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
-        assert_eq!(drums.len(), crate::patterns::JAZZ_PATTERN.len() * 2,
-            "pattern répété sur 16 mesures");
         assert!(drums.iter().all(|n| n.start_time >= -0.05 && n.start_time + n.duration <= 64.5 + 1e-9),
             "aucun coup hors bornes (jitter inclus)");
     }
@@ -2213,48 +2222,47 @@ mod tests_courtes {
         }
     }
 
-    /// Pattern REGGAE : les drums suivent le pattern 8 mesures de référence
-    /// (R.json, mes 34-41) — one-drop : HH sur temps + 3e triolets (ghost),
-    /// KICK+RIM+HH sur le temps 3, variantes (pedal HH, crash, HH ouverte,
-    /// ride-bell). Humanisé par le seed comme le jazz.
+    /// Pattern REGGAE : les drums suivent la structure one-drop de
+    /// référence (R.json / MyBeautyFull_123.json) — KICK+RIM+HH sur le
+    /// temps 3 de CHAQUE mesure, charley dont la RYTHMIQUE varie avec le
+    /// seed, ghost snare discrets sur contretemps, crash au début du cycle.
     #[test]
     fn drums_reggae_pattern_8_mesures() {
         let mut cfg = cfg_test();
         cfg.pattern = "reggae".into();
-        // 8 mesures : le pattern complet (78 coups) est joué.
+        cfg.seed = Some(42); // déterministe
+        // 8 mesures : cycle complet généré.
         let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
         let beats = vec![4.0; 8];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
-        assert_eq!(drums.len(), crate::patterns::REGGAE_PATTERN.len(),
-            "pattern reggae 8 mesures complet (78 coups)");
-        // Mes 1 (0.0) : HH 42, vélocité ≈ sc(100,60) ± jitter.
-        let hh0 = drums.iter().find(|n| n.pitch == 42 && n.start_time.abs() < 0.1).unwrap();
-        assert!((hh0.velocity as i16 - sc(100, 60) as i16).abs() <= 8, "HH humanisé ±8");
-        // Mes 1 temps 3 (2.0 ± jitter) : le « drop » KICK 36 + RIM 37 + HH.
-        assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - 2.0).abs() < 0.1),
-            "kick du drop");
-        assert!(drums.iter().any(|n| n.pitch == 37 && (n.start_time - 2.0).abs() < 0.1),
-            "rim du drop");
-        // Mes 4 du pattern (pm 3, abs 12.0-16.0) : pedal HH 44 à 12.0,
-        // ride-bell 53 à 14.0.
-        assert!(drums.iter().any(|n| n.pitch == 44 && (n.start_time - 12.0).abs() < 0.1),
-            "pedal HH mes 4");
-        assert!(drums.iter().any(|n| n.pitch == 53 && (n.start_time - 14.0).abs() < 0.1),
-            "ride-bell mes 4");
-        // Mes 7 (24.0-28.0) : crash 49 à 24.0. Mes 8 (28.0-32.0) : HH
-        // ouverte 46 à 30.0 (pm 7, pos 2.0).
-        assert!(drums.iter().any(|n| n.pitch == 49 && (n.start_time - 24.0).abs() < 0.1),
-            "crash mes 7");
-        assert!(drums.iter().any(|n| n.pitch == 46 && (n.start_time - 30.0).abs() < 0.1),
-            "HH ouverte mes 8");
-        // 16 mesures → le pattern se répète (156 coups), aucune note hors bornes.
+        assert!(!drums.is_empty(), "les drums reggae doivent jouer");
+        // Le « drop » KICK 36 + RIM 37 au temps 3 (2.0 ± jitter) de CHAQUE
+        // mesure — c'est le socle one-drop, invariant.
+        for m in 0..8 {
+            let t = m as f64 * 4.0 + 2.0;
+            assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - t).abs() < 0.1),
+                "kick du drop mes {}", m + 1);
+            assert!(drums.iter().any(|n| n.pitch == 37 && (n.start_time - t).abs() < 0.1),
+                "rim du drop mes {}", m + 1);
+            assert!(drums.iter().any(|n| n.pitch == 42 && (n.start_time - t).abs() < 0.1),
+                "HH du drop mes {}", m + 1);
+        }
+        // Crash 49 au temps 1 de la 1re mesure du cycle (0.0 ± jitter).
+        assert!(drums.iter().any(|n| n.pitch == 49 && n.start_time.abs() < 0.1),
+            "crash début de cycle");
+        // Ghost snare (38) : discret (vel ≤ 39) et jamais sur les temps.
+        let ghosts: Vec<_> = drums.iter().filter(|n| n.pitch == 38).collect();
+        assert!(ghosts.iter().all(|n| n.velocity <= 39), "ghost snare discret");
+        assert!(ghosts.iter().all(|n| {
+            let r = ((n.start_time % 4.0) * 12.0).round() as i32 % 12;
+            matches!(r, 1 | 2 | 4 | 5 | 7 | 8 | 10 | 11)
+        }), "ghost snare sur contretemps uniquement");
+        // 16 mesures → le cycle se répète, aucun coup hors bornes (jitter inclus).
         let notes_arrays = vec![vec![48, 60, 64, 67]; 16];
         let beats = vec![4.0; 16];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let drums: Vec<_> = out.iter().filter(|n| n.channel == CH_DRUMS).collect();
-        assert_eq!(drums.len(), crate::patterns::REGGAE_PATTERN.len() * 2,
-            "pattern répété sur 16 mesures");
         assert!(drums.iter().all(|n| n.start_time >= -0.05 && n.start_time + n.duration <= 64.5 + 1e-9),
             "aucun coup hors bornes (jitter inclus)");
     }

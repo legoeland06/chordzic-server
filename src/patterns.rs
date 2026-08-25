@@ -41,188 +41,295 @@ pub const DRUM_HH: u8 = 42;     // Hi-Hat fermée
 pub const DRUM_HH_OPEN: u8 = 47; // Hi-Hat ouverte (note 46) est rarement utilisée dans les patterns de base
 pub const DRUM_RIDE: u8 = 51;   // Ride cymbal (utilisé dans le jazz)
 
-// ─── Pattern JAZZ — 8 mesures, fidèle à WalkingBassline.json ────────────
-// Extrait de la piste drums (canal 9) de la grille de référence
-// ~/Téléchargements/WalkingBassline.json (jazz, 119 BPM, 160 mesures) :
-// cycle de 8 mesures répété, positions en TRIOLETS de croche (12 par
-// mesure), vélocités et durées originales. Coups : ride 59/51, hi-hat
-// pédale 44, snare comping 38 (vélocités 44/70/76/92), kick 36 (bombs),
-// hi-hat ouverte 46, crash 49, toms 47/43, e-snare 40.
-// Format : (mesure 0-7, position 0-11 en tiers, pitch, vélocité, durée en
-// tiers de temps 1-3).
-pub const JAZZ_PATTERN: &[(u8, u8, u8, u8, u8)] = &[
-    (0, 0, 59, 76, 3),
-    (0, 3, 44, 100, 3),
-    (0, 3, 59, 76, 2),
-    (0, 5, 59, 76, 1),
-    (0, 6, 59, 76, 3),
-    (0, 9, 44, 100, 3),
-    (0, 9, 59, 76, 2),
-    (0, 11, 38, 92, 1),
-    (0, 11, 46, 100, 1),
-    (0, 11, 59, 76, 1),
-    (1, 0, 59, 76, 3),
-    (1, 3, 46, 100, 3),
-    (1, 3, 47, 100, 1),
-    (1, 3, 59, 76, 3),
-    (1, 6, 59, 76, 2),
-    (1, 8, 59, 76, 1),
-    (1, 9, 44, 100, 2),
-    (1, 10, 38, 44, 1),
-    (1, 11, 38, 44, 1),
-    (1, 11, 59, 76, 1),
-    (2, 0, 44, 100, 2),
-    (2, 1, 38, 44, 1),
-    (2, 2, 38, 70, 1),
-    (2, 2, 59, 76, 1),
-    (2, 3, 44, 100, 3),
-    (2, 3, 59, 76, 3),
-    (2, 5, 38, 76, 1),
-    (2, 6, 59, 76, 3),
-    (2, 8, 36, 100, 1),
-    (2, 8, 44, 100, 1),
-    (2, 9, 40, 76, 1),
-    (2, 9, 49, 100, 2),
-    (2, 9, 59, 76, 3),
-    (2, 11, 44, 100, 1),
-    (3, 0, 59, 76, 3),
-    (3, 3, 44, 100, 3),
-    (3, 3, 59, 76, 3),
-    (3, 4, 38, 44, 1),
-    (3, 5, 38, 44, 1),
-    (3, 6, 59, 76, 3),
-    (3, 7, 38, 44, 1),
-    (3, 8, 38, 44, 1),
-    (3, 9, 44, 100, 3),
-    (3, 9, 59, 76, 3),
-    (3, 11, 40, 100, 3),
-    (3, 11, 51, 100, 3),
-    (4, 0, 59, 76, 3),
-    (4, 3, 44, 100, 3),
-    (4, 3, 59, 76, 3),
-    (4, 6, 59, 76, 3),
-    (4, 7, 38, 44, 1),
-    (4, 9, 59, 76, 3),
-    (4, 10, 38, 44, 1),
-    (4, 11, 44, 100, 3),
-    (5, 0, 51, 100, 3),
-    (5, 1, 38, 44, 1),
-    (5, 2, 44, 100, 3),
-    (5, 3, 51, 100, 3),
-    (5, 4, 38, 44, 1),
-    (5, 5, 44, 100, 3),
-    (5, 6, 51, 100, 3),
-    (5, 9, 44, 100, 3),
-    (5, 9, 59, 76, 3),
-    (6, 0, 36, 79, 2),
-    (6, 0, 59, 76, 3),
-    (6, 2, 36, 74, 1),
-    (6, 3, 44, 100, 3),
-    (6, 3, 59, 76, 3),
-    (6, 6, 59, 76, 3),
-    (6, 9, 44, 100, 3),
-    (6, 9, 59, 76, 3),
-    (7, 0, 59, 76, 3),
-    (7, 3, 44, 100, 3),
-    (7, 3, 59, 76, 3),
-    (7, 6, 59, 76, 3),
-    (7, 9, 44, 100, 3),
-    (7, 9, 59, 76, 3),
-];
-
-// ─── Pattern REGGAE — 8 mesures, fidèle à R.json ────────────────────────
-// Extrait de la piste drums (canal 9) de la grille de référence
-// ~/Téléchargements/R.json (reggae, 123 BPM) — cycle de 8 mesures repéré
-// vers la mesure 35 (mes 34-41), positions en TRIOLETS de croche,
-// vélocités et durées originales. One-drop : HH sur temps + 3e triolets
-// (ghost vel 24), KICK+RIM+HH sur le temps 3 (le « drop »), variantes avec
-// pedal HH 44, HH ouverte 46, crash 49, ride-bell 53.
-pub const REGGAE_PATTERN: &[(u8, u8, u8, u8, u8)] = &[
-    (0, 0, 42, 60, 1),
-    (0, 2, 42, 24, 1),
-    (0, 3, 42, 60, 1),
-    (0, 5, 42, 24, 1),
-    (0, 6, 36, 120, 1),
-    (0, 6, 37, 90, 1),
-    (0, 6, 42, 65, 1),
-    (0, 8, 42, 24, 1),
-    (0, 9, 42, 60, 1),
-    (0, 11, 42, 24, 1),
-    (1, 0, 42, 60, 1),
-    (1, 2, 42, 24, 1),
-    (1, 3, 42, 60, 1),
-    (1, 5, 42, 24, 1),
-    (1, 6, 36, 120, 1),
-    (1, 6, 37, 90, 1),
-    (1, 6, 42, 65, 1),
-    (1, 8, 42, 24, 1),
-    (1, 9, 42, 60, 1),
-    (1, 11, 42, 24, 1),
-    (2, 0, 36, 100, 1),
-    (2, 0, 42, 60, 3),
-    (2, 3, 42, 60, 1),
-    (2, 6, 36, 120, 1),
-    (2, 6, 37, 90, 1),
-    (2, 6, 42, 65, 1),
-    (2, 8, 42, 24, 1),
-    (2, 9, 46, 60, 1),
-    (3, 0, 44, 9, 1),
-    (3, 1, 42, 72, 1),
-    (3, 3, 42, 63, 1),
-    (3, 5, 42, 24, 1),
-    (3, 6, 36, 120, 1),
-    (3, 6, 37, 90, 1),
-    (3, 6, 53, 62, 3),
-    (3, 8, 42, 24, 1),
-    (3, 9, 42, 52, 1),
-    (3, 11, 46, 77, 1),
-    (4, 0, 44, 5, 1),
-    (4, 2, 42, 24, 1),
-    (4, 3, 42, 60, 1),
-    (4, 5, 42, 24, 1),
-    (4, 6, 36, 120, 1),
-    (4, 6, 37, 90, 1),
-    (4, 6, 42, 65, 1),
-    (4, 8, 42, 24, 1),
-    (4, 9, 42, 60, 1),
-    (4, 11, 42, 24, 1),
-    (5, 0, 42, 60, 1),
-    (5, 2, 42, 24, 1),
-    (5, 3, 42, 60, 1),
-    (5, 5, 42, 24, 1),
-    (5, 6, 36, 120, 1),
-    (5, 6, 37, 90, 1),
-    (5, 6, 42, 65, 1),
-    (5, 8, 42, 24, 1),
-    (5, 9, 42, 60, 1),
-    (5, 11, 42, 24, 1),
-    (6, 0, 36, 100, 1),
-    (6, 0, 49, 60, 1),
-    (6, 3, 42, 60, 1),
-    (6, 6, 36, 120, 1),
-    (6, 6, 37, 90, 1),
-    (6, 6, 42, 65, 1),
-    (6, 8, 42, 24, 1),
-    (6, 9, 42, 60, 1),
-    (6, 11, 42, 38, 1),
-    (7, 0, 42, 9, 1),
-    (7, 1, 42, 72, 1),
-    (7, 3, 42, 63, 1),
-    (7, 5, 42, 24, 1),
-    (7, 6, 36, 120, 1),
-    (7, 6, 37, 90, 1),
-    (7, 6, 46, 65, 1),
-    (7, 8, 42, 24, 1),
-    (7, 9, 44, 60, 1),
-    (7, 11, 42, 24, 1),
-    (7, 11, 53, 62, 2),
-];
-
 // ─── Vélocités de base HH ────────────────────────────────────────────
 // Valeurs de vélocité de référence pour les hi-hats, utilisées comme
 // niveau de base avant scaling par le volume du track.
 pub const HH_BEAT: u8 = 80;   // HH sur les temps (fort)
 pub const HH_8TH: u8 = 65;    // HH sur les contretemps en 8ème (plus doux)
+
+/// Hash déterministe par (seed, mesure) — mêmes coups pour un même seed.
+/// (splitmix64 final, cf. mix64 dans render.rs — un seul tirage par mesure.)
+fn mes_hash(seed: u64, mes_abs: u32) -> u64 {
+    crate::render::mix64(
+        seed.wrapping_add((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+    )
+}
+
+/// Positions des CONTRETEMPS (en tiers, 12/mesure) : les coups de comping
+/// (snare jazz, ghost reggae) ne tombent JAMAIS sur les temps entiers
+/// (0, 3, 6, 9) — c'est la règle du jeu qui les rend « discrets ».
+const OFFBEATS: [u8; 8] = [1, 2, 4, 5, 7, 8, 10, 11];
+
+/// Permutation déterministe (Fisher-Yates) des contretemps par seed — pour
+/// tirer des coups de comping SANS doublon de position.
+fn shuffled_offbeats(h: u64) -> [u8; 8] {
+    let mut pos = OFFBEATS;
+    let mut x = crate::render::mix64(h);
+    for i in (1..8).rev() {
+        let j = (x % (i as u64 + 1)) as usize;
+        pos.swap(i, j);
+        x = crate::render::mix64(x);
+    }
+    pos
+}
+
+/// Coups de drums JAZZ pour UNE mesure — générés par seed pour que le JEU
+/// varie entre les rendus (rythmique de la ride, du snare comping, du
+/// crash), pas seulement la vélocité. S'inspire de WalkingBassline.json
+/// (ride 59 sur les temps + ornements triolets, HH pédale 44 sur 2&4,
+/// snare comping 38 sur contretemps vel 44-92, kick bombs et crash au
+/// début des phrases de 8 mesures, toms 47/43 et HH ouverte 46 en fills).
+/// Format retour : (pos_tiers 0-11, pitch, vel, durée en tiers).
+pub fn jazz_hits(seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;         // ornement ride / variantes
+    let r1 = (h >> 8) & 0xFF;  // densité du snare comping
+    let r2 = (h >> 16) & 0xFF; // vélos du comping / crash extra
+    let r3 = (h >> 24) & 0xFF; // variante HH pédale
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // ── Ride (59) : temps 1-4, tenu (durée 1 temps) ──
+    out.push((0, 59, 76, 3));
+    out.push((3, 59, 76, 3));
+    out.push((6, 59, 76, 3));
+    out.push((9, 59, 76, 3));
+    match r0 % 100 {
+        0..=34 => {}                            // base seule (la plus fréquente)
+        35..=54 => out.push((8, 59, 76, 1)),    // 3e triolet du temps 3
+        55..=74 => out.push((11, 59, 76, 1)),   // 4e triolet (fin de mesure)
+        75..=88 => {
+            out.push((8, 59, 76, 1));
+            out.push((11, 59, 76, 1));
+        }
+        89..=96 => out.push((2, 59, 76, 1)),    // 2e triolet du temps 1 (décalé)
+        _ => out.retain(|&(p, pp, _, _)| pp != 59 || p == 6), // allégé : temps 3 seul
+    }
+    // Ride bell (51) : rare, sur les mesures 4 et 6 du cycle (m 3/5).
+    if (m == 3 || m == 5) && r0 % 100 >= 70 {
+        out.push((11, 51, 100, 3));
+    }
+
+    // ── HH pédale (44) : temps 2 et 4 (backbeat charley) ──
+    out.push((3, 44, 100, 3));
+    out.push((9, 44, 100, 3));
+    if r3 % 100 < 20 {
+        // Variante « 4 coups » (observée mes 2 de WalkingBassline) :
+        // temps 1 court + 3e triolet t3 + 4e triolet.
+        out.push((0, 44, 100, 2));
+        out.push((8, 44, 100, 1));
+        out.push((11, 44, 100, 1));
+    }
+
+    // ── Snare comping (38) : 0-4 coups sur contretemps, vélos 44 (ghost)
+    // dominants, accents 76/92 rares — le JEU (densité + accents) varie
+    // par seed, pas seulement la vélocité. ──
+    let dens = match r1 % 100 {
+        0..=29 => 2,
+        30..=59 => 1,
+        60..=79 => 3,
+        80..=89 => 0,
+        _ => 4,
+    };
+    if dens > 0 {
+        let pos = shuffled_offbeats(h);
+        for k in 0..dens {
+            let vh = crate::render::mix64(
+                h.wrapping_add((k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+            let vr = (vh >> 8) & 0xFF;
+            let vel = match vr % 100 {
+                0..=69 => 44,            // ghost (dominant)
+                70..=89 => 60 + (vr % 11) as u8, // 60-70 doux
+                _ => 92,                 // accent (rare)
+            };
+            out.push((pos[k as usize], 38, vel, 1));
+        }
+    }
+
+    // ── Kick (36) — « bombs » : début de phrase (mes 2 du cycle) et
+    // variante mes 6 (fidèle à WalkingBassline) ──
+    if m == 2 {
+        out.push((8, 36, 100, 1)); // 2.67 (le « et » du temps 3)
+    }
+    if m == 6 {
+        out.push((0, 36, 79, 2));
+        out.push((2, 36, 74, 1));
+    }
+
+    // ── Crash (49) : temps 4 de la mes 2 (début de phrase) ; rare mes 6 ──
+    if m == 2 {
+        out.push((9, 49, 100, 2));
+    }
+    if m == 6 && r2 % 100 >= 75 {
+        out.push((9, 49, 90, 2));
+    }
+
+    // ── E-snare (40) : mes 2 (temps 4 doux) et mes 3 (temps 4 accent) ──
+    if m == 2 {
+        out.push((9, 40, 76, 1));
+    }
+    if m == 3 {
+        out.push((9, 40, 100, 3));
+    }
+
+    // ── HH ouverte (46) : mes 0 (fin de phrase) et mes 1 (temps 2) ──
+    if m == 0 {
+        out.push((11, 46, 100, 1));
+    }
+    if m == 1 {
+        out.push((3, 46, 100, 3));
+    }
+
+    // ── Toms : mes 1 (47, temps 2) et mes 3 (43, temps 2) — fills rares ──
+    if m == 1 {
+        out.push((3, 47, 100, 1));
+    }
+    if m == 3 {
+        out.push((3, 43, 100, 1));
+    }
+
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
+/// Coups de drums REGGAE pour UNE mesure — générés par seed. Le SOCLE
+/// one-drop est FIXE (kick+rim+HH au temps 3, le « drop ») ; la RYTHMIQUE
+/// DE LA CHARLEY varie par seed (5 variantes inspirées de
+/// MyBeautyFull_123.json : base, 2e triolet fort, allégée, dense, ghost
+/// t1) et des PERCUSSIONS DISCRÈTES colorent le pattern (ghost snare sur
+/// contretemps, HH pédale/ouverte, ride-bell, china, splash, doubles
+/// kicks en 2e moitié de cycle, crash au début du cycle).
+/// Format retour : (pos_tiers 0-11, pitch, vel, durée en tiers).
+pub fn reggae_hits(seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;         // variante charley + kick ghost
+    let r1 = (h >> 8) & 0xFF;  // HH pédale/ouverte + ride-bell
+    let r2 = (h >> 16) & 0xFF; // ghost snare + china/splash
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // ── SOCLE one-drop : kick + rim + HH au temps 3 (TOUJOURS) ──
+    out.push((6, 36, 120, 1));
+    out.push((6, 37, 90, 1));
+    out.push((6, 42, 65, 1));
+
+    // ── Charley (42) : variante de RYTHMIQUE par seed ──
+    match r0 % 100 {
+        0..=49 => {
+            // vA base : t1, ghosts 3e triolets, t2, t4 (R.json / MyBeautyFull)
+            out.push((0, 42, 60, 1));
+            out.push((2, 42, 24, 1));
+            out.push((3, 42, 60, 1));
+            out.push((5, 42, 24, 1));
+            out.push((8, 42, 24, 1));
+            out.push((9, 42, 60, 1));
+            out.push((11, 42, 24, 1));
+        }
+        50..=64 => {
+            // vB : 2e triolet du t1 FORT (72), t4 plus doux (38)
+            out.push((0, 42, 60, 1));
+            out.push((1, 42, 72, 1));
+            out.push((3, 42, 60, 1));
+            out.push((5, 42, 24, 1));
+            out.push((8, 42, 24, 1));
+            out.push((9, 42, 60, 1));
+            out.push((11, 42, 38, 1));
+        }
+        65..=79 => {
+            // vC allégée : pas de t1 (respiration)
+            out.push((3, 42, 60, 1));
+            out.push((5, 42, 24, 1));
+            out.push((8, 42, 24, 1));
+            out.push((9, 42, 60, 1));
+            out.push((11, 42, 38, 1));
+        }
+        80..=89 => {
+            // vD dense : ghost 2e triolet du t1 (24), pas de t4
+            out.push((0, 42, 60, 1));
+            out.push((2, 42, 24, 1));
+            out.push((3, 42, 60, 1));
+            out.push((4, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((8, 42, 24, 1));
+        }
+        _ => {
+            // vE : ghost t1 (9) + 2e triolet fort (72) — très doux/dynamique
+            out.push((0, 42, 9, 1));
+            out.push((1, 42, 72, 1));
+            out.push((3, 42, 24, 1));
+            out.push((5, 42, 24, 1));
+            out.push((8, 42, 24, 1));
+            out.push((9, 42, 63, 1));
+            out.push((11, 42, 38, 1));
+        }
+    }
+
+    // ── HH pédale (44) : coups discrets (jamais sur le drop, déjà pris) ──
+    if r1 % 100 < 40 {
+        out.push((6, 44, 55, 1)); // avec le drop
+    }
+    if r1 % 100 < 15 {
+        out.push((0, 44, 45, 1)); // temps 1
+    }
+    if r2 % 100 < 12 {
+        out.push((9, 44, 50, 1)); // temps 4
+    }
+
+    // ── HH ouverte (46) : fin de phrase / début ──
+    if r1 % 100 >= 80 {
+        out.push((11, 46, 70, 1)); // 4e triolet (ouverte)
+    }
+    if r2 % 100 >= 88 {
+        out.push((0, 46, 55, 1)); // temps 1
+    }
+
+    // ── Ghost snare (38) : PERCUSSIONS DISCRÈTES — 1-3 coups vel 24-39
+    // sur contretemps, plus denses en 2e moitié de cycle (m ≥ 4), comme
+    // le comping ghost de MyBeautyFull_123 (mes 4 : vel 24-32). ──
+    let (prob, max_n) = if m >= 4 { (55, 3) } else { (30, 2) };
+    if r2 % 100 < prob {
+        let pos = shuffled_offbeats(h);
+        let n = 1 + (r2 % (max_n as u64)) as usize;
+        for k in 0..n {
+            let vh = crate::render::mix64(
+                h.wrapping_add((k as u64 + 3).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+            let vel = 24 + ((vh >> 8) & 0x0F) as u8; // 24..39 — ghost
+            out.push((pos[k], 38, vel, 1));
+        }
+    }
+
+    // ── Kick ghost (doubles) : 2e moitié de cycle ──
+    if m >= 4 && r0 % 100 >= 70 {
+        let kp = match r0 % 3 {
+            0 => 0u8,
+            1 => 2u8,
+            _ => 5u8,
+        };
+        out.push((kp, 36, 70, 1));
+    }
+
+    // ── Couleurs rares : ride-bell (53), china (52), splash (55) ──
+    if r1 % 100 >= 90 {
+        out.push((6, 53, 62, 2)); // ride-bell avec le drop
+    }
+    if r2 % 100 < 8 {
+        out.push((0, 52, 100, 1)); // china temps 1
+    }
+    if r2 % 100 >= 92 && m >= 4 {
+        out.push((9, 55, 60, 1)); // splash temps 4 (2e moitié)
+    }
+
+    // ── Crash (49) : temps 1 de la 1re mesure du cycle (repère) ──
+    if m == 0 {
+        out.push((0, 49, 60, 1));
+    }
+
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
 
 /// Scale une vélocité par le volume d'un track et le master volume.
 ///
@@ -263,5 +370,123 @@ mod tests {
         assert_eq!(sc(0, 100), 0);
         // Clamp à 127 si le résultat dépasse
         assert_eq!(sc(200, 100), 127);
+    }
+
+    // ─── jazz_hits / reggae_hits : génération par seed ─────────────────
+
+    #[test]
+    fn jazz_hits_socle_ride_et_contraintes() {
+        // Ride 59 sur les 4 temps, HH pédale 44 sur 2&4, kick bombs mes 2,
+        // crash mes 2 — pour TOUTES les mesures d'un cycle (déterministe).
+        for m in 0..8 {
+            let hits = jazz_hits(7, m);
+            // Ride sur les 4 temps
+            for t in [0u8, 3, 6, 9] {
+                assert!(
+                    hits.iter().any(|&(p, pp, _, _)| p == t && pp == 59),
+                    "ride temps {t} manquant (mes {m})",
+                );
+            }
+            // HH pédale sur les temps 2 et 4 (positions 3 et 9)
+            assert!(hits.iter().any(|&(p, pp, _, _)| p == 3 && pp == 44), "HHp temps 2 (mes {m})");
+            assert!(hits.iter().any(|&(p, pp, _, _)| p == 9 && pp == 44), "HHp temps 4 (mes {m})");
+            // Toutes les positions < 12 et vélos ≤ 127
+            assert!(hits.iter().all(|&(p, _, v, d)| p < 12 && v <= 127 && d >= 1 && d <= 3));
+        }
+        // Début de phrase : mes 2 du cycle → kick + crash au temps 4
+        let m2 = jazz_hits(7, 2);
+        assert!(m2.iter().any(|&(p, pp, _, _)| p == 8 && pp == 36), "kick bomb mes 2");
+        assert!(m2.iter().any(|&(p, pp, _, _)| p == 9 && pp == 49), "crash mes 2");
+        // Mes 6 : bombs de kick (fidèle WalkingBassline)
+        let m6 = jazz_hits(7, 6);
+        assert!(m6.iter().any(|&(p, pp, _, _)| p == 0 && pp == 36), "kick mes 6");
+        // Mes 0 : HH ouverte 46 en fin de phrase
+        assert!(jazz_hits(7, 0).iter().any(|&(p, pp, _, _)| p == 11 && pp == 46), "HH ouverte mes 0");
+    }
+
+    #[test]
+    fn jazz_snare_comping_jamais_sur_les_temps() {
+        // Le snare comping ne tombe JAMAIS sur les temps entiers (0,3,6,9)
+        // — c'est ce qui fait le « jeu » jazz sur les contretemps.
+        for seed in 0..50u64 {
+            for m in 0..16u32 {
+                for &(p, pp, _, _) in &jazz_hits(seed, m) {
+                    if pp == 38 {
+                        assert!(
+                            !matches!(p, 0 | 3 | 6 | 9),
+                            "snare sur un temps (seed {seed}, mes {m}, pos {p})",
+                        );
+                        assert!(p < 12);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jazz_hits_varient_avec_le_seed() {
+        // Le JEU (rythmique) change avec le seed : pas seulement la vélocité.
+        // Sur 8 mesures, deux seeds différents produisent des positions de
+        // snare comping différentes au moins une fois.
+        let mut differ = false;
+        for m in 0..8u32 {
+            let a: Vec<(u8, u8)> = jazz_hits(1, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = jazz_hits(2, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            if a != b {
+                differ = true;
+                break;
+            }
+        }
+        assert!(differ, "deux seeds doivent produire des jeux de drums différents");
+    }
+
+    #[test]
+    fn reggae_hits_socle_one_drop() {
+        // Le socle one-drop est FIXE : kick + rim + HH au temps 3 (pos 6),
+        // pour TOUTES les mesures et tous les seeds.
+        for seed in 0..30u64 {
+            for m in 0..16u32 {
+                let hits = reggae_hits(seed, m);
+                assert!(hits.iter().any(|&(p, pp, v, _)| p == 6 && pp == 36 && v == 120), "kick drop (seed {seed}, mes {m})");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 37), "rim drop (seed {seed}, mes {m})");
+                assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 42), "HH drop (seed {seed}, mes {m})");
+                // Charley 42 présente (au moins le drop)
+                assert!(hits.iter().any(|&(_, pp, _, _)| pp == 42));
+                // Positions et vélos valides
+                assert!(hits.iter().all(|&(p, _, v, d)| p < 12 && v <= 127 && d >= 1 && d <= 3));
+            }
+        }
+    }
+
+    #[test]
+    fn reggae_ghost_snare_jamais_sur_les_temps() {
+        // Les ghost snare (percussions discrètes) restent sur les contretemps.
+        for seed in 0..50u64 {
+            for m in 0..16u32 {
+                for &(p, pp, v, _) in &reggae_hits(seed, m) {
+                    if pp == 38 {
+                        assert!(!matches!(p, 0 | 3 | 6 | 9), "ghost snare sur un temps");
+                        assert!(v <= 39, "ghost snare discret (vel {v})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reggae_hits_varient_avec_le_seed() {
+        // La RYTHMIQUE DE LA CHARLEY change avec le seed (variantes A-E).
+        let mut differ = false;
+        for m in 0..8u32 {
+            let a: Vec<(u8, u8)> = reggae_hits(3, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = reggae_hits(4, m).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            if a != b {
+                differ = true;
+                break;
+            }
+        }
+        assert!(differ, "deux seeds doivent produire des grooves reggae différents");
+        // Le crash marque le début du cycle (mes 0).
+        assert!(reggae_hits(3, 0).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
     }
 }
