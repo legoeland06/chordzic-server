@@ -589,7 +589,9 @@ pub fn generate_notes(
         // En REGGAE (fidèle à R.json, canal 0) : la pompe est sur le 3e
         // TRIOLET (beat + 2/3) avec une durée de 1/12 — pas le contretemps.
         // Accord < 1 temps : plaqué au début (le contretemps déborderait).
-        if !lead_mute {
+        // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
+        // la walking bass, le comping piano et la drums faire le travail.
+        if !lead_mute && cfg.pattern != "jazz" {
             let lv = sc(lead_vol, 127);
             let reggae_pompe = cfg.pattern == "reggae";
             if short_chord {
@@ -1055,7 +1057,7 @@ pub fn generate_notes(
             // ── Accent (temps 2&4) ──────────────────────
             // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
             // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-            if !acc_mute && (b == 1 || b == 3) {
+            if !acc_mute && cfg.pattern != "jazz" && (b == 1 || b == 3) {
                 let av = sc(acc_vol, 127);
                 for &n in chord {
                     out.push(CustomNote {
@@ -2211,6 +2213,29 @@ mod tests_courtes {
             assert_eq!(x.pitch, y.pitch);
             assert_eq!(x.duration, y.duration);
         }
+    }
+
+    /// JAZZ : les pistes LEAD et ACCENT restent VIERGES (règle Eric) — le
+    /// style laisse la walking bass, le comping piano et la drums jouer.
+    #[test]
+    fn jazz_lead_et_accent_vierges() {
+        let mut cfg = cfg_test();
+        cfg.pattern = "jazz".into();
+        cfg.seed = Some(42);
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        assert!(out.iter().all(|n| n.channel != CH_LEAD && n.channel != CH_ACC),
+            "aucune note lead ni accent en jazz");
+        // Les autres pistes jouent bien (basse, nappes, drums).
+        assert!(out.iter().any(|n| n.channel == CH_BASS), "basse présente");
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS), "drums présentes");
+        // Hors jazz, l'accent 2&4 et le lead restent générés.
+        let mut cfg2 = cfg_test();
+        cfg2.seed = Some(42);
+        let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
+        assert!(out2.iter().any(|n| n.channel == CH_ACC), "accent 2&4 en rock");
+        assert!(out2.iter().any(|n| n.channel == CH_LEAD), "lead en rock");
     }
 
     /// Pattern JAZZ : les drums suivent la structure 8 mesures de référence
