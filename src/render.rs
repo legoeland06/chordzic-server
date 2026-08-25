@@ -448,8 +448,13 @@ pub fn piano_plaque(
 ///    les autres instruments gardent les notes tenues
 /// 4. Drums : pattern complet selon le style — JAZZ et REGGAE sont des
 ///    patterns de 8 MESURES en triolets fidèles aux grilles de référence
-///    (WalkingBassline.json / R.json), humanisés par le seed (vélocité ±8,
-///    timing ±1/48) ; les autres styles gardent leurs patterns par temps
+///    (WalkingBassline.json / R.json / MyBeautyFull_123.json), générés par
+///    seed mesure par mesure (jazz_hits/reggae_hits dans patterns.rs) : le
+///    SOCLE du style est fixe (ride sur les temps / one-drop), la RYTHMIQUE
+///    JOUE (charley reggae, ride+snare+crash jazz) et des percussions
+///    discrètes colorent le pattern (ghost snare, china, splash,
+///    ride-bell) ; humanisés par le seed (vélocité ±8, timing ±1/48) ; les
+///    autres styles gardent leurs patterns par temps
 /// 5. Accent : coup sur temps 2&4
 ///
 /// Le SEED des choix musicaux (ligne de walking, ghost, comping piano,
@@ -850,12 +855,12 @@ pub fn generate_notes(
 
                 match cfg.pattern.as_str() {
                     "reggae" => {
-                        // Pattern reggae généré hors boucle (8 mesures,
-                        // triolets, fidèle à R.json) — voir plus haut.
+                        // Drums reggae générés hors boucle (jazz_hits/
+                        // reggae_hits) — voir plus haut.
                     }
                     "jazz" => {
-                        // Drums jazz générés hors boucle (pattern 8 mesures en
-                        // triolets, fidèle à WalkingBassline.json) — voir plus haut.
+                        // Drums jazz générés hors boucle (jazz_hits/
+                        // reggae_hits) — voir plus haut.
                     }
                     "pop" => {
                         match bar_beat % 4 {

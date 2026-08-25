@@ -188,8 +188,9 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-159 tests : parseur d'accords, patterns (jazz/reggae 8 mesures en triolets,
-ghost notes, humanisation seed), basse reggae (ligne walking + rythme +
+159 tests : parseur d'accords, patterns drums (jazz/reggae générés par
+seed : socle fixe, contraintes de contretemps, variations de jeu),
+ghost notes, humanisation seed, basse reggae (ligne walking + rythme +
 legato), comping piano (positions, espacement, règle du changement
 D'ACCORD, nappes tenues préservées), pompe lead reggae (3e triolet), seed
 musical (aléatoire vs déterministe), ticks SMF, entrée live (ordre
@@ -199,6 +200,27 @@ SoundFonts, normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.2 (25/08/2026)** — 🥁 Drums JAZZ/REGGAE : le JEU varie avec le
+seed (plus seulement la vélocité). `jazz_hits`/`reggae_hits` (patterns.rs)
+génèrent les coups mesure par mesure — le SOCLE du style reste fixe
+(jazz : ride 59 sur les 4 temps + HH pédale 2&4 ; reggae : one-drop
+KICK+RIM+HH au temps 3), mais la RYTHMIQUE joue : charley reggae (5
+variantes : base, 2e triolet fort, allégée, dense, ghost t1 — inspirées de
+MyBeautyFull_123.json), ornements de ride jazz (triolets, allégé), snare
+comping jazz 0-4 coups sur contretemps (ghost 44 dominants, accents
+60-92), crash + kick bombs en tête de phrase de 8 mesures, toms/HH
+ouverte en fills (WalkingBassline.json). **Percussions discrètes reggae** :
+ghost snare vel 24-39 sur contretemps (plus denses en 2e moitié de cycle),
+HH pédale/ouverte, ride-bell 53, china 52, splash 55, doubles kicks,
+crash en tête de cycle. En LIVE, la mesure du cycle suit la mesure
+COURANTE (cur_beat) : un accord long (Fm7x8) fait progresser le pattern
+(corrigé au passage). 166 tests.
+- **v2.8.1 (25/08/2026)** — ⏱️ Toutes les conversions beats → secondes sur
+la grille EFFECTIVE (`floor(60e6/tempo)` µs/noire — le tempo MIDI réel du
+rendu FluidSynth) au lieu de 60/tempo flottant : durée du WAV, locators
+[L, R[, start_at, clic MIDI, rendu externe → la durée du morceau est un
+multiple exact de la mesure effective, la fin tombe sur une frontière de
+mesure et le wrap ne décale plus la boucle sample.
 - **v2.8.0 (24-25/08/2026)** — 🎸 Groove & comping, fidèle aux grilles de
 référence de l'utilisateur (`~/Téléchargements/WalkingBassline.json`,
 `~/Téléchargements/R.json`) :
