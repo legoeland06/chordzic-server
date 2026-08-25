@@ -1,6 +1,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 # install_windows.ps1 — Installation de chordZIC v2 sur Windows (10 / 11)
-# v2026-08-20.1
+# v2026-08-26.1 : v2.8.x (mode Live = même moteur que Navig, générateur-hôte,
+#                 groove binaire/ternaire, jazz, seed de session)
 # ═══════════════════════════════════════════════════════════════════════════════
 #
 # Compile le binaire STANDALONE (backend Rust + frontend React embarqués) et
