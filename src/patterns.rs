@@ -688,6 +688,175 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     out
 }
 
+// ────────────────────────────────────────────────────────────────────────
+// Piste PERCUS (bongos / congas / cabasa / cowbell / vibraslap / agogo)
+// ────────────────────────────────────────────────────────────────────────
+// Pattern de référence : la piste « Percus » (canal 1) de
+// ChordZIC/grilles/coolre.json (créée à la main par Eric, collée mesure
+// par mesure) — un cycle de 8 mesures strictement répété sur la grille
+// reggae Fm Fm Fm9 Fm6 | Cmx3 Gm :
+//
+//   m0 : Cabasa 69 sur le 3e triolet du temps 3 (léger, skank)
+//   m1 : mesure PLEINE — Cowbell 56 (t1 + 3e triolet t2), Cabasa 69
+//        (t1 + t3 + 3e triolet t3), Hi Bongo 60 (t3 + 3e triolet t3),
+//        parfois Low Agogo 74 au t2 (variante riche)
+//   m2 : vide (respiration)
+//   m3 : Low Bongo 61 au t3 + Open Hi Conga 63 au 3e triolet t3 (le drop)
+//   m4 : Low Bongo 61 au t1 + au 3e triolet t1
+//   m5 : = m3
+//   m6 : Low Bongo 61 au t1 + au t2
+//   m7 : Vibraslap 58 au t2, tenu 2 temps (traîne sur la mesure suivante)
+//
+// Variantes (déterministes par seed) : l'Agogo de la mesure pleine, et la
+// touche « ride + vibraslap » (Ride Cymbal 2 au t1 + Vibraslap tenu) qui
+// remplace parfois une mesure — comme dans la 2e moitié du fichier.
+// Pendant un FILL/BREATH (générateur-hôte), la percussion se pose : un
+// seul coup de Cabasa discret sur le contretemps du t3.
+//
+// Positions en unités de subdivision : 12/mesure (ternaire, triolets de
+// croches) ou 8/mesure (binaire, croches) — même convention que
+// reggae_hits/jazz_hits. Instrumentarium GM : 56 Cowbell, 58 Vibraslap,
+// 59 Ride Cymbal 2, 60 Hi Bongo, 61 Low Bongo, 63 Open Hi Conga,
+// 69 Cabasa, 74 Low Agogo.
+pub fn percus_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        percus_hits_binaire(seed, host_seed, mes_abs)
+    } else {
+        percus_hits_ternaire(seed, host_seed, mes_abs)
+    }
+}
+
+/// Variante « ride + vibraslap » (remplace la mesure) : Ride Cymbal 2 au
+/// temps 1 + Vibraslap au temps 2 tenu 2 temps — la couleur périodique de
+/// la 2e moitié de coolre.json.
+fn ride_vibraslap(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        vec![(0, 59, 65, 1), (2, 58, 80, 4)]
+    } else {
+        vec![(0, 59, 65, 1), (6, 58, 80, 6)]
+    }
+}
+
+/// Mesure ALLÉGÉE (fill/breath) : un seul Cabasa discret sur le
+/// contretemps du temps 3 — la percussion se pose pendant que la drums
+/// fait sa descente / la basse respire.
+fn percus_light(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        vec![(7, 69, 50, 1)]
+    } else {
+        vec![(11, 69, 50, 1)]
+    }
+}
+
+fn percus_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let ev = crate::host::host_events(host_seed, mes_abs);
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;
+    let r1 = (h >> 8) & 0xFF;
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // Fill / breath : la percussion se pose (Cabasa discret).
+    if ev.fill || ev.breath {
+        return percus_light(false);
+    }
+    // Touche périodique « ride + vibraslap » (~8 % des mesures).
+    if r1 % 100 >= 92 {
+        return ride_vibraslap(false);
+    }
+
+    match m {
+        0 => out.push((11, 69, 70, 1)),
+        1 => {
+            // Mesure PLEINE (coolre.json) : cowbell + cabasa + bongos.
+            out.push((0, 56, 90, 3));
+            out.push((0, 69, 65, 3));
+            out.push((5, 56, 75, 1));
+            out.push((8, 69, 60, 3));
+            out.push((9, 60, 80, 1));
+            out.push((11, 60, 65, 1));
+            out.push((11, 69, 55, 3));
+            // Variante riche : Low Agogo 74 au t2 (comme la 1re mesure).
+            if r0 % 100 < 15 {
+                out.push((3, 74, 70, 3));
+            }
+        }
+        2 => { /* vide — respiration */ }
+        3 | 5 => {
+            // Drop : Low Bongo t3 + Open Hi Conga au 3e triolet t3.
+            out.push((9, 61, 75, 1));
+            out.push((11, 63, 70, 1));
+        }
+        4 => {
+            out.push((0, 61, 70, 1));
+            out.push((2, 61, 60, 1));
+        }
+        6 => {
+            out.push((0, 61, 70, 1));
+            out.push((3, 61, 65, 1));
+        }
+        _ => {
+            // m7 : Vibraslap au t2, tenu 2 temps (chevauche m0).
+            out.push((6, 58, 80, 6));
+        }
+    }
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
+fn percus_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+    let m = (mes_abs % 8) as u8;
+    let ev = crate::host::host_events(host_seed, mes_abs);
+    let h = mes_hash(seed, mes_abs);
+    let r0 = h & 0xFF;
+    let r1 = (h >> 8) & 0xFF;
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+
+    // Fill / breath : la percussion se pose (Cabasa discret).
+    if ev.fill || ev.breath {
+        return percus_light(true);
+    }
+    // Touche périodique « ride + vibraslap » (~8 % des mesures).
+    if r1 % 100 >= 92 {
+        return ride_vibraslap(true);
+    }
+
+    match m {
+        0 => out.push((7, 69, 70, 1)),
+        1 => {
+            // Mesure PLEINE (sur la grille 8ème : triolets → croches).
+            out.push((0, 56, 90, 2));
+            out.push((0, 69, 65, 2));
+            out.push((3, 56, 75, 1));
+            out.push((4, 69, 60, 2));
+            out.push((4, 60, 80, 1));
+            out.push((5, 60, 65, 1));
+            out.push((5, 69, 55, 2));
+            if r0 % 100 < 15 {
+                out.push((2, 74, 70, 2));
+            }
+        }
+        2 => { /* vide — respiration */ }
+        3 | 5 => {
+            out.push((4, 61, 75, 1));
+            out.push((5, 63, 70, 1));
+        }
+        4 => {
+            out.push((0, 61, 70, 1));
+            out.push((1, 61, 60, 1));
+        }
+        6 => {
+            out.push((0, 61, 70, 1));
+            out.push((2, 61, 65, 1));
+        }
+        _ => {
+            out.push((2, 58, 80, 4));
+        }
+    }
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
 /// Coups de drums REGGAE pour UNE mesure — TERNAIRES (triolets de croches,
 /// 12 positions/mesure) par défaut, BINAIRES (croches, 8 positions/mesure)
 /// quand `binaire` (toggle Binaire/Ternaire du frontend). Socle one-drop
@@ -1032,5 +1201,135 @@ mod tests {
         assert!(differ, "deux seeds doivent produire des grooves reggae différents");
         // Le crash marque le début du cycle (mes 0).
         assert!(reggae_hits(3, 3, 0, false).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
+    }
+
+    // ─── percus_hits : la piste « Percus » (bongos/congas/cabasa/…) ────
+
+    #[test]
+    fn percus_cycle_ternaire_suivant_coolre() {
+        // Cycle de 8 mesures fidèle au pattern de coolre.json (seed neutre
+        // pour éviter les variantes ride/agogo).
+        let mut seed = 0u64;
+        // Trouve un seed sans variante (r1 % 100 < 92) ni agogo sur les
+        // mesures 0..7 — le SOCLE doit être stable.
+        loop {
+            let ok = (0..8u32).all(|m| {
+                let ev = crate::host::host_events(seed, m);
+                if ev.fill || ev.breath {
+                    return false;
+                }
+                let hits = percus_hits(seed, seed, m, false);
+                hits.iter().all(|&(_, pp, _, _)| pp != 59 && pp != 74)
+            });
+            if ok { break; }
+            seed += 1;
+        }
+        for m in 0..8u32 {
+            let hits = percus_hits(seed, seed, m, false);
+            match m {
+                0 => {
+                    // Cabasa 69 au 3e triolet du t3.
+                    assert_eq!(hits, vec![(11, 69, 70, 1)], "m0 : cabasa skank");
+                }
+                1 => {
+                    // Mesure PLEINE : cowbell t1 + 3e triolet t2, cabasa t1
+                    // + t3 + 3e triolet t3, hi bongo t3 + 3e triolet t3.
+                    let pos: Vec<u8> = hits.iter().map(|&(p, _, _, _)| p).collect();
+                    assert_eq!(pos, vec![0, 0, 5, 8, 9, 11, 11], "positions mesure pleine");
+                    assert!(hits.iter().any(|&(_, pp, _, _)| pp == 56), "cowbell présent");
+                    assert!(hits.iter().any(|&(_, pp, _, _)| pp == 60), "hi bongo présent");
+                    assert!(hits.iter().any(|&(_, pp, _, _)| pp == 69), "cabasa présent");
+                }
+                2 => assert!(hits.is_empty(), "m2 : respiration (vide)"),
+                3 | 5 => {
+                    // Drop : low bongo t3 + open hi conga au 3e triolet t3.
+                    assert_eq!(hits, vec![(9, 61, 75, 1), (11, 63, 70, 1)], "m{m} : drop bongo/conga");
+                }
+                4 => assert_eq!(hits, vec![(0, 61, 70, 1), (2, 61, 60, 1)], "m4 : bongos t1"),
+                6 => assert_eq!(hits, vec![(0, 61, 70, 1), (3, 61, 65, 1)], "m6 : bongos t1+t2"),
+                _ => assert_eq!(hits, vec![(6, 58, 80, 6)], "m7 : vibraslap tenu 2 temps"),
+            }
+        }
+    }
+
+    #[test]
+    fn percus_cycle_binaire_croches() {
+        // Version binaire : 8 positions/mesure, durées en croches — même
+        // structure (triolets → contretemps 8ème).
+        let mut seed = 0u64;
+        loop {
+            let ok = (0..8u32).all(|m| {
+                let ev = crate::host::host_events(seed, m);
+                if ev.fill || ev.breath {
+                    return false;
+                }
+                percus_hits(seed, seed, m, true).iter().all(|&(_, pp, _, _)| pp != 59 && pp != 74)
+            });
+            if ok { break; }
+            seed += 1;
+        }
+        for m in 0..8u32 {
+            let hits = percus_hits(seed, seed, m, true);
+            assert!(hits.iter().all(|&(p, _, _, d)| p < 8 && d >= 1 && d <= 4),
+                "positions < 8, durées ≤ 2 temps (m{m}) : {hits:?}");
+            match m {
+                0 => assert_eq!(hits, vec![(7, 69, 70, 1)], "m0 : cabasa contretemps t3"),
+                1 => {
+                    assert!(hits.iter().any(|&(p, pp, _, _)| p == 0 && pp == 56), "cowbell t1");
+                    assert!(hits.iter().any(|&(p, pp, _, _)| p == 5 && pp == 60), "hi bongo contretemps t3");
+                }
+                2 => assert!(hits.is_empty(), "m2 vide"),
+                3 | 5 => assert_eq!(hits, vec![(4, 61, 75, 1), (5, 63, 70, 1)]),
+                4 => assert_eq!(hits, vec![(0, 61, 70, 1), (1, 61, 60, 1)]),
+                6 => assert_eq!(hits, vec![(0, 61, 70, 1), (2, 61, 65, 1)]),
+                _ => assert_eq!(hits, vec![(2, 58, 80, 4)], "m7 : vibraslap"),
+            }
+        }
+    }
+
+    #[test]
+    fn percus_variantes_agogo_et_ride() {
+        // L'Agogo de la mesure pleine et la touche « ride + vibraslap »
+        // apparaissent avec certains seeds (variété comme coolre.json).
+        let mut agogo = false;
+        let mut ride = false;
+        for seed in 0..200u64 {
+            // Le hash interne dépend de la MESURE (mes_hash) — reproduire la
+            // même valeur que percus_hits(seed, seed, 1, …).
+            let h = crate::render::mix64(
+                seed.wrapping_add((1u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            );
+            let ev = crate::host::host_events(seed, 1);
+            // Agogo : le seed déclenche la variante (r0 < 15) SANS être
+            // court-circuité par un fill/breath ou la variante ride.
+            if h & 0xFF < 15 && !ev.fill && !ev.breath && ((h >> 8) & 0xFF) % 100 < 92 {
+                let m1 = percus_hits(seed, seed, 1, false);
+                if m1.iter().any(|&(_, pp, _, _)| pp == 74) { agogo = true; }
+            }
+            // Ride : le seed déclenche la variante (r1 % 100 >= 92) hors
+            // fill/breath (qui court-circuitent avant).
+            if ((h >> 8) & 0xFF) % 100 >= 92 && !ev.fill && !ev.breath {
+                let m = percus_hits(seed, seed, 1, false);
+                if m.iter().any(|&(_, pp, _, _)| pp == 59) { ride = true; }
+            }
+        }
+        assert!(agogo, "l'agogo doit apparaître sur certaines mesures pleines");
+        assert!(ride, "la variante ride+vibraslap doit apparaître");
+    }
+
+    #[test]
+    fn percus_fill_breath_allegees() {
+        // Pendant un FILL ou un BREATH (générateur-hôte), la percussion se
+        // pose : un seul Cabasa discret, quel que soit le seed.
+        for seed in 0..50u64 {
+            for m in 0..8u32 {
+                let fill = crate::host::host_events(seed, m).fill;
+                let breath = crate::host::host_events(seed, m).breath;
+                if fill || breath {
+                    let hits = percus_hits(seed, seed, m, false);
+                    assert_eq!(hits, vec![(11, 69, 50, 1)], "fill/breath → cabasa seul (seed={seed} m={m})");
+                }
+            }
+        }
     }
 }

@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{jazz_hits, reggae_hits, sc};
+use crate::patterns::{jazz_hits, reggae_hits, percus_hits, sc};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -145,6 +145,10 @@ impl Default for RenderCfg {
                 TrackCfg { channel: 3, program: 48, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 9, program: 1, volume: 90, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 4, program: 2, volume: 50, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                // PERCUS : piste drums sur un canal ≠ 9 — générée
+                // automatiquement en reggae/jazz (cycle de 8 mesures
+                // ternaire/binaire, bongos/congas/cabasa/cowbell/vibraslap).
+                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         }
     }
@@ -212,7 +216,18 @@ pub fn generate_smf_fmt0(
     // ── Notes (lead, basse, nappes, drums, accent) ───────────────
     // La génération musicale est centralisée dans `generate_notes()`,
     // partagée avec le PianoRoll via l'endpoint /render-notes.
-    let notes = generate_notes(notes_arrays, beats, cfg);
+    let mut notes = generate_notes(notes_arrays, beats, cfg);
+    // Pistes percussion (drums, canal ≠ 9 — ex. « Percus » canal 1) :
+    // leurs notes sont redirigées vers le canal drums natif 9 (le kit
+    // sonne quel que soit le canal de saisie — le PianoRoll, lui, garde
+    // le canal de la piste).
+    for n in notes.iter_mut() {
+        if let Some(t) = cfg.tracks.iter().find(|t| t.channel == n.channel) {
+            if t.drums && n.channel != CH_DRUMS {
+                n.channel = CH_DRUMS;
+            }
+        }
+    }
     for n in &notes {
         let start_tick = (n.start_time * tpb as f64).round() as u32;
         let end_tick = ((n.start_time + n.duration) * tpb as f64).round() as u32;
@@ -521,6 +536,10 @@ pub fn generate_notes(
     let str_cfg = cfg.tracks.iter().find(|t| t.channel == CH_STR);
     let drums_cfg = cfg.tracks.iter().find(|t| t.channel == CH_DRUMS);
     let acc_cfg = cfg.tracks.iter().find(|t| t.channel == CH_ACC);
+    // Piste PERCUS : toute piste percussion (drums) sur un canal ≠ 9 (ex.
+    // « Percus » canal 1 de coolre.json) — générée automatiquement comme la
+    // drums reggae (cycle de 8 mesures, ternaire/binaire).
+    let percus_cfg = cfg.tracks.iter().find(|t| t.drums && t.channel != CH_DRUMS);
 
     // Canal ABSENT de la config = piste supprimée côté utilisateur → MUET.
     // (map_or(true) : absence = muet. L'ancien map_or(false) laissait jouer
@@ -531,12 +550,15 @@ pub fn generate_notes(
     let str_mute = str_cfg.map_or(true, |t| t.mute);
     let drums_mute = drums_cfg.map_or(true, |t| t.mute);
     let acc_mute = acc_cfg.map_or(true, |t| t.mute);
+    let percus_mute = percus_cfg.map_or(true, |t| t.mute);
 
     let lead_vol = lead_cfg.map_or(80, |t| t.volume);
     let bass_vol = bass_cfg.map_or(90, |t| t.volume);
     let str_vol = str_cfg.map_or(60, |t| t.volume);
     let drums_vol = drums_cfg.map_or(100, |t| t.volume);
     let acc_vol = acc_cfg.map_or(70, |t| t.volume);
+    let percus_vol = percus_cfg.map_or(80, |t| t.volume);
+    let percus_ch = percus_cfg.map_or(CH_DRUMS, |t| t.channel);
 
     let mut out: Vec<CustomNote> = Vec::new();
     let mut abs_beats = 0.0f64;   // Position absolue en beats
@@ -956,6 +978,33 @@ pub fn generate_notes(
                         channel: CH_DRUMS, start_time: start,
                         pitch: pp, duration: pd as f64 / sub,
                         velocity: sc(dv, pv.saturating_add_signed(vd)),
+                    });
+                }
+            }
+        }
+
+        // ── PERCUS — piste percussion (drums sur un canal ≠ 9, ex.
+        // « Percus » canal 1 de coolre.json) : générée par seed, mesure par
+        // mesure, comme la drums reggae — cycle de 8 mesures en ternaire ou
+        // binaire (bongos, congas, cabasa, cowbell, vibraslap, agogo — le
+        // pattern de référence créé par Eric dans coolre.json), allégée
+        // pendant les FILLS/BREATH, humanisée par le jitter. Les notes
+        // gardent le canal de la piste (PianoRoll) ; le SMF les redirige
+        // vers le canal drums natif 9 (le kit sonne).
+        if !percus_mute && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+            let pvol = sc(percus_vol, 127);
+            let bpb = beats_per_bar as f64;
+            let mes_debut = (abs_beats / bpb).floor() * bpb;
+            let mes_abs = (mes_debut / bpb) as u32;
+            let hits = percus_hits(seed, host_seed, mes_abs, binaire);
+            for &(pt, pp, hv, hd) in &hits {
+                let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+                let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
+                if start < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: percus_ch, start_time: start,
+                        pitch: pp, duration: hd as f64 / sub,
+                        velocity: sc(pvol, hv.saturating_add_signed(vd)),
                     });
                 }
             }
@@ -1867,6 +1916,43 @@ mod tests {
         let smf = generate_click_smf(120, 4, 1.0, true, 3);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs[0], (15, 55, 127));
+    }
+
+    /// PERCUS : une piste percussion sur un canal ≠ 9 (ex. « Percus » canal
+    /// 1 de coolre.json) reçoit automatiquement les notes du générateur
+    /// percus — cycle de 8 mesures ternaire/binaire (bongos, congas,
+    /// cabasa, cowbell, vibraslap, agogo), comme la drums reggae. Le SMF
+    /// redirige ces notes vers le canal drums natif 9 (le kit sonne).
+    #[test]
+    fn percus_piste_automatique_sur_canal_drums_non_9() {
+        let cfg = RenderCfg {
+            tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(0),
+            tracks: vec![
+                TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 9, program: 1, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                // Piste PERCUS (comme coolre.json) : drums sur le canal 1.
+                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            ],
+        };
+        // 8 mesures de Cmaj (4 temps) = un cycle de percus complet.
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let percus: Vec<_> = out.iter().filter(|n| n.channel == 1).collect();
+        // Le cycle génère des percussions (la m2 est vide, les fills allégés).
+        assert!(percus.len() >= 5, "des coups de percus attendus, got {}", percus.len());
+        // Instrumentarium percus GM (56..=74) — jamais une note mélodique.
+        assert!(percus.iter().all(|n| (56..=74).contains(&n.pitch)), "pitchs percus GM");
+        // Le SMF redirige les notes de la piste drums vers le canal 9 :
+        // aucune note sur le canal 1, des notes percus sur le canal 9.
+        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let evs = parse_smf_notes(&smf);
+        assert!(evs.iter().all(|&(ch, _, _)| ch != 1),
+            "aucune note ne doit rester sur le canal percus 1 (redirigée vers 9)");
+        assert!(evs.iter().any(|&(ch, p, _)| ch == 9 && (56..=74).contains(&p)),
+            "des notes percus doivent sonner sur le canal drums 9");
     }
 
     // ── Mix main + clic (mode « clic dans le rendu ») ──
