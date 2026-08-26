@@ -138,6 +138,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | GET/POST | `/click` | Configuration / état du métronome |
 | POST | `/navig-click-start` / `/navig-click-stop` | Métronome en mode navigation |
 | POST | `/navig-play` | Lecture navigation (double canaux) |
+| GET | `/navig-last-wav` | Dernier WAV du mode séparé (main + clic mélangé) — extraction audio navigateur |
 | POST | `/navig-play-midi` / `/navig-stop-midi` | Lecture MIDI de toutes les pistes (`exclude_channel` = play-along REC, `rec_after_beats` = décompte intégré avant l'enregistrement) |
 | POST | `/save` · GET `/grilles` · GET/DELETE `/grilles/:name` | Persistance des grilles — `/grilles` = liste LÉGÈRE (métadonnées, sans le contenu) ; `/grilles/:name` = document complet (chargé au clic par le frontend) |
 
