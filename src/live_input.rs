@@ -247,6 +247,10 @@ pub struct LiveInputState {
     pub active: Mutex<Vec<u8>>,
     /// Connexion gardée vivante (si dropped → l'écoute s'arrête).
     _conn: Mutex<Option<MidiInputConnection<()>>>,
+    /// Lien MIDI volontairement coupé (bouton « disconnect » du mode Navig) :
+    /// l'écoute du clavier est fermée — le pianiste peut s'entraîner sur ses
+    /// propres sons (local control on) sans envoyer de données au PC.
+    pub connected: std::sync::atomic::AtomicBool,
     /// Écho des notes du pianiste vers la sortie MIDI (mode Navig ✨).
     pub echo: Mutex<EchoConfig>,
     /// État courant de la pédale de sustain (CC64) — relancé à l'activation
@@ -277,6 +281,7 @@ impl LiveInputState {
             device: Mutex::new(None),
             active: Mutex::new(Vec::new()),
             _conn: Mutex::new(None),
+            connected: std::sync::atomic::AtomicBool::new(true),
             echo: Mutex::new(EchoConfig::default()),
             sustain: std::sync::atomic::AtomicBool::new(false),
             rec: Arc::new(Mutex::new(None)),
@@ -468,6 +473,34 @@ pub fn start(shared: &Arc<LiveInputState>) {
             println!("🎹 Reconnaissance d'accords : écoute de « {} »", name);
         }
         Err(e) => eprintln!("⚠️ Connexion entrée MIDI échouée : {}", e),
+    }
+}
+
+/// Coupe ou rebranche le lien MIDI avec le clavier (bouton « disconnect /
+/// reconnect » du mode Navig).
+///
+/// - `connected = false` : ferme la connexion ENTRANTE (comme un débranche-
+///   ment physique du câble) — le callback ne tourne plus : plus de notes
+///   tenues, plus d'écho, plus d'insertion. Les notes restées tenues sont
+///   vidées et le sustain remis à zéro (aucune note ne « bloque »).
+/// - `connected = true` : rouvre l'écoute (auto-détection du clavier).
+pub fn set_connected(shared: &Arc<LiveInputState>, connected: bool) {
+    shared.connected.store(connected, std::sync::atomic::Ordering::Relaxed);
+    if connected {
+        let already = shared._conn.lock().unwrap().is_some();
+        if !already {
+            start(shared);
+        }
+    } else {
+        let mut conn = shared._conn.lock().unwrap();
+        if let Some(c) = conn.take() {
+            drop(c); // ferme la connexion midir → le callback MIDI IN s'arrête
+        }
+        drop(conn);
+        *shared.device.lock().unwrap() = None;
+        shared.active.lock().unwrap().clear();
+        shared.sustain.store(false, std::sync::atomic::Ordering::Relaxed);
+        println!("🔌 Lien MIDI clavier coupé (entraînement local control on)");
     }
 }
 

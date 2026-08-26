@@ -2448,10 +2448,30 @@ async fn samples_list() -> impl IntoResponse {
 /// GET /live-input — état de l'entrée MIDI live : le clavier écouté et les
 /// notes actuellement tenues (pitchs MIDI). Le frontend fait la
 /// reconnaissance d'accords avec son harmonie (QUALITY_INTERVALS).
+/// `connected` = le lien MIDI est actif (false = bouton disconnect du mode
+/// Navig : écoute fermée, entraînement en local control on).
 async fn live_input(State(s): State<AppState>) -> impl IntoResponse {
     let device = s.live_input.device.lock().unwrap().clone();
     let active = s.live_input.active.lock().unwrap().clone();
-    axum::Json(serde_json::json!({ "device": device, "active": active }))
+    let connected = s.live_input.connected.load(std::sync::atomic::Ordering::Relaxed);
+    axum::Json(serde_json::json!({ "device": device, "active": active, "connected": connected }))
+}
+
+/// POST /live-input-link — coupe ou rebranche la communication MIDI avec le
+/// clavier (bouton « disconnect/reconnect » du mode Navig) : comme un
+/// débranchement physique du câble. Le pianiste peut s'entraîner sur ses
+/// propres sons (local control on) sans envoyer de données au PC.
+#[derive(Deserialize)]
+struct LiveInputLinkReq {
+    /// Lien actif ? (true = reconnect, false = disconnect)
+    connected: bool,
+}
+
+async fn live_input_link(State(s): State<AppState>, Json(b): Json<LiveInputLinkReq>) -> impl IntoResponse {
+    live_input::set_connected(&s.live_input, b.connected);
+    let device = s.live_input.device.lock().unwrap().clone();
+    let connected = s.live_input.connected.load(std::sync::atomic::Ordering::Relaxed);
+    axum::Json(serde_json::json!({ "ok": true, "connected": connected, "device": device }))
 }
 
 /// POST /live-echo — écho des notes du pianiste vers la sortie MIDI avec le
@@ -3241,6 +3261,7 @@ fn build_app(state: AppState) -> Router {
         .route("/midi-ports", get(midi_ports))
         .route("/midi-port", post(midi_port))
         .route("/live-input", get(live_input))
+        .route("/live-input-link", post(live_input_link))
         .route("/live-echo", post(live_echo))
         .route("/vst3-presets", get(vst3_presets))
         .route("/soundfonts-list", get(soundfonts_list))
@@ -3940,6 +3961,36 @@ mod tests {
         assert_eq!(resp2.status(), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_file(dir.join(main_name));
         let _ = std::fs::remove_file(dir.join(click_name));
+    }
+
+    /// POST /live-input-link : coupe puis rebranche l'écoute du clavier —
+    /// le flag connected suit, les notes tenues sont vidées au disconnect.
+    #[tokio::test]
+    async fn api_live_input_link_coupe_et_rebranche() {
+        let state = test_state();
+        // Simule des notes tenues + un clavier détecté.
+        *state.live_input.active.lock().unwrap() = vec![60, 64, 67];
+        *state.live_input.device.lock().unwrap() = Some("Roland Digital Piano".to_string());
+        let app = build_app(state.clone());
+        // Disconnect → lien coupé, notes vidées, device null (comme débranché).
+        let (s, body) = req(&app, "POST", "/live-input-link", Some(serde_json::json!({ "connected": false }))).await;
+        assert_eq!(s, StatusCode::OK, "disconnect doit réussir : {body}");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["connected"], serde_json::Value::Bool(false));
+        assert!(j["device"].is_null(), "plus de clavier détecté : {body}");
+        assert!(state.live_input.active.lock().unwrap().is_empty(), "notes tenues vidées");
+        // Reconnect → le lien revient (device re-détecté s'il existe — en
+        // environnement de test sans port MIDI, device reste null mais le
+        // flag connected repasse à true, l'écoute se relance).
+        let (s, body) = req(&app, "POST", "/live-input-link", Some(serde_json::json!({ "connected": true }))).await;
+        assert_eq!(s, StatusCode::OK, "reconnect doit réussir : {body}");
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["connected"], serde_json::Value::Bool(true));
+        // GET /live-input reflète l'état.
+        let (s, body) = req(&app, "GET", "/live-input", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(j["connected"], serde_json::Value::Bool(true));
     }
 
     /// Les routes de lecture refusent une séquence vide (400) AVANT tout
