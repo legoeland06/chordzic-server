@@ -79,6 +79,11 @@ pub fn bass_clamp(n: u8) -> u8 {
 /// majeure (4 demi-tons).  Un accord augmenté (#5) n'est pas considéré
 /// mineur car sa tierce est majeure.
 ///
+/// Les intervalles sont calculés en **modulo 12** (pitch classes) : les
+/// notes réelles peuvent être à l'octave de la fondamentale (ex. basse E2
+/// = 28 et accord E3/G3/B3 = 40/43/47 pour Em) — la tierce mineure G
+/// (15 demi-tons → 3) est détectée quelle que soit l'octave.
+///
 /// # Paramètres
 /// - `midi_notes` : notes MIDI de l'accord (sans la basse) — au moins [root, ...]
 ///
@@ -94,12 +99,9 @@ pub fn is_minor(midi_notes: &[u8]) -> bool {
     let mut has_minor = false;
     let mut has_major = false;
     for &n in midi_notes {
-        // Intervalle en demi-tons depuis la fondamentale (wrap autour de l'octave)
-        let interval = if n >= root {
-            n - root
-        } else {
-            n + 12 - root
-        };
+        // Intervalle en demi-tons depuis la fondamentale (modulo 12 — les
+        // octaves ne comptent pas : basse en octave 2, accord en octave 3).
+        let interval = ((n as i16 - root as i16).rem_euclid(12)) as u8;
         match interval {
             3 => has_minor = true,  // tierce mineure
             4 => has_major = true,  // tierce majeure
@@ -661,6 +663,73 @@ pub fn generate_walking_line(
     out
 }
 
+/// Génère une ligne de walking bass couvrant `total_beats` TEMPS (une note
+/// par temps), quelle que soit la durée des accords : un accord de 2 temps
+/// (notation `2:Em`) reçoit 2 notes, un accord d'1 temps (`4:Em`) en reçoit
+/// 1, un run `2:Emx4` (8 temps) en reçoit 8.
+///
+/// Règle générale : la fondamentale est ancrée au premier temps, l'approche
+/// vers l'accord suivant au DERNIER temps, les temps intermédiaires sont
+/// des chord tones en mouvement conjoint (jamais deux fois la même note
+/// consécutive). C'est l'équivalent TEMPS de `generate_walking_line` — qui
+/// suppose des mesures complètes de 4 temps.
+///
+/// Quand `total_beats` est un multiple de 4, la sortie est EXACTEMENT celle
+/// de `generate_walking_line` (bars = total_beats / 4) : équivalence
+/// historique préservée pour les mesures complètes (et les runs qui en sont
+/// la somme, ex. `2:Emx4` = 8 temps = 2 mesures).
+pub fn generate_walking_line_beats(
+    chord_notes: &[u8],
+    next_root: u8,
+    total_beats: usize,
+    seed: u64,
+    minor: bool,
+    scale: Option<[bool; 12]>,
+) -> Vec<u8> {
+    let n = total_beats.max(1);
+    if n % 4 == 0 {
+        // Mesures complètes (ou somme de mesures) : comportement historique.
+        return generate_walking_line(chord_notes, next_root, n / 4, seed, minor, scale);
+    }
+    let root = chord_notes[0];
+    let mut tones = chord_tones(chord_notes, root);
+    if !tones.contains(&root) {
+        tones.push(root);
+        tones.sort();
+    }
+    // 1 temps : la fondamentale seule (pas la place de marcher).
+    if n == 1 {
+        return vec![root];
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(n);
+    let b1 = root;
+    out.push(b1);
+    if n == 2 {
+        // 2 temps : fondamentale puis approche vers l'accord suivant.
+        out.push(approach_note(next_root, seed, &tones, scale.as_ref(), Some(b1)));
+        return out;
+    }
+    let b2 = second_tone(&tones, seed, minor, root, b1);
+    out.push(b2);
+    if n == 3 {
+        out.push(approach_note(next_root, seed, &tones, scale.as_ref(), Some(b2)));
+        return out;
+    }
+    out.push(third_tone(&tones, seed.wrapping_add(7), b2, b1));
+    // Temps intermédiaires : chord tones en mouvement conjoint (jamais la
+    // même note deux fois de suite), comme les débuts de mesure internes de
+    // `generate_walking_line`.
+    let mut prev = *out.last().unwrap();
+    while out.len() < n - 1 {
+        let next = closest_tone(&tones, prev, &[prev]).unwrap_or(root);
+        out.push(next);
+        prev = next;
+    }
+    // Dernier temps : approche vers la fondamentale de l'accord suivant.
+    out.push(approach_note(next_root, seed, &tones, scale.as_ref(), Some(prev)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +755,21 @@ mod tests {
         assert!(!is_minor(&[]));
         // Une seule note → pas mineur (besoin d'au moins 2 pour comparer)
         assert!(!is_minor(&[48]));
+    }
+
+    #[test]
+    fn test_is_minor_octaves_reelles() {
+        // Octaves RÉELLES du frontend : basse en octave 2, accord en octave
+        // 3 (chordToNoteNames). Em = E2(28) + E3(40) G3(43) B3(47) : la tierce
+        // mineure G est à 15 demi-tons (modulo 12 → 3) — détectée malgré l'octave.
+        assert!(is_minor(&[28, 40, 43, 47]), "Em avec octaves réelles → mineur");
+        // Fm7 = F2(29) + Ab3(44) C3(48) Eb3(51) : tierce mineure à 15 → 3.
+        assert!(is_minor(&[29, 44, 48, 51]), "Fm7 avec octaves réelles → mineur");
+        // C majeur = C2(24) + C3(36) E3(40) G3(43) : tierce majeure à 16 → 4.
+        assert!(!is_minor(&[24, 36, 40, 43]), "C majeur avec octaves réelles → majeur");
+        // La septième SOUS la fondamentale (39 pour root 41) ne crée pas de
+        // fausse tierce : 10 demi-tons → 10 (ni 3 ni 4).
+        assert!(is_minor(&[41, 39, 44, 48, 51]), "Fm7 avec septième en dessous → mineur");
     }
 
     #[test]
@@ -906,6 +990,76 @@ mod tests {
                         bb[(n % 12) as usize],
                         "approche {n} hors gamme (seed={seed} bi={bi})"
                     );
+                }
+            }
+        }
+    }
+
+    // ── generate_walking_line_beats (durées ≠ 4 temps, ex. 2:Em) ──
+
+    #[test]
+    fn beats_multiple_de_4_identique_a_la_ligne_historique() {
+        // total_beats multiple de 4 → MÊME sortie que generate_walking_line
+        // (bars = total_beats/4) : équivalence préservée, plusieurs seeds.
+        let chord = [41u8, 44, 48, 51];
+        for seed in [0u64, 1, 7, 42, 99] {
+            for bars in [1usize, 2, 4] {
+                let a = generate_walking_line(&chord, 36, bars, seed, true, None);
+                let b = generate_walking_line_beats(&chord, 36, bars * 4, seed, true, None);
+                assert_eq!(a, b, "total_beats={} seed={seed} doit être identique", bars * 4);
+            }
+        }
+    }
+
+    #[test]
+    fn beats_2_temps_fondamentale_puis_approche() {
+        // 2:Em → 2 notes : fondamentale ancrée au temps 1, approche vers
+        // l'accord suivant au temps 2 (jamais la fondamentale elle-même).
+        let chord = [28u8, 40, 43, 47]; // Em : E2 + E3 G3 B3
+        for seed in 0..50u64 {
+            let line = generate_walking_line_beats(&chord, 24, 2, seed, true, None);
+            assert_eq!(line.len(), 2, "2 notes pour 2 temps (seed={seed})");
+            assert_eq!(line[0], 28, "fondamentale au temps 1 (seed={seed})");
+            assert!(line[1] >= crate::walking::MIN_NOTE && line[1] <= crate::walking::MAX_NOTE,
+                "tessiture (seed={seed})");
+        }
+    }
+
+    #[test]
+    fn beats_1_temps_fondamentale_seule() {
+        // 4:Em (1 temps) : une seule note, la fondamentale.
+        let chord = [28u8, 40, 43, 47];
+        assert_eq!(generate_walking_line_beats(&chord, 24, 1, 0, true, None), vec![28]);
+    }
+
+    #[test]
+    fn beats_run_2_temps_couvre_toute_la_duree() {
+        // 2:Emx4 = 8 temps : 8 notes, fondamentale au début, approche à la
+        // fin, toutes dans la tessiture.
+        let chord = [28u8, 40, 43, 47];
+        for seed in 0..30u64 {
+            let line = generate_walking_line_beats(&chord, 24, 8, seed, true, None);
+            assert_eq!(line.len(), 8, "8 notes pour 8 temps (seed={seed})");
+            assert_eq!(line[0], 28, "fondamentale au début du run (seed={seed})");
+            for &n in &line {
+                assert!(n >= crate::walking::MIN_NOTE && n <= crate::walking::MAX_NOTE,
+                    "note {n} hors tessiture (seed={seed})");
+            }
+        }
+    }
+
+    #[test]
+    fn beats_jamais_deux_notes_consecutives_identiques() {
+        // Sur les durées non multiples de 4 (2, 3, 5, 6, 7 temps), les chord
+        // tones en mouvement conjoint ne répètent jamais la même note deux
+        // fois de suite (l'APPROCHE finale peut la retomber — comportement
+        // historique sans gamme, on ne teste pas la dernière paire).
+        let chord = [28u8, 40, 43, 47];
+        for n in [3usize, 5, 6, 7] {
+            for seed in 0..100u64 {
+                let line = generate_walking_line_beats(&chord, 24, n, seed, true, None);
+                for w in line[..line.len() - 1].windows(2) {
+                    assert_ne!(w[0], w[1], "notes consécutives identiques (n={n} seed={seed})");
                 }
             }
         }

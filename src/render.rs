@@ -20,7 +20,7 @@
 use std::process::Command;
 use serde::Serialize;
 use crate::patterns::{jazz_hits, reggae_hits, sc};
-use crate::walking::{is_minor as is_minor_chord, generate_walking_line as walking_line_notes, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -662,29 +662,46 @@ pub fn generate_notes(
                     let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
                     chord_with_bass.push(bass_note);
                     chord_with_bass.extend_from_slice(chord);
-                    let line = walking_line_notes(
-                        &chord_with_bass,
-                        next_root, run, seed,
-                        is_minor_chord(&[bass_note, chord[0]]),
-                        scale,
-                    );
-                    seed = seed.wrapping_add(run as u64);
 
                     let total_run_beats: f64 = (ci..ci + run)
                         .map(|k| beats.get(k).copied().unwrap_or(4.0))
                         .sum();
+                    // La ligne couvre le nombre TOTAL de TEMPS du run (une
+                    // note par temps), pas run × 4 : un accord de 2 temps
+                    // (2:Em) génère 2 notes, d'1 temps (4:Em) 1 note — plus
+                    // de notes débordant sur l'accord suivant (bug « deux
+                    // notes superposées »). Les mesures complètes (et les
+                    // runs qui en sont la somme, ex. 2:Emx4 = 8 temps)
+                    // gardent EXACTEMENT le comportement historique.
+                    let n_beats = (total_run_beats.round() as usize).max(1);
+                    let line = walking_line_notes_beats(
+                        &chord_with_bass,
+                        next_root, n_beats, seed,
+                        is_minor_chord(notes),
+                        scale,
+                    );
+                    seed = seed.wrapping_add(run as u64);
+
+                    // Index de l'entrée (accord) du run contenant chaque
+                    // note — cumuls des durées (4, 2 ou 1 temps).
+                    let mut cum: Vec<f64> = Vec::with_capacity(run + 1);
+                    let mut acc = 0.0f64;
+                    cum.push(0.0);
+                    for k in 0..run {
+                        acc += beats.get(ci + k).copied().unwrap_or(4.0);
+                        cum.push(acc);
+                    }
+                    let entry_of = |bi: usize| -> usize {
+                        let t = bi as f64 + 0.5;
+                        (0..run).find(|&k| t >= cum[k] && t < cum[k + 1]).unwrap_or(run - 1)
+                    };
+
                     for (bi, &bn) in line.iter().enumerate() {
-                        // GÉNÉRATEUR-HÔTE (basse) : les événements de la
-                        // mesure courante du run — la basse SE POSE pendant
-                        // les FILLS (fondamentale tenue, pendant la descente
-                        // de la drums et la respiration du piano), s'ALLÈGE
-                        // sur les BREATH (temps 1 et 3), attaque franche au
-                        // temps 1 des débuts de phrase.
-                        let m_run = bi / 4;
+                        // Mesure musicale (4 temps) de la note — pour le
+                        // générateur-hôte et les ghost notes.
+                        let mesure = bi - bi % 4;
                         let mes_abs = ((abs_beats
-                            + (0..m_run)
-                                .map(|k| beats.get(ci + k).copied().unwrap_or(4.0))
-                                .sum::<f64>())
+                            + mesure as f64)
                             / beats_per_bar as f64)
                             .floor() as u32;
                         let ev = crate::host::host_events(host_seed, mes_abs);
@@ -694,6 +711,7 @@ pub fn generate_notes(
                         if ev.breath && (bi % 4 == 1 || bi % 4 == 3) {
                             continue; // breath : temps 1 et 3 seulement
                         }
+                        let m_run = entry_of(bi);
                         let chord_bc = beats.get(ci + m_run).copied().unwrap_or(4.0);
                         let dur = if ev.fill {
                             chord_bc // fondamentale tenue sur toute la mesure
@@ -702,7 +720,7 @@ pub fn generate_notes(
                         } else if bi % 4 == 3 {
                             // Dernière note de chaque mesure : tient jusqu'au
                             // temps 1 de la mesure suivante (SMF historique).
-                            (beats.get(ci + bi / 4).copied().unwrap_or(4.0) - 3.0).max(0.0)
+                            1.0f64.min(total_run_beats - bi as f64).max(0.0)
                         } else {
                             short
                         };
@@ -729,7 +747,6 @@ pub fn generate_notes(
                         // commence pile à la fin de la note. Pas de
                         // chevauchement, contraste accentué. INACTIVE
                         // pendant les FILLS/BREATH (la basse se pose).
-                        let mesure = bi - bi % 4;
                         if !ev.fill
                             && !ev.breath
                             && (mesure / 4) % 2 == 1
@@ -790,9 +807,16 @@ pub fn generate_notes(
                     let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
                     chord_with_bass.push(bass_note);
                     chord_with_bass.extend_from_slice(chord);
-                    let line = walking_line_notes(
-                        &chord_with_bass, next_root, run, seed,
-                        is_minor_chord(&[bass_note, chord[0]]), scale,
+                    // Ligne couvrant le nombre TOTAL de temps du run (une
+                    // note par temps) — comme la walking classique, les
+                    // accords courts (2:Em) ne débordent pas sur la suite.
+                    let total_run_beats: f64 = (ci..ci + run)
+                        .map(|k| beats.get(k).copied().unwrap_or(4.0))
+                        .sum();
+                    let n_beats = (total_run_beats.round() as usize).max(1);
+                    let line = walking_line_notes_beats(
+                        &chord_with_bass, next_root, n_beats, seed,
+                        is_minor_chord(notes), scale,
                     );
                     seed = seed.wrapping_add(run as u64);
                     let bpb = beats_per_bar as f64;
@@ -801,10 +825,17 @@ pub fn generate_notes(
                             + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
                         let mes_abs = (mes_debut / bpb).floor() as u32;
                         let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
+                        // Début de l'entrée m dans le run (en temps) — sert
+                        // à indexer la ligne (t_idx = base + bi).
+                        let base = mes_debut - abs_beats;
                         let positions = reggae_bass_rythme(seed, mes_abs, binaire);
                         for i in 0..positions.len() {
                             let (pt, pd) = positions[i];
-                            let start = mes_debut + pt as f64 / sub;
+                            let pt_f = pt as f64 / sub;
+                            if pt_f >= chord_bc {
+                                continue; // pas de note au-delà de la durée de l'entrée
+                            }
+                            let start = mes_debut + pt_f;
                             // Legato : la durée ne dépasse ni le prochain coup
                             // du rythme (enchaînement sans chevauchement) ni la
                             // fin de l'accord — les notes tenues 1 temps (drop)
@@ -815,7 +846,7 @@ pub fn generate_notes(
                             let dur = (pd as f64 / sub).min(next - start);
                             if dur > 0.0 {
                                 let bi = (pt / sub_u8) as usize;
-                                let note = line.get(m * 4 + bi).copied().unwrap_or(bass_note);
+                                let note = line.get(base as usize + bi).copied().unwrap_or(bass_note);
                                 out.push(CustomNote {
                                     channel: CH_BASS, start_time: start,
                                     pitch: note, duration: dur, velocity: bv,
@@ -1993,6 +2024,101 @@ mod tests_courtes {
         // Les 4 notes sont espacées d'1 temps
         for (i, n) in basses.iter().enumerate() {
             assert!((n.start_time - i as f64).abs() < 1e-9);
+        }
+    }
+
+    /// Walking bass sur accords à 2 TEMPS (2:Em 2:C) : la ligne doit
+    /// couvrir la durée RÉELLE du run (2 notes par accord de 2 temps) —
+    /// AUCUNE note ne doit déborder sur l'accord suivant (bug « deux notes
+    /// superposées » : l'ancien code générait 4 notes par accord quelle que
+    /// soit sa durée).
+    #[test]
+    fn walking_accord_2_temps_pas_de_superposition() {
+        let cfg = cfg_test(); // walking: true
+        // Em (E2=28 + E3 G3 B3) puis C (C2=24 + C3 E3 G3) — 2 temps chacun.
+        let notes_arrays = vec![
+            vec![28, 40, 43, 47],
+            vec![24, 36, 40, 43],
+        ];
+        let beats = vec![2.0, 2.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        // 2 notes par accord = 4 notes de basse (pas de dead : 1re mesure
+        // d'un run de 1 accord).
+        assert_eq!(basses.len(), 4, "2 notes par accord de 2 temps, got {}", basses.len());
+        // Positions : 0, 1 (Em) puis 2, 3 (C) — une note par temps.
+        let mut starts: Vec<f64> = basses.iter().map(|n| n.start_time).collect();
+        starts.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (i, s) in starts.iter().enumerate() {
+            assert!((s - i as f64).abs() < 1e-9, "note {i} à la position {s}");
+        }
+        assert_eq!(basses[0].pitch, 28, "fondamentale Em au temps 1");
+        // Aucune superposition : chaque note finit avant (ou pile à) la suivante.
+        for (i, n) in basses.iter().enumerate() {
+            for m in basses.iter().skip(i + 1) {
+                assert!(n.start_time + n.duration <= m.start_time + 1e-6
+                    || m.start_time + m.duration <= n.start_time + 1e-6,
+                    "superposition : note {i} chevauche une autre");
+            }
+        }
+        // Aucune note ne déborde de la grille (4 temps au total).
+        assert!(out.iter().all(|n| n.start_time + n.duration <= 4.0 + 1e-6),
+            "aucune note ne doit déborder de la grille");
+    }
+
+    /// Walking bass sur un RUN d'accords de 2 temps (2:Emx4 = 8 temps) :
+    /// la ligne couvre les 8 temps (fondamentale au début, approche à la
+    /// fin), aucune note ne déborde ni ne chevauche.
+    #[test]
+    fn walking_run_2_temps_multiplie_sans_superposition() {
+        let cfg = cfg_test(); // walking: true
+        // 4 × Em (E2=28 + E3 G3 B3) — 2 temps chacun = 8 temps au total.
+        let notes_arrays = vec![vec![28, 40, 43, 47]; 4];
+        let beats = vec![2.0; 4];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        let is_dead = |n: &&CustomNote| (n.duration - DEAD_NOTE_DURATION).abs() < 1e-9;
+        let walking: Vec<_> = basses.iter().filter(|n| !is_dead(n)).collect();
+        // 8 temps = 8 notes de walking (une par temps) + éventuellement 1 ghost
+        // (mesure 2 du run : une mesure sur deux).
+        assert_eq!(walking.len(), 8, "8 notes pour 8 temps, got {}", walking.len());
+        assert_eq!(walking[0].pitch, 28, "fondamentale ancrée au début du run");
+        // Aucune superposition, aucune note hors de la grille (8 temps).
+        let mut sorted: Vec<_> = walking.iter().collect();
+        sorted.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap());
+        for w in sorted.windows(2) {
+            assert!(w[0].start_time + w[0].duration <= w[1].start_time + 1e-6,
+                "legato sans chevauchement");
+        }
+        for n in &walking {
+            assert!(n.start_time + n.duration <= 8.0 + 1e-6,
+                "note à {} ne doit pas déborder de la grille", n.start_time);
+            assert!(n.pitch >= 22 && n.pitch <= 42, "tessiture basse");
+        }
+    }
+
+    /// Walking bass sur un accord d'1 TEMPS (4:Em) : une seule note, la
+    /// fondamentale — aucun débordement sur l'accord suivant.
+    #[test]
+    fn walking_accord_1_temps_fondamentale_seule() {
+        let cfg = cfg_test(); // walking: true
+        // 4:Em (1 temps) puis 4:C (1 temps).
+        let notes_arrays = vec![
+            vec![28, 40, 43, 47],
+            vec![24, 36, 40, 43],
+        ];
+        let beats = vec![1.0, 1.0];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
+        // 1 note par accord (pas de dead : 1re mesure d'un run de 1).
+        assert_eq!(basses.len(), 2, "1 note par accord d'1 temps, got {}", basses.len());
+        assert_eq!(basses[0].pitch, 28, "fondamentale Em");
+        assert_eq!(basses[1].pitch, 24, "fondamentale C");
+        assert!((basses[0].start_time - 0.0).abs() < 1e-9);
+        assert!((basses[1].start_time - 1.0).abs() < 1e-9);
+        for n in &basses {
+            assert!(n.start_time + n.duration <= 2.0 + 1e-6,
+                "pas de débordement (note à {})", n.start_time);
         }
     }
 
