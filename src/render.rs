@@ -148,7 +148,8 @@ impl Default for RenderCfg {
                 // PERCUS : piste drums sur un canal ≠ 9 — générée
                 // automatiquement en reggae/jazz (cycle de 8 mesures
                 // ternaire/binaire, bongos/congas/cabasa/cowbell/vibraslap).
-                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                // Volume aligné sur la basse (70).
+                TrackCfg { channel: 1, program: 0, volume: 70, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         }
     }
