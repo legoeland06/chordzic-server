@@ -2405,6 +2405,40 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
 
 // ─── Main ───────────────────────────────────────────────────────────────
 
+/// GET /navig-last-wav — dernier rendu du mode séparé (cache double canaux
+/// de `/navig-play`) : WAV principal + clic mélangé au volume courant.
+/// Utilisé par l'extraction audio du frontend (« Extraire le WAV » du mode
+/// Navig) quand la lecture est passée par le serveur (pas de buffer dans le
+/// navigateur — bug « Aucun WAV à extraire »).
+async fn navig_last_wav(State(s): State<AppState>) -> impl IntoResponse {
+    let cache = s.rendered_dual.lock().unwrap().clone();
+    let (mp, cp, _) = match cache {
+        Some(v) => v,
+        None => {
+            return (StatusCode::NOT_FOUND, "Aucun rendu séparé en cache").into_response()
+        }
+    };
+    let main_wav = match std::fs::read(&mp) {
+        Ok(b) => b,
+        Err(_) => {
+            return (StatusCode::NOT_FOUND, "Fichier du rendu introuvable").into_response()
+        }
+    };
+    // Clic mélangé au volume courant (0 = muet → main pur) — le fichier
+    // extrait reflète ce qui sort de l'appareil.
+    let mut wav = main_wav.clone();
+    let click_wav = std::fs::read(&cp).unwrap_or_default();
+    if !click_wav.is_empty() {
+        let gain = (click::load(&s.click).volume as f32 / 100.0) * 1.0;
+        if let Ok(mixed) = render::mix_wavs(&main_wav, &click_wav, gain) {
+            wav = mixed;
+        }
+    }
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("Content-Type", "audio/wav".parse().unwrap());
+    (StatusCode::OK, headers, wav).into_response()
+}
+
 /// Liste des samples disponibles (boucle sample du mode Navig).
 async fn samples_list() -> impl IntoResponse {
     let data = samples::get_available();
@@ -3223,6 +3257,7 @@ fn build_app(state: AppState) -> Router {
         .route("/navig-click-start", post(navig_click_start))
         .route("/navig-click-stop", post(navig_click_stop))
         .route("/navig-play", post(navig_play))
+        .route("/navig-last-wav", get(navig_last_wav))
         .route("/navig-play-midi", post(navig_play_midi))
         .route("/navig-stop-midi", post(navig_stop_midi))
         .route("/save", post(grilles::save_grille))
@@ -3838,6 +3873,73 @@ mod tests {
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         (status, String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// GET /navig-last-wav : renvoie le dernier rendu du mode séparé
+    /// (cache double canaux) — l'extraction audio marche après une lecture
+    /// serveur (bug « Aucun WAV à extraire »). Volume clic 0 → main pur.
+    #[tokio::test]
+    async fn api_navig_last_wav_retourne_le_dernier_rendu_separe() {
+        let state = test_state();
+        let dir = std::env::temp_dir().join("chordj_rendered");
+        let _ = std::fs::create_dir_all(&dir);
+        // Mini WAV de silence (1 s, 8000 Hz mono) — suffisant pour vérifier
+        // le téléchargement (RIFF) et le mixage avec le clic.
+        let wav_bytes = {
+            let spec = hound::WavSpec {
+                channels: 1, sample_rate: 8000, bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut buf = Vec::new();
+            {
+                let mut w = hound::WavWriter::new(std::io::Cursor::new(&mut buf), spec).unwrap();
+                for _ in 0..8000 {
+                    w.write_sample::<i16>(0i16).unwrap();
+                }
+                w.finalize().unwrap();
+            }
+            buf
+        };
+        let main_name = "test_last_main.wav";
+        let click_name = "test_last_click.wav";
+        std::fs::write(dir.join(main_name), &wav_bytes).unwrap();
+        std::fs::write(dir.join(click_name), &wav_bytes).unwrap();
+        *state.rendered_dual.lock().unwrap() = Some((
+            dir.join(main_name).to_str().unwrap().to_string(),
+            dir.join(click_name).to_str().unwrap().to_string(),
+            1.0,
+        ));
+        let app = build_app(state);
+        let resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/navig-last-wav")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "le cache doit fournir le WAV");
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(bytes.starts_with(b"RIFF"), "réponse WAV attendue");
+        // Sans cache → 404 propre.
+        let app2 = build_app(test_state());
+        let resp2 = app2
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/navig-last-wav")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::NOT_FOUND);
+        let _ = std::fs::remove_file(dir.join(main_name));
+        let _ = std::fs::remove_file(dir.join(click_name));
     }
 
     /// Les routes de lecture refusent une séquence vide (400) AVANT tout
