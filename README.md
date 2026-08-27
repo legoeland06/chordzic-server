@@ -192,15 +192,16 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-200 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+201 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
 seed, basse reggae (ligne walking + rythme ternaire/binaire + legato),
 comping piano (positions, espacement, règle du changement D'ACCORD,
 respiration pendant les fills, nappes tenues préservées), pompe lead
-reggae (3e triolet / contretemps), appuis Lead/Accent (1 mesure sur 8
-« sur le temps », espacement ≥ 2 mesures), seed musical (aléatoire vs
+reggae (3e triolet / contretemps, **transposée une octave plus bas en
+binaire ET ternaire**), appuis Lead/Accent (1 mesure sur 8 « sur le
+temps », espacement ≥ 2 mesures), seed musical (aléatoire vs
 déterministe), ticks SMF, entrée live (ordre D'ARRIVÉE), écho MIDI,
 program change, enregistrement MIDI, TTS (serveur Piper factice), presets
 Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
