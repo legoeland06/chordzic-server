@@ -783,8 +783,8 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
             render::TrackCfg { channel: 9, program: 1, volume: 90, mute: !b.drums, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
             render::TrackCfg { channel: 4, program: 2, volume: 50, mute: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
             // PERCUS : piste drums canal ≠ 9 — générée en reggae/jazz
-            // (volume aligné sur la basse, 70).
-            render::TrackCfg { channel: 1, program: 0, volume: 70, mute: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: true },
+            // (volume 80 — vélocité globale doublée au rendu).
+            render::TrackCfg { channel: 1, program: 0, volume: 80, mute: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: true },
         ]
     };
 

@@ -149,7 +149,7 @@ impl Default for RenderCfg {
                 // automatiquement en reggae/jazz (cycle de 8 mesures
                 // ternaire/binaire, bongos/congas/cabasa/cowbell/vibraslap).
                 // Volume aligné sur la basse (70).
-                TrackCfg { channel: 1, program: 0, volume: 70, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         }
     }
@@ -1059,7 +1059,9 @@ pub fn generate_notes(
                     out.push(CustomNote {
                         channel: percus_ch, start_time: start,
                         pitch: pp, duration: hd as f64 / sub,
-                        velocity: sc(pvol, hv.saturating_add_signed(vd)),
+                        // Vélocité globale DOUBLÉE (demande Eric : la percus
+                        // était trop discrète) — clampée à 127.
+                        velocity: (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
                     });
                 }
             }
