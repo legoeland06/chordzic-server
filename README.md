@@ -210,10 +210,11 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 - **v2.8.9 (27/08/2026)** — 🕸️ **Pré-écoute GraphChord** (frontend, aucun
   changement de code serveur) : la route `/play` sert la pré-écoute du
-  graphe d'accords — `seq` avec UNE ronde (4 temps, ex: `{"notes":
-  ["C4","E4","G4"],"beats":4}`) + `loop_enabled: true` = boucle [0, 4[
-  avec toute l'instrumentation dans le style courant (groove, signature,
-  walking, pistes) ; `/stop` coupe la boucle quand le survol se termine.
+  graphe d'accords — `seq` avec **4 MESURES du même accord** (4 × 4 temps,
+  ex: `[{"notes":["C4","E4","G4"],"beats":4}] × 4`) + `loop_enabled:
+  true` = boucle [0, 16[ avec toute l'instrumentation dans le style courant
+  (groove, signature, walking, pistes) ; `/stop` coupe la boucle quand le
+  survol se termine ou au rollDown.
 - **v2.8.8 (25/08/2026)** — 🎯 MODE LIVE = MÊME MOTEUR QUE LE NAVIG (Eric :
 « on dirait que le moteur de rendu n'est pas le même » — il avait raison) :
 la route /play (mode Live) utilisait `play_seq`, une ré-implémentation temps
