@@ -655,23 +655,30 @@ pub fn generate_notes(
                 }
             } else {
                 for b in 0..nq {
-                    // APPIU LEAD : un accord plaqué TENU 1 temps sur un
-                    // temps fort (t1 ou t3 selon le hash) — remplace la
+                    // APPIU LEAD : la Lead reste TOUJOURS en contretemps
+                    // (règle Eric) — sa version longue est posée au
+                    // CONTRETEMPS d'un temps fort (t1 ou t3 selon le hash),
+                    // tenue 1 DEMI-TEMPS (0.5) au lieu du staccato court
+                    // (l'Accent, lui, tient 1 temps plein). Remplace la
                     // pompe de ce temps. Jamais simultané avec l'appui
                     // Accent (un seul kind par mesure) ni trop proche
                     // (≥ 2 mesures entre deux appuis, règle Eric).
                     let beat_mes = ((abs_beats + b as f64) % beats_per_bar as f64) as u32;
                     let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
                     if appui_lead && gap_ok && beat_mes == appui_beat {
-                        let d = (1.0f64).min(bc - b as f64);
-                        for &n in chord {
-                            out.push(CustomNote {
-                                channel: CH_LEAD, start_time: abs_beats + b as f64,
-                                pitch: n, duration: d, velocity: lv,
-                            });
+                        let off = if reggae_pompe && !binaire { 2.0 / 3.0 } else { 0.5 };
+                        let d = (0.5f64).min(bc - b as f64 - off).max(0.0);
+                        if d > 0.0 {
+                            for &n in chord {
+                                out.push(CustomNote {
+                                    channel: CH_LEAD,
+                                    start_time: abs_beats + b as f64 + off,
+                                    pitch: n, duration: d, velocity: lv,
+                                });
+                            }
                         }
                         last_appui = Some(mes_cour);
-                        continue; // pas de pompe sur ce temps (l'appui tient)
+                        continue; // pas de pompe staccato sur ce temps
                     }
                     // Pompe : TERNAIRE reggae = 3e TRIOLET (t + 2/3, durée
                     // 1/12) ; BINAIRE reggae = contretemps 8ème (t + 0.5,
@@ -2740,21 +2747,16 @@ mod tests_courtes {
         let beats = vec![4.0; 8];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
 
-        // Lead : pompe sur le contretemps 8ème (pos % 1 ≈ 0.5), jamais 2/3.
-        // Les APPIUS d'arrangement (accords plaqués TENUS 1 temps) font
-        // exception : posés sur un temps fort (pos % 1 ≈ 0).
+        // Lead : pompe sur le contretemps 8ème (pos % 1 ≈ 0.5), jamais 2/3
+        // ni sur les temps — MÊME la version longue (appui, durée 0.5)
+        // reste en contretemps (règle Eric : la Lead ne quitte jamais le
+        // contretemps).
         let leads: Vec<_> = out.iter().filter(|n| n.channel == CH_LEAD).collect();
         assert!(!leads.is_empty());
         assert!(leads.iter().all(|n| {
-            if n.duration >= 0.9 {
-                // Appui tenu 1 temps : posé sur un temps entier.
-                let p = n.start_time % 1.0;
-                p.abs() < 1e-9 || (1.0 - p).abs() < 1e-9
-            } else {
-                let p = (n.start_time % 1.0).abs();
-                (p - 0.5).abs() < 1e-9
-            }
-        }), "pompe binaire au contretemps (t + 0.5), appuis sur les temps");
+            let p = (n.start_time % 1.0).abs();
+            (p - 0.5).abs() < 1e-9
+        }), "pompe binaire au contretemps (t + 0.5), appuis compris");
 
         // Drums : le drop kick+rim au temps 3 (2.0) de chaque mesure, et
         // AUCUN coup sur une position ternaire — distance CIRCULAIRE à la
@@ -2796,13 +2798,14 @@ mod tests_courtes {
             let notes_arrays = vec![vec![48, 60, 64, 67]; 32];
             let beats = vec![4.0; 32];
             let out = generate_notes(&notes_arrays, &beats, &cfg);
-            // Appuis : Lead (canal 0) ou Accent tenu (canal 4, temps 2 →
-            // pos % 4 ≈ 1) avec durée ≥ 0.9. (L'événement Accent « sur le
-            // temps » — pos % 4 ≈ 0 — n'est pas un appui : non contraint.)
+            // Appuis : Lead (canal 0, durée 0.5 — 1 demi-temps, contretemps)
+            // ou Accent tenu (canal 4, temps 2 → pos % 4 ≈ 1, durée 1.0).
+            // (L'événement Accent « sur le temps » — pos % 4 ≈ 0 — n'est
+            // pas un appui : non contraint.)
             let is_appui = |n: &&CustomNote| {
-                n.duration >= 0.9
-                    && (n.channel == CH_LEAD
-                        || (n.channel == CH_ACC && (n.start_time % 4.0 - 1.0).abs() < 1e-6))
+                (n.channel == CH_LEAD && n.duration >= 0.45)
+                    || (n.channel == CH_ACC && n.duration >= 0.9
+                        && (n.start_time % 4.0 - 1.0).abs() < 1e-6)
             };
             let mut appuis: Vec<f64> = out.iter().filter(is_appui).map(|n| n.start_time).collect();
             appuis.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -2870,7 +2873,7 @@ mod tests_courtes {
             let notes_arrays = vec![vec![48, 60, 64, 67]; 32];
             let beats = vec![4.0; 32];
             let out = generate_notes(&notes_arrays, &beats, &cfg);
-            lead |= out.iter().any(|n| n.channel == CH_LEAD && n.duration >= 0.9);
+            lead |= out.iter().any(|n| n.channel == CH_LEAD && n.duration >= 0.45);
             accent |= out.iter().any(|n| n.channel == CH_ACC && n.duration >= 0.9
                 && (n.start_time % 4.0 - 1.0).abs() < 1e-6);
             sur_temps |= out.iter().any(|n| n.channel == CH_ACC && n.duration >= 0.9
