@@ -113,7 +113,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | Méthode | Route | Description |
 |---------|-------|-------------|
 | GET | `/` | Page (frontend embarqué en standalone, sinon `static/index.html`) |
-| POST | `/play` | Lance la lecture d'une séquence d'accords |
+| POST | `/play` | Lance la lecture d'une séquence d'accords — `seq`/`sequence` (ChordEv) → `generate_notes` (moteur Navig complet : toute l'instrumentation + style contextuel). Sert aussi la **pré-écoute GraphChord** (survol > 4 s) : `seq` d'UNE ronde (4 temps) + `loop_enabled: true` = boucle ; `/stop` l'arrête |
 | POST | `/config` | Paramètres en temps réel |
 | POST | `/stop` | Arrête la lecture |
 | POST | `/note` | Note MIDI immédiate (canal, note, vélocité, durée) |
@@ -192,14 +192,15 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-180 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+200 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
 seed, basse reggae (ligne walking + rythme ternaire/binaire + legato),
 comping piano (positions, espacement, règle du changement D'ACCORD,
 respiration pendant les fills, nappes tenues préservées), pompe lead
-reggae (3e triolet / contretemps), seed musical (aléatoire vs
+reggae (3e triolet / contretemps), appuis Lead/Accent (1 mesure sur 8
+« sur le temps », espacement ≥ 2 mesures), seed musical (aléatoire vs
 déterministe), ticks SMF, entrée live (ordre D'ARRIVÉE), écho MIDI,
 program change, enregistrement MIDI, TTS (serveur Piper factice), presets
 Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
@@ -207,6 +208,12 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.9 (27/08/2026)** — 🕸️ **Pré-écoute GraphChord** (frontend, aucun
+  changement de code serveur) : la route `/play` sert la pré-écoute du
+  graphe d'accords — `seq` avec UNE ronde (4 temps, ex: `{"notes":
+  ["C4","E4","G4"],"beats":4}`) + `loop_enabled: true` = boucle [0, 4[
+  avec toute l'instrumentation dans le style courant (groove, signature,
+  walking, pistes) ; `/stop` coupe la boucle quand le survol se termine.
 - **v2.8.8 (25/08/2026)** — 🎯 MODE LIVE = MÊME MOTEUR QUE LE NAVIG (Eric :
 « on dirait que le moteur de rendu n'est pas le même » — il avait raison) :
 la route /play (mode Live) utilisait `play_seq`, une ré-implémentation temps
