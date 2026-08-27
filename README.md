@@ -208,6 +208,10 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.8.10 (27/08/2026)** — 🎹 **Pompe Lead REGGAE transposée une octave
+  plus bas** (binaire ET ternaire, demande Eric) : le skank descend dans le
+  registre grave, près de la basse. Les autres styles (rock…) gardent
+  l'octave d'origine. Notes déjà basses (< A1) non transposées.
 - **v2.8.9 (27/08/2026)** — 🕸️ **Pré-écoute GraphChord** (frontend, aucun
   changement de code serveur) : la route `/play` sert la pré-écoute du
   graphe d'accords — `seq` avec **4 MESURES du même accord** (4 × 4 temps,

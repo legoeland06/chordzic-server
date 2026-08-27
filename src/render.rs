@@ -646,10 +646,15 @@ pub fn generate_notes(
         if !lead_mute && cfg.pattern != "jazz" {
             let lv = sc(lead_vol, 127);
             let reggae_pompe = cfg.pattern == "reggae";
+            // REGGAE (binaire ET ternaire) : la pompe lead est transposée
+            // UNE OCTAVE PLUS BAS (demande Eric) — le skank descend dans le
+            // registre grave, comme la basse. Les notes déjà basses (< A1)
+            // restent telles quelles. Les autres styles gardent l'octave.
+            let lead_pitch = |n: u8| if reggae_pompe && n >= 33 { n - 12 } else { n };
             if short_chord {
                 for &n in chord {
                     out.push(CustomNote {
-                        channel: CH_LEAD, start_time: abs_beats, pitch: n,
+                        channel: CH_LEAD, start_time: abs_beats, pitch: lead_pitch(n),
                         duration: bc.min(0.25), velocity: lv,
                     });
                 }
@@ -673,7 +678,7 @@ pub fn generate_notes(
                                 out.push(CustomNote {
                                     channel: CH_LEAD,
                                     start_time: abs_beats + b as f64 + off,
-                                    pitch: n, duration: d, velocity: lv,
+                                    pitch: lead_pitch(n), duration: d, velocity: lv,
                                 });
                             }
                         }
@@ -693,7 +698,7 @@ pub fn generate_notes(
                     };
                     for &n in chord {
                         out.push(CustomNote {
-                            channel: CH_LEAD, start_time: start, pitch: n,
+                            channel: CH_LEAD, start_time: start, pitch: lead_pitch(n),
                             duration: dur, velocity: lv,
                         });
                     }
@@ -2622,6 +2627,49 @@ mod tests_courtes {
             "rock : contretemps 1/2");
         assert!(leads2.iter().all(|n| (n.duration - 0.25).abs() < 1e-9),
             "rock : durée 1/16");
+    }
+
+    /// REGGAE : la pompe lead est transposée UNE OCTAVE PLUS BAS (demande
+    /// Eric — binaire ET ternaire) ; les autres styles gardent l'octave.
+    #[test]
+    fn lead_pompe_reggae_transposee_une_octave_en_bas() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 2];
+        let beats = vec![4.0, 4.0];
+
+        // Ternaire (défaut) : toutes les notes lead = accord − 12
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let leads: Vec<_> = out.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(!leads.is_empty(), "la pompe lead reggae doit jouer");
+        let expected: Vec<u8> = vec![36, 48, 52, 55]; // 48/60/64/67 − 12
+        for n in &leads {
+            assert!(expected.contains(&n.pitch),
+                "ternaire : pitch {} devrait être un accord transposé ({:?})", n.pitch, expected);
+        }
+
+        // Binaire : idem
+        let mut cfg2 = cfg_test();
+        cfg2.pattern = "reggae".into();
+        cfg2.groove = "binaire".into();
+        let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
+        let leads2: Vec<_> = out2.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(!leads2.is_empty(), "la pompe lead reggae binaire doit jouer");
+        for n in &leads2 {
+            assert!(expected.contains(&n.pitch),
+                "binaire : pitch {} devrait être un accord transposé ({:?})", n.pitch, expected);
+        }
+
+        // ROCK : octave d'origine conservée
+        let cfg3 = cfg_test(); // rock
+        let out3 = generate_notes(&notes_arrays, &beats, &cfg3);
+        let leads3: Vec<_> = out3.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(!leads3.is_empty(), "la pompe lead rock doit jouer");
+        let original: Vec<u8> = vec![48, 60, 64, 67];
+        for n in &leads3 {
+            assert!(original.contains(&n.pitch),
+                "rock : pitch {} devrait rester dans l'octave d'origine ({:?})", n.pitch, original);
+        }
     }
 
     /// Basse REGGAE v2 : les NOTES viennent de la ligne de walking (accord
