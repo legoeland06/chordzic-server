@@ -582,6 +582,12 @@ pub fn generate_notes(
     let sub_u8: u8 = if binaire { 2 } else { 3 };
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
+    // APPIUS d'arrangement (pistes Lead/Accent) : un accord plaqué TENU
+    // 1 temps. Règle (Eric) : les appuis Lead et Accent ne doivent JAMAIS
+    // être simultanés ni trop proches — un seul kind par mesure (hash), et
+    // ≥ 2 mesures entre deux appuis émis. Mémoire de la dernière mesure
+    // où un appui a été émis.
+    let mut last_appui: Option<u32> = None;
     // Tonalité détectée sur la séquence entière (gammes majeures/mineures
     // scorées par les notes des accords) — les approches de la walking bass
     // deviennent DIATONIQUES (montées/descentes de gamme).
@@ -595,6 +601,29 @@ pub fn generate_notes(
         // un slot d'attaque pour que lead et drums ne soient pas muets.
         let slots = if bc > 0.0 && nq == 0 { 1 } else { nq };
         let short_chord = bc < 1.0;  // durées < 1 temps : traitement spécifique
+
+        // ── Plan d'arrangement de la mesure courante (déterministe) ──
+        // Les appuis Lead/Accent (accords plaqués TENUS 1 temps) sont tirés
+        // par MESURE via un hash stable : un SEUL kind possible par mesure
+        // (jamais Lead ET Accent simultanés — règle Eric) et l'espacement
+        // est contrôlé par `last_appui` (≥ 2 mesures entre deux appuis).
+        let mes_cour = (abs_beats / beats_per_bar as f64).floor() as u32;
+        let appui_hash = mix64(host_seed ^ (mes_cour as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let appui_kind: Option<bool> = if appui_hash % 100 < 18 {
+            Some(((appui_hash >> 8) & 1) == 1) // true = Lead, false = Accent
+        } else {
+            None
+        };
+        let appui_lead = appui_kind == Some(true);
+        let appui_acc = appui_kind == Some(false);
+        let gap_ok = last_appui.map_or(true, |m| mes_cour >= m + 2);
+        // Événement Accent « sur le temps » : un accord posé sur le temps 1
+        // (attaque de mesure) — au plus 1 mesure sur 8 (cycle de phrase,
+        // règle Eric). La position DANS le cycle est tirée par le hash de la
+        // PHRASE (stable : la même mesure de chaque cycle de 8).
+        let cycle = mes_cour / 8;
+        let cible = (mix64(host_seed ^ (cycle as u64).wrapping_mul(0x85EB_CA6B_2C4B_6A2F)) >> 16) % 8;
+        let acc_sur_temps = (mes_cour % 8) as u64 == cible;
 
         // Accord vide (silence) → skip sans générer de notes
         if notes.is_empty() {
@@ -626,6 +655,24 @@ pub fn generate_notes(
                 }
             } else {
                 for b in 0..nq {
+                    // APPIU LEAD : un accord plaqué TENU 1 temps sur un
+                    // temps fort (t1 ou t3 selon le hash) — remplace la
+                    // pompe de ce temps. Jamais simultané avec l'appui
+                    // Accent (un seul kind par mesure) ni trop proche
+                    // (≥ 2 mesures entre deux appuis, règle Eric).
+                    let beat_mes = ((abs_beats + b as f64) % beats_per_bar as f64) as u32;
+                    let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
+                    if appui_lead && gap_ok && beat_mes == appui_beat {
+                        let d = (1.0f64).min(bc - b as f64);
+                        for &n in chord {
+                            out.push(CustomNote {
+                                channel: CH_LEAD, start_time: abs_beats + b as f64,
+                                pitch: n, duration: d, velocity: lv,
+                            });
+                        }
+                        last_appui = Some(mes_cour);
+                        continue; // pas de pompe sur ce temps (l'appui tient)
+                    }
                     // Pompe : TERNAIRE reggae = 3e TRIOLET (t + 2/3, durée
                     // 1/12) ; BINAIRE reggae = contretemps 8ème (t + 0.5,
                     // durée 1/16) — le skank classique. Les autres styles
@@ -1140,10 +1187,33 @@ pub fn generate_notes(
             // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
             if !acc_mute && cfg.pattern != "jazz" && (b == 1 || b == 3) {
                 let av = sc(acc_vol, 127);
+                // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
+                // lieu du coup sec 1/8) — jamais simultané avec l'appui
+                // Lead (un seul kind par mesure) ni trop proche (≥ 2
+                // mesures entre deux appuis, règle Eric).
+                let tenu = appui_acc && gap_ok && bar_beat == 1;
+                if tenu {
+                    last_appui = Some(mes_cour);
+                }
+                let dur = if tenu { 1.0f64.min(bc - b as f64) } else { 0.125 };
                 for &n in chord {
                     out.push(CustomNote {
                         channel: CH_ACC, start_time: t0, pitch: n,
-                        duration: 0.125, velocity: av,
+                        duration: dur, velocity: av,
+                    });
+                }
+            }
+            // Événement Accent « sur le temps » : un accord posé sur le
+            // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
+            // de phrase, règle Eric). Indépendant des appuis (position
+            // différente : temps 1).
+            if !acc_mute && cfg.pattern != "jazz" && bar_beat == 0 && acc_sur_temps && !short_chord {
+                let av = sc(acc_vol, 127);
+                let dur = 1.0f64.min(bc);
+                for &n in chord {
+                    out.push(CustomNote {
+                        channel: CH_ACC, start_time: t0, pitch: n,
+                        duration: dur, velocity: av,
                     });
                 }
             }
@@ -2671,12 +2741,20 @@ mod tests_courtes {
         let out = generate_notes(&notes_arrays, &beats, &cfg);
 
         // Lead : pompe sur le contretemps 8ème (pos % 1 ≈ 0.5), jamais 2/3.
+        // Les APPIUS d'arrangement (accords plaqués TENUS 1 temps) font
+        // exception : posés sur un temps fort (pos % 1 ≈ 0).
         let leads: Vec<_> = out.iter().filter(|n| n.channel == CH_LEAD).collect();
         assert!(!leads.is_empty());
         assert!(leads.iter().all(|n| {
-            let p = (n.start_time % 1.0).abs();
-            (p - 0.5).abs() < 1e-9
-        }), "pompe binaire au contretemps (t + 0.5)");
+            if n.duration >= 0.9 {
+                // Appui tenu 1 temps : posé sur un temps entier.
+                let p = n.start_time % 1.0;
+                p.abs() < 1e-9 || (1.0 - p).abs() < 1e-9
+            } else {
+                let p = (n.start_time % 1.0).abs();
+                (p - 0.5).abs() < 1e-9
+            }
+        }), "pompe binaire au contretemps (t + 0.5), appuis sur les temps");
 
         // Drums : le drop kick+rim au temps 3 (2.0) de chaque mesure, et
         // AUCUN coup sur une position ternaire — distance CIRCULAIRE à la
@@ -2700,11 +2778,107 @@ mod tests_courtes {
         let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
         assert!(basses.iter().all(|n| sur_grille_8e(n.start_time)),
             "basse binaire sur la grille 8ème");
-
         // Accent 2&4 : inchangé (temps 2 et 4 = positions 1.0 et 3.0).
         let acc: Vec<_> = out.iter().filter(|n| n.channel == CH_ACC).collect();
         assert!(acc.iter().any(|n| (n.start_time % 4.0 - 1.0).abs() < 1e-6));
         assert!(acc.iter().any(|n| (n.start_time % 4.0 - 3.0).abs() < 1e-6));
+    }
+
+    /// Règle Eric : les appuis Lead/Accent (accords plaqués TENUS 1 temps)
+    /// ne doivent JAMAIS être simultanés ni trop proches — un seul kind par
+    /// mesure, ≥ 2 mesures (8 temps) entre deux appuis émis.
+    #[test]
+    fn appuis_lead_accent_jamais_simultanes_ni_proches() {
+        for seed in [0u64, 7, 42, 123] {
+            let mut cfg = cfg_test();
+            cfg.seed = Some(seed);
+            // 32 mesures de Cmaj (4 temps).
+            let notes_arrays = vec![vec![48, 60, 64, 67]; 32];
+            let beats = vec![4.0; 32];
+            let out = generate_notes(&notes_arrays, &beats, &cfg);
+            // Appuis : Lead (canal 0) ou Accent tenu (canal 4, temps 2 →
+            // pos % 4 ≈ 1) avec durée ≥ 0.9. (L'événement Accent « sur le
+            // temps » — pos % 4 ≈ 0 — n'est pas un appui : non contraint.)
+            let is_appui = |n: &&CustomNote| {
+                n.duration >= 0.9
+                    && (n.channel == CH_LEAD
+                        || (n.channel == CH_ACC && (n.start_time % 4.0 - 1.0).abs() < 1e-6))
+            };
+            let mut appuis: Vec<f64> = out.iter().filter(is_appui).map(|n| n.start_time).collect();
+            appuis.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            appuis.dedup(); // un accord plaqué = 3 notes au même temps
+            // Espacement : jamais deux appuis à moins de 8 temps (2 mesures)
+            // ni simultanés.
+            for w in appuis.windows(2) {
+                assert!(w[1] - w[0] >= 8.0 - 1e-6,
+                    "appuis trop proches (seed {seed}) : {} puis {}", w[0], w[1]);
+            }
+            // Jamais d'appui Lead ET Accent dans la même mesure.
+            for m in 0..32u32 {
+                let lo = m as f64 * 4.0;
+                let mut mes: Vec<f64> = out.iter().filter(is_appui)
+                    .filter(|n| n.start_time >= lo - 1e-6 && n.start_time < lo + 4.0 - 1e-6)
+                    .map(|n| n.start_time)
+                    .collect();
+                mes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                mes.dedup();
+                assert!(mes.len() <= 1, "un seul appui par mesure (seed {seed}, mes {m})");
+            }
+        }
+    }
+
+    /// Règle Eric : l'événement Accent « sur le temps » (accord posé sur
+    /// le temps 1, durée 1 temps) n'arrive pas plus d'1 fois toutes les
+    /// 8 mesures — au plus 1 par cycle de phrase.
+    #[test]
+    fn accent_sur_temps_max_1_par_8_mesures() {
+        for seed in [0u64, 7, 42, 123, 999] {
+            let mut cfg = cfg_test();
+            cfg.seed = Some(seed);
+            // 64 mesures = 8 cycles de 8.
+            let notes_arrays = vec![vec![48, 60, 64, 67]; 64];
+            let beats = vec![4.0; 64];
+            let out = generate_notes(&notes_arrays, &beats, &cfg);
+            // Événement « sur le temps » : canal 4, durée ≥ 0.9, pos % 4 ≈ 0.
+            let mut sur_temps: Vec<f64> = out.iter()
+                .filter(|n| n.channel == CH_ACC && n.duration >= 0.9 && (n.start_time % 4.0).abs() < 1e-6)
+                .map(|n| n.start_time)
+                .collect();
+            sur_temps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            sur_temps.dedup(); // un accord plaqué = 3 notes au même temps
+            assert!(!sur_temps.is_empty(), "l'événement doit arriver (seed {seed})");
+            // Au plus 1 par bloc de 8 mesures.
+            for cycle in 0..8u32 {
+                let lo = cycle as f64 * 32.0;
+                let n = sur_temps.iter().filter(|&&t| t >= lo - 1e-6 && t < lo + 32.0 - 1e-6).count();
+                assert!(n <= 1, "max 1 événement sur-temps par 8 mesures (seed {seed}, cycle {cycle}) : {n}");
+            }
+        }
+    }
+
+    /// Les trois événements d'arrangement existent : appui Lead, appui
+    /// Accent et événement Accent « sur le temps » apparaissent au fil des
+    /// seeds (la variété vient du hash de la mesure).
+    #[test]
+    fn appuis_et_sur_temps_apparaissent() {
+        let mut lead = false;
+        let mut accent = false;
+        let mut sur_temps = false;
+        for seed in 0..12u64 {
+            let mut cfg = cfg_test();
+            cfg.seed = Some(seed);
+            let notes_arrays = vec![vec![48, 60, 64, 67]; 32];
+            let beats = vec![4.0; 32];
+            let out = generate_notes(&notes_arrays, &beats, &cfg);
+            lead |= out.iter().any(|n| n.channel == CH_LEAD && n.duration >= 0.9);
+            accent |= out.iter().any(|n| n.channel == CH_ACC && n.duration >= 0.9
+                && (n.start_time % 4.0 - 1.0).abs() < 1e-6);
+            sur_temps |= out.iter().any(|n| n.channel == CH_ACC && n.duration >= 0.9
+                && (n.start_time % 4.0).abs() < 1e-6);
+        }
+        assert!(lead, "au moins un appui Lead sur les seeds testés");
+        assert!(accent, "au moins un appui Accent sur les seeds testés");
+        assert!(sur_temps, "au moins un événement Accent sur le temps");
     }
 
     /// Pattern REGGAE : les drums suivent la structure one-drop de
