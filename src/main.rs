@@ -2493,9 +2493,9 @@ struct LiveEchoReq {
 }
 
 /// POST /tts — synthèse vocale (Piper local) : le texte est envoyé au serveur
-/// Piper (127.0.0.1:5001 par défaut, surchargeable via l'env PIPER_URL) et le
-/// WAV est renvoyé au navigateur (même origine → pas de CORS). Utilisé par
-/// l'aide intégrée (lecture des rubriques à voix haute).
+/// Piper (127.0.0.1:5000 par défaut — service systemd ; surchargeable via
+/// l'env PIPER_URL) et le WAV est renvoyé au navigateur (même origine → pas de
+/// CORS). Utilisé par l'aide intégrée (lecture des rubriques à voix haute).
 #[derive(Deserialize)]
 struct TtsReq {
     text: String,
@@ -2523,7 +2523,7 @@ fn piper_synthesize(text: &str, url: &str) -> Result<Vec<u8>, String> {
 
 async fn tts(Json(b): Json<TtsReq>) -> impl IntoResponse {
     let url = std::env::var("PIPER_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:5001/synthesize".to_string());
+        .unwrap_or_else(|_| "http://127.0.0.1:5000/synthesize".to_string());
     let text = b.text;
     match tokio::task::spawn_blocking(move || piper_synthesize(&text, &url))
         .await
