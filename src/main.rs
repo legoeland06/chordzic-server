@@ -574,6 +574,12 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
 
     let do_loop = b.loop_enabled.unwrap_or(false);
 
+    // Un nouveau Play remplace TOUTE lecture en cours, y compris la lecture
+    // double canaux (mode clic « Sortie ») éventuellement lancée sur le PC —
+    // indispensable quand on déclenche depuis un autre appareil (sinon le
+    // résidu de l'ancienne boucle continue par-dessus).
+    click::stop_dual();
+
     // Déterminer la source des événements (seq ou sequence, pour compatibilité)
     let ev: &[ChordEv] = if !b.seq.is_empty() {
         &b.seq
@@ -727,6 +733,10 @@ async fn stop(State(s): State<AppState>) -> impl IntoResponse {
     // Invalide aussi les lectures midi_play_custom (mode Live unifié et
     // navig-play-midi) — un Stop doit tout couper instantanément.
     s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Coupe aussi la lecture double canaux (mode clic « Sortie », navig-play) :
+    // sinon une boucle lancée sur le PC continue de tourner par-dessus les
+    // arrêts/reprises venus d'un autre appareil (smartphone/tablette).
+    click::stop_dual();
     // État de reconnaissance d'accords remis à zéro : les notes encore
     // tenues (ou résiduelles) après l'arrêt ne doivent PAS déclencher
     // d'insertion automatique dans la grille (bug « le dernier accord
@@ -1668,6 +1678,8 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
     if ev.is_empty() && b.custom_notes.is_empty() {
         return (StatusCode::BAD_REQUEST, "Séquence vide — rien à jouer").into_response();
     }
+    // Un nouveau départ remplace toute lecture en cours (double canaux inclus).
+    click::stop_dual();
     let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
     apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
     let all_notes = build_all_notes(&b, &notes_arrays, &beats, &rcfg);
