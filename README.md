@@ -342,6 +342,12 @@ début de grille, sans les pianoNotes/tracks) + nouveau `GET /grilles/:name`
 de la liste. Nettoyage : suppression du code mort (`set_preset`/`Cmd::SetPreset`,
 `LiveSource::from_str` hors tests, `Engine::label`), modules de test `render.rs`
 mis sous `#[cfg(test)]`, 0 warning de compilation.
+- **v2.9.3 (01/09/2026)** — 🐛 Fix « Load charge … dans le champ texte » : la
+  liste légère n'expose plus le champ `input` (renommé `inputPreview`, tronqué
+  à 120 chars + « … ») — le frontend charge TOUJOURS le document complet via
+  `GET /grilles/:name` au clic (entrée légère détectée par `isLightEntry`).
+  🧪 Tests lecture audio : toutes les pistes jouent (render-notes + rendu WAV
+  complet, canal drums ≠ 9 redirigé vers 9 dans les SMF custom et fmt0).
 - **v2.7.5 (23/08/2026)** — 🐛 Repeat [L, R[ : le thread de lecture MIDI serveur
   bouclait déjà l'intervalle correctement (tests réels start_at avec L/R) —
   le correctif de cohérence (1er passage tronqué à R) était côté lecture Audio.

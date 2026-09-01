@@ -158,7 +158,10 @@ pub async fn list_grilles() -> impl IntoResponse {
             let tempo = obj.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
             let sig = obj.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let input = obj.get("input").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            // Début de grille pour l'aperçu de la liste (jamais le contenu complet)
+            // ⚠️ Jamais le vrai `input` ici : un aperçu tronqué à 120 chars
+            // avec ellipse « … » — le frontend charge le document COMPLET via
+            // GET /grilles/<nom> (bug « Load charge l'aperçu … dans le champ
+            // texte » : l'input tronqué remplaçait le contenu réel).
             let truncated: String = input.chars().take(120).collect();
             let input_preview = if input.chars().count() > 120 {
                 format!("{truncated}…")
@@ -171,7 +174,7 @@ pub async fn list_grilles() -> impl IntoResponse {
                 "name": name,
                 "tempo": tempo,
                 "sig": sig,
-                "input": input_preview,
+                "inputPreview": input_preview,
             }));
         }
     }
