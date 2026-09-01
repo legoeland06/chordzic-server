@@ -2080,6 +2080,82 @@ mod tests {
         let s: Vec<i16> = r.samples::<i16>().filter_map(|x| x.ok()).collect();
         assert_eq!(s[0], 100);
     }
+
+    /// SMF custom (PianoRoll) : TOUTE piste drums sur un canal ≠ 9 (ex.
+    /// « Percus » canal 1, kit drums canal 5) voit ses notes redirigées
+    /// vers le canal drums natif 9 — le kit sonne quel que soit le canal
+    /// de saisie. Une piste drums MUTÉE est silencieuse (notes filtrées).
+    #[test]
+    fn smf_custom_redirige_les_pistes_drums_vers_le_canal_9() {
+        let tracks = vec![
+            TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            TrackCfg { channel: 1, program: 0,  volume: 80, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            TrackCfg { channel: 5, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            TrackCfg { channel: 9, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+        ];
+        let notes = vec![
+            CustomNote { channel: 0, start_time: 0.0,  pitch: 60, duration: 2.0, velocity: 100 },
+            CustomNote { channel: 1, start_time: 0.0,  pitch: 64, duration: 0.5, velocity: 90 },
+            CustomNote { channel: 1, start_time: 0.5,  pitch: 67, duration: 0.5, velocity: 90 },
+            CustomNote { channel: 5, start_time: 1.0,  pitch: 72, duration: 0.5, velocity: 80 },
+        ];
+        let smf = generate_smf_from_custom(&notes, &tracks, 120);
+        let evs = parse_smf_notes(&smf);
+        // Aucune note ne reste sur les canaux drums de saisie (1, 5).
+        assert!(evs.iter().all(|&(ch, _, _)| ch != 1 && ch != 5),
+            "les notes drums (canaux 1/5) doivent être redirigées vers 9 : {evs:?}");
+        // Les notes drums (3 coups : 2 percus canal 1 + 1 kit canal 5)
+        // sonnent sur le canal 9.
+        let drums9: Vec<_> = evs.iter().filter(|&&(ch, _, _)| ch == 9).collect();
+        assert_eq!(drums9.len(), 3, "les 3 coups drums doivent sonner sur le canal 9");
+        let pitches9: std::collections::BTreeSet<u8> =
+            drums9.iter().map(|&&(_, p, _)| p).collect();
+        assert_eq!(pitches9, std::collections::BTreeSet::from([64, 67, 72]),
+            "tous les coups drums (percus + kit) doivent arriver sur le canal 9");
+        // La note mélodique (canal 0) reste sur son canal.
+        assert!(evs.iter().any(|&(ch, p, _)| ch == 0 && p == 60),
+            "la note lead canal 0 doit rester sur le canal 0");
+
+        // Piste drums MUTÉE : ses notes sont filtrées (silence).
+        let mut muted = tracks.clone();
+        muted[1].mute = true; // piste Percus canal 1 muette
+        let smf2 = generate_smf_from_custom(&notes, &muted, 120);
+        let evs2 = parse_smf_notes(&smf2);
+        assert!(!evs2.iter().any(|&(ch, p, _)| ch == 9 && p == 64),
+            "une piste drums muette ne doit pas sonner");
+    }
+
+    /// SMF classique (generate_smf_fmt0) : toute piste drums canal ≠ 9 de
+    /// la config (ex. piste « Percus » canal 1 ou kit canal 5) est
+    /// redirigée vers le canal 9 — aucune note drums hors canal 9 dans le
+    /// fichier final.
+    #[test]
+    fn smf_fmt0_redirige_toute_piste_drums_non_9() {
+        // RenderCfg construit à la main (cfg_test vit dans tests_courtes) :
+        // pattern reggae + une piste drums sur un canal arbitraire (5).
+        let mut cfg = RenderCfg {
+            tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
+            seed: Some(7),
+            tracks: vec![
+                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 5, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            ],
+        };
+        let _ = &mut cfg;
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let evs = parse_smf_notes(&smf);
+        // Aucune note sur le canal drums de saisie 5, des notes sur le 9.
+        assert!(evs.iter().all(|&(ch, _, _)| ch != 5),
+            "aucune note drums ne doit rester sur le canal 5 : {evs:?}");
+        assert!(evs.iter().any(|&(ch, _, _)| ch == 9),
+            "des notes drums doivent sonner sur le canal 9");
+    }
 }
 
 #[cfg(test)]

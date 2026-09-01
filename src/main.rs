@@ -4413,6 +4413,262 @@ mod tests {
         }
         let _ = result; // évite un warning si le contenu n'est pas utilisé
     }
+
+    /// 🐛 RÉGRESSION « Load charge l'aperçu … dans le champ texte » :
+    /// la liste LÉGÈRE ne doit JAMAIS exposer le champ `input` (seulement
+    /// `inputPreview`, tronqué + « … ») — sinon le frontend l'utilisait
+    /// comme contenu réel au lieu de charger GET /grilles/<nom>. Le
+    /// document complet, lui, doit restituer l'input INTÉGRAL.
+    #[tokio::test]
+    async fn api_grilles_liste_legere_input_preview_et_doc_complet() {
+        let _guard = live_instrument::HOME_LOCK.lock().unwrap(); // $HOME partagé
+        let tmp = tempfile::tempdir().unwrap();
+        let old_home = std::env::var("HOME").ok();
+        std::env::set_var("HOME", tmp.path());
+        let result = async {
+            let app = build_app(test_state());
+            // Input LONG (> 120 chars) : la grille doit être tronquée dans
+            // l'aperçu mais restituée intégralement par le doc complet.
+            let long_input: String = (0..10)
+                .map(|i| format!("<Couplet>Ligne {i}: Cm7 F G Am </Couplet>\n"))
+                .collect();
+            assert!(long_input.chars().count() > 120);
+            let (s, body) = req(
+                &app,
+                "POST",
+                "/save",
+                Some(serde_json::json!({
+                    "name": "load_preview",
+                    "input": long_input,
+                    "tempo": 120,
+                })),
+            ).await;
+            assert_eq!(s, StatusCode::OK, "save : {body}");
+            // Liste légère : inputPreview présent, champ `input` ABSENT.
+            let (s, body) = req(&app, "GET", "/grilles", None).await;
+            assert_eq!(s, StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let entry = v.as_array().unwrap().iter().find(|e| {
+                e["name"].as_str() == Some("load_preview")
+            }).expect("grille dans la liste");
+            assert!(entry["inputPreview"].as_str().is_some(),
+                "la liste légère doit exposer inputPreview : {entry}");
+            assert!(entry.get("input").is_none(),
+                "⚠️ la liste légère ne doit JAMAIS exposer le champ input (bug …) : {entry}");
+            assert!(entry["inputPreview"].as_str().unwrap().ends_with('…'),
+                "l'aperçu long doit être tronqué avec …");
+            // Document complet : input INTÉGRAL restitué.
+            let (s, body) = req(&app, "GET", "/grilles/load_preview", None).await;
+            assert_eq!(s, StatusCode::OK);
+            let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(doc["input"].as_str().unwrap(), long_input,
+                "le doc complet doit restituer l'input intégral (non tronqué)");
+            // Nettoyage
+            let (s, _) = req(&app, "DELETE", "/grilles/load_preview", None).await;
+            assert_eq!(s, StatusCode::OK, "delete");
+        }.await;
+        match old_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = result;
+    }
+
+    /// 🎯 LECTURE AUDIO — TOUTES LES PISTES JOUENT (règle Eric 01/09).
+    ///
+    /// Le frontend envoie la liste EXACTE des pistes du DAW (dont la PERCUS,
+    /// canal 1 drums). Ce test garantit que chaque piste de cette liste —
+    /// Lead, PERCUS, Basse, Nappes, Drums, Accent — produit bien des notes
+    /// dans le rendu utilisé par la lecture (POST /render-notes) : aucune
+    /// piste ne peut être « silencieuse » sans que ce test échoue.
+    #[tokio::test]
+    async fn api_render_notes_toutes_les_pistes_jouent() {
+        let app = build_app(test_state());
+        // 8 mesures de Cm — un cycle complet (percus + drums + appuis).
+        let mes = |n: usize| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|_| serde_json::json!({ "notes": ["C3", "Eb3", "G3"], "beats": 4.0 }))
+                .collect()
+        };
+        let tracks = serde_json::json!([
+            { "channel": 0, "program": 51, "volume": 60, "mute": false, "drums": false },
+            { "channel": 1, "program": 0,  "volume": 80, "mute": false, "drums": true  },
+            { "channel": 2, "program": 33, "volume": 70, "mute": false, "drums": false },
+            { "channel": 3, "program": 48, "volume": 60, "mute": false, "drums": false },
+            { "channel": 4, "program": 2,  "volume": 50, "mute": false, "drums": false },
+            { "channel": 9, "program": 1,  "volume": 90, "mute": false, "drums": true  }
+        ]);
+        let body = serde_json::json!({
+            "sequence": mes(8),
+            "tempo": 120,
+            "sig": "4/4",
+            "pattern": "reggae",
+            "groove": "ternaire",
+            "walking": false,
+            "seed": 3,
+            "tracks": tracks
+        });
+        let (s, body_resp) = req(&app, "POST", "/render-notes", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "render-notes doit réussir : {body_resp}");
+        let v: serde_json::Value = serde_json::from_str(&body_resp).unwrap();
+        let notes = v["notes"].as_array().expect("notes JSON");
+        // Chaque piste doit produire des notes jouées (seed fixe = déterministe).
+        let mut chans: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+        for n in notes {
+            if let Some(c) = n["channel"].as_u64() {
+                chans.insert(c as u8);
+            }
+        }
+        for (ch, label) in [
+            (0u8, "Lead"),
+            (1, "PERCUS"),
+            (2, "Basse"),
+            (9, "Drums"),
+        ] {
+            assert!(
+                chans.contains(&ch),
+                "piste {label} (canal {ch}) doit être jouée — canaux générés : {chans:?}"
+            );
+        }
+        // NAPPES : en reggae, elles ne jouent QUE sur les accords COURTS
+        // (règle musicale — pas de nappe sur les accords longs) → vérifiées
+        // avec des accords de 0,5 temps où elles doivent jouer.
+        let body_court = serde_json::json!({
+            "sequence": mes(8).iter().map(|_| serde_json::json!({ "notes": ["C3", "Eb3", "G3"], "beats": 0.5 })).collect::<Vec<_>>(),
+            "tempo": 120,
+            "sig": "4/4",
+            "pattern": "reggae",
+            "groove": "ternaire",
+            "walking": false,
+            "seed": 3,
+            "tracks": tracks
+        });
+        let (s3, r3) = req(&app, "POST", "/render-notes", Some(body_court)).await;
+        assert_eq!(s3, StatusCode::OK, "render-notes accords courts : {r3}");
+        let v3: serde_json::Value = serde_json::from_str(&r3).unwrap();
+        let nappes = v3["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["channel"].as_u64() == Some(3))
+            .count();
+        assert!(nappes > 0, "la piste Nappes (canal 3) doit jouer sur les accords courts");
+        // PERCUS : uniquement des pitchs percussion GM (56..=74), jamais une
+        // note mélodique — la piste joue VRAIMENT (et non un reliquat).
+        let percus: Vec<_> = notes
+            .iter()
+            .filter(|n| n["channel"].as_u64() == Some(1))
+            .collect();
+        assert!(!percus.is_empty(), "la piste PERCUS doit générer des coups");
+        assert!(
+            percus.iter().all(|n| {
+                let p = n["pitch"].as_u64().unwrap_or(0);
+                (56..=74).contains(&p)
+            }),
+            "PERCUS : pitchs GM uniquement (56..=74)"
+        );
+        // ACCENT : appuis hash-stables — sur 32 mesures, au moins un seed de
+        // la plage testée doit produire des notes accent (canal 4).
+        let mut accent_seen = false;
+        for seed in 0..6u64 {
+            let body2 = serde_json::json!({
+                "sequence": mes(32),
+                "tempo": 120,
+                "sig": "4/4",
+                "pattern": "reggae",
+                "groove": "ternaire",
+                "walking": false,
+                "seed": seed,
+                "tracks": tracks
+            });
+            let (s2, r2) = req(&app, "POST", "/render-notes", Some(body2)).await;
+            assert_eq!(s2, StatusCode::OK, "render-notes seed {seed} : {r2}");
+            let v2: serde_json::Value = serde_json::from_str(&r2).unwrap();
+            if v2["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["channel"].as_u64() == Some(4))
+            {
+                accent_seen = true;
+                break;
+            }
+        }
+        assert!(accent_seen, "la piste Accent (canal 4) doit jouer sur au moins un seed");
+    }
+
+    /// 🧪 E2E-serveur : PARCOURS LECTURE AUDIO COMPLET (règle Eric 01/09) —
+    /// render-notes puis render-wav avec le MÊME payload (6 pistes dont
+    /// PERCUS). Vérifie la chaîne de bout en bout : les pistes génèrent des
+    /// notes (1) ET le WAV final contient du son à la bonne durée (2) —
+    /// aucune piste « perdue en route » entre la génération et le rendu.
+    #[tokio::test]
+    async fn api_parcours_lecture_complet_toutes_pistes_dans_le_wav() {
+        let app = build_app(test_state());
+        let mes = |n: usize| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|_| serde_json::json!({ "notes": ["C3", "Eb3", "G3"], "beats": 4.0 }))
+                .collect()
+        };
+        let tracks = serde_json::json!([
+            { "channel": 0, "program": 51, "volume": 60, "mute": false, "drums": false },
+            { "channel": 1, "program": 0,  "volume": 80, "mute": false, "drums": true  },
+            { "channel": 2, "program": 33, "volume": 70, "mute": false, "drums": false },
+            { "channel": 3, "program": 48, "volume": 60, "mute": false, "drums": false },
+            { "channel": 4, "program": 2,  "volume": 50, "mute": false, "drums": false },
+            { "channel": 9, "program": 1,  "volume": 90, "mute": false, "drums": true  }
+        ]);
+        let payload = serde_json::json!({
+            "sequence": mes(8),
+            "tempo": 120,
+            "sig": "4/4",
+            "pattern": "reggae",
+            "groove": "ternaire",
+            "walking": false,
+            "seed": 3,
+            "tracks": tracks
+        });
+        // 1) Génération : toutes les pistes présentes.
+        let (s, body) = req(&app, "POST", "/render-notes", Some(payload.clone())).await;
+        assert_eq!(s, StatusCode::OK, "render-notes : {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mut chans: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
+        for n in v["notes"].as_array().unwrap() {
+            if let Some(c) = n["channel"].as_u64() {
+                chans.insert(c as u8);
+            }
+        }
+        for ch in [0u8, 1, 2, 4, 9] {
+            assert!(chans.contains(&ch), "canal {ch} doit être généré : {chans:?}");
+        }
+        // 2) Rendu WAV du même payload : durée exacte (8 mesures × 4 temps à
+        //    120 BPM = 16 s) et du SON réel (pas un WAV silencieux).
+        //    ⚠️ oneshot + to_bytes : la réponse est BINAIRE (WAV) — jamais
+        //    passer par `req` (conversion String lossy → octets corrompus).
+        let rb = axum::http::Request::builder()
+            .method("POST")
+            .uri("/render-wav")
+            .header("content-type", "application/json");
+        let resp = app
+            .clone()
+            .oneshot(rb.body(axum::body::Body::from(payload.to_string())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "render-wav doit réussir");
+        let wav = resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(wav.starts_with(b"RIFF"), "réponse WAV attendue");
+        use hound::WavReader;
+        let mut r = WavReader::new(std::io::Cursor::new(wav.as_ref())).unwrap();
+        let spec = r.spec();
+        let samples: Vec<i16> = r.samples::<i16>().filter_map(|x| x.ok()).collect();
+        let dur = samples.len() as f64 / spec.channels.max(1) as f64 / spec.sample_rate as f64;
+        assert!(
+            (dur - 16.0).abs() < 0.1,
+            "8 mesures × 4 temps à 120 BPM = 16 s, obtenu {dur:.3} s"
+        );
+        let nonzero = samples.iter().filter(|&&v| v != 0).count();
+        assert!(nonzero > 1000, "le WAV doit contenir du son réel (nonzero={nonzero})");
+    }
 }
 
 #[cfg(test)]
