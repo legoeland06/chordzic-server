@@ -1,0 +1,150 @@
+# chordZIC V2 — Guide de l'utilisateur
+
+**Transformez une grille d'accords en arrangement complet : lecture, pistes,
+export PDF / WAV / MIDI.**
+
+Ce guide s'adresse aux musiciens, pas aux développeurs. L'installation
+automatique et l'aide intégrée à l'application couvrent le reste.
+
+---
+
+## 1. Ce qu'il vous faut
+
+- Un PC **Windows 10 ou 11** (64 bits).
+- **Recommandé** : un clavier MIDI (clavier numérique avec prise MIDI/USB,
+  ex. Roland) pour les modes Live et Navig. L'application fonctionne aussi à la
+  souris et au clavier d'ordinateur.
+- Le pack chordZIC (fourni) contient **tout** : l'application, le moteur de
+  synthèse (FluidSynth) et la banque de sons (SoundFont). Aucune installation
+  supplémentaire n'est nécessaire.
+
+## 2. Installation et premier lancement
+
+1. Dézippez le pack `chordzic-windows-…` dans un dossier de votre choix
+   (ex. `C:\chordzic`).
+2. Double-cliquez sur **`chordzic.bat`**.
+   - Une fenêtre noire s'ouvre (c'est normal : c'est le serveur local) puis
+     votre navigateur s'ouvre sur `http://localhost:4000`.
+3. Pour arrêter : double-cliquez sur **`chordzic-stop.bat`** (ou fermez la
+   fenêtre noire).
+
+> 💡 L'application tourne **en local sur votre machine** : rien ne part sur
+> Internet, vos grilles restent chez vous.
+
+## 3. Premier contact avec l'écran
+
+- **Le piano** (en bas ou au centre selon le mode) : 88 touches, cliquables.
+  En mode Live, les touches s'illuminent en direct quand vous jouez.
+- **La grille d'accords** : zone de texte où s'écrit la chanson (accords +
+  structure).
+- **La barre de contrôle** : lecture, tempo, signature, style, export.
+
+## 4. Les deux modes
+
+### 🎹 Mode Live — saisir une grille au clavier
+1. Jouez un accord sur votre clavier MIDI (ou cliquez sur le piano) :
+   **l'accord est reconnu et affiché en grand**.
+2. Cliquez sur l'accord affiché (ou validez) pour l'**insérer dans la grille**.
+3. Enchaînez : la grille se construit mesure après mesure.
+
+### 🎸 Mode Navig — répéter et naviguer dans un morceau
+- Le piano suit la piste jouée : les notes s'illuminent au fur et à mesure.
+- Idéal pour répéter un arrangement, travailler une partie, ou jouer par-dessus
+  l'accompagnement (le clavier fait sonner l'instrument de la piste).
+
+## 5. Écrire une grille : la notation
+
+La grille est un texte simple, une ligne = une mesure (ou une partie du texte).
+
+```
+<Titre>Ma chanson
+<Couplet>
+C  G  Am  F
+F  C  G  G
+<Refrain>
+C  G  Am  F
+```
+
+- **Balises de structure** : `<Titre>`, `<Intro>`, `<Couplet>`, `<Refrain>`,
+  `<Pont>`, `<Lyrics>`. Leur contenu est reconnu automatiquement (et mis en
+  forme dans le PDF).
+- **Répétition** : `C x2` ou `C x3` = jouer l'accord plusieurs fois.
+- **Commentaires** hors balises : ils n'interfèrent pas avec la lecture.
+- Une ligne avec une balise = texte de section ; une ligne sans balise =
+  accords.
+
+> ✨ Pendant la saisie, la complétion aide : tapez `<` pour voir les balises
+> disponibles ; les balises ouvrantes se ferment toutes seules.
+
+## 6. Écouter son arrangement
+
+1. Renseignez **tempo** et **signature** (ex. 120 BPM, 4/4 — ou 7/8 si vous
+   aimez les défis).
+2. Choisissez un **style/groove** (reggae, jazz, binaire/ternaire…).
+3. Appuyez sur **Lecture** : chordZIC génère l'arrangement complet —
+   **Lead, Basse, Nappes, Batterie, Accents et Percussions** — et le joue.
+
+Chaque écoute peut être **différente** (humanisation, variations) : c'est un
+arrangeur, pas un métronome. Le champ « seed » permet de retrouver une écoute
+précise.
+
+## 7. GraphChord — composer au clic (mode Live)
+
+Le bouton **🕸️** ouvre le graphe d'accords :
+- Molette **↑** sur un accord = zoom + variantes (Cm → Cm7, Cm6, Cm9, Cm11…).
+- Molette **↓** = revenir.
+- **Clic** sur un accord = il est inséré dans la grille.
+- **Survoler** un accord 4 s = pré-écoute (il joue 4 mesures de cet accord).
+
+## 8. Les 64 pads
+
+Les pads déclenchent accords et boucles. Un **groupe** de pads démarre
+vraiment simultanément (pratique pour les nappes et les gros murs de son).
+
+## 9. Exporter
+
+- **PDF** : une partition/grille propre et colorée (rubriques par section,
+  accords assortis), prête à imprimer ou à partager.
+- **WAV** : votre arrangement rendu en fichier audio (pour l'écoute hors-ligne,
+  la démo, l'enregistrement).
+- **MIDI (SMF)** : l'arrangement en fichier MIDI standard, ouvrable dans tout
+  séquenceur ou clavier arrangeur.
+
+## 10. Sauvegarder ses grilles
+
+- **Save** : enregistre la grille courante (fichiers `.json` dans le dossier
+  de l'application).
+- **Load** : recharge une grille sauvegardée.
+- **Import/Export** : échange de fichiers.
+
+## 11. Le son : brancher son clavier
+
+- L'application parle à votre clavier en MIDI (reconnaissance des accords,
+  illumination, écho du son des pistes).
+- Le **moteur live** choisit ce que vous entendez en jouant :
+  - le son de votre clavier (thru),
+  - un instrument logiciel (FluidSynth, banque GM),
+  - un preset Surge XT si installé.
+- Le badge 🎛️ en haut du panneau piano affiche le son actif ; un clic change
+  d'instrument.
+
+## 12. Dépannage rapide
+
+| Problème | Solution |
+|---|---|
+| La fenêtre noire se ferme tout de suite | Vérifiez que rien n'occupe déjà le port 4000 ; relancez `chordzic.bat`. |
+| Pas de son | Vérifiez le volume Windows et le badge 🎛️ (moteur live actif) ; le clavier doit être branché en MIDI/USB. |
+| Le clavier ne répond pas | Rebranchez-le, vérifiez qu'il est allumé et sur le bon port USB ; utilisez le bouton de reconnexion de l'application. |
+| Le navigateur ne s'ouvre pas | Ouvrez manuellement `http://localhost:4000`. |
+| Une grille chargée semble incomplète | Utilisez **Load** (charge le document complet), pas l'aperçu de la liste. |
+
+## 13. L'aide intégrée
+
+L'application contient une **aide complète** (bouton d'aide dans l'interface) :
+modes, notation, GraphChord, percussions, grooves, liaison clavier. Si un doute
+subsiste, elle est plus à jour que ce guide.
+
+---
+
+*chordZIC V2 — Logiciel propriétaire © 2026 Eric Bruneau. Licence d'utilisation
+personnelle incluse avec l'achat (voir LICENCE).*
