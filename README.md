@@ -135,6 +135,10 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | GET | `/rendered/:file` | Fichier de rendu généré |
 | GET/POST | `/audio-devices` / `/audio-device` | Périphériques audio |
 | GET/POST | `/midi-ports` / `/midi-port` | Ports MIDI (sortie) |
+| POST | `/audio-upload` | Upload d'un enregistrement de piste audio (WAV brut, header `x-filename`, 256 Mo max) → `~/ChordZIC/audio/audio_<ts>_<nom>.wav` |
+| GET | `/audio-files` | Liste des enregistrements audio (nom + taille) |
+| GET | `/audio-file/:name` | Service d'un enregistrement audio (`audio/wav`, anti-traversal) |
+| GET/POST | `/audio-in-latency` | Compensation de latence de l'entrée audio (0-500 ms, défaut 0) — appliquée à la pose des prises côté frontend |
 | GET/POST | `/click` | Configuration / état du métronome |
 | POST | `/navig-click-start` / `/navig-click-stop` | Métronome en mode navigation |
 | POST | `/navig-play` | Lecture navigation (double canaux) |

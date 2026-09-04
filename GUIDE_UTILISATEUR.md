@@ -117,7 +117,40 @@ vraiment simultanément (pratique pour les nappes et les gros murs de son).
 - **Load** : recharge une grille sauvegardée.
 - **Import/Export** : échange de fichiers.
 
-## 11. Le son : brancher son clavier
+## 11. 🎙️ Pistes audio — enregistrer un instrument
+
+Les pistes audio enregistrent ce que vous jouez sur le clavier branché (ex.
+**Roland FP-60X en USB**, qui est aussi une interface audio : le son du piano
+arrive au PC par le même câble, 24 bits).
+
+### Créer une piste audio
+- Onglet **Mixer** → **➕ Piste** → **🎙️ Piste audio** (ou bouton **➕ Piste
+  audio** de la barre « 🎙️ Entrée »). La piste apparaît **vierge** sous les
+  pistes MIDI, avec sa lane et sa colonne dans le mixeur.
+
+### Enregistrer (le ● alterne avec ■ STOP)
+- **Pendant la lecture** : le ● déclenche la capture **à la volée**, sans
+  précompte, le morceau continue.
+- **À l'arrêt** : 4 clics de décompte puis le morceau démarre au **1er temps
+  de la mesure en cours** (play-along) pendant que vous jouez.
+- Pendant la prise, la **waveform se dessine en direct** (bloc ambre).
+- À l'arrêt, la prise est **ajoutée en bloc** sur la piste (les prises
+  précédentes restent), encodée en **WAV 24 bits** et sauvegardée avec la
+  grille (`~/ChordZIC/audio/`).
+
+### Éditer un bloc
+- **Glisser** = déplacer · **bords** = réduire/élargir (le contenu coupé
+  reste disponible) · clic = **✂️ Couper** au playhead ou **🗑 Supprimer** le bloc.
+
+### Barre « 🎙️ Entrée » (réglages)
+- **Source** : Roland par défaut (persistée). Vu-mètre : zone cible des
+  crêtes **−18/−6 dBFS** (saturation rouge). AGC coupé.
+- **Latence** ±5 ms : compensation du délai matériel (USB/PipeWire) — régler
+  jusqu'à ce que la waveform soit calée sur la grille (zoom).
+- **Gain** 0-24 dB + case **Norm.** (crête −1 dBFS) : appliqués à l'arrêt de
+  la prise (la capture reste brute — pas de saturation).
+
+## 12. Le son : brancher son clavier
 
 - L'application parle à votre clavier en MIDI (reconnaissance des accords,
   illumination, écho du son des pistes).
@@ -128,7 +161,7 @@ vraiment simultanément (pratique pour les nappes et les gros murs de son).
 - Le badge 🎛️ en haut du panneau piano affiche le son actif ; un clic change
   d'instrument.
 
-## 12. Dépannage rapide
+## 13. Dépannage rapide
 
 | Problème | Solution |
 |---|---|
@@ -138,7 +171,7 @@ vraiment simultanément (pratique pour les nappes et les gros murs de son).
 | Le navigateur ne s'ouvre pas | Ouvrez manuellement `http://localhost:4000`. |
 | Une grille chargée semble incomplète | Utilisez **Load** (charge le document complet), pas l'aperçu de la liste. |
 
-## 13. L'aide intégrée
+## 14. L'aide intégrée
 
 L'application contient une **aide complète** (bouton d'aide dans l'interface) :
 modes, notation, GraphChord, percussions, grooves, liaison clavier. Si un doute
