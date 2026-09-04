@@ -252,6 +252,11 @@ struct AppState {
     live: Arc<Live>,            // État live mutable partagé entre threads HTTP et audio
     soundfont: Option<String>,  // Chemin vers la SoundFont (pour render-wav)
     click: Arc<click::ClickState>, // Config du clic (mode rendu uniquement)
+    /// Compensation de latence de l'entrée AUDIO (ms) — appliquée à la pose
+    /// des prises de pistes audio (mode Navig) : le signal du piano arrive au
+    /// navigateur avec quelques ms de délai matériel (USB/PipeWire) ; le clip
+    /// est décalé PLUS TÔT de cette valeur pour rester calé sur la grille.
+    audio_in_latency_ms: Arc<std::sync::atomic::AtomicU32>,
     /// Derniers WAV rendus pour la lecture SÉPARÉE (main, clic) + durée totale :
     /// un scrub (start_at) relance la lecture depuis l'offset SANS re-rendre
     /// (FluidSynth ≈ 3 s — le clic lane doit être instantané comme en MIDI).
@@ -3239,6 +3244,22 @@ async fn audio_file(axum::extract::Path(name): axum::extract::Path<String>) -> i
     }
 }
 
+/// GET /audio-in-latency — compensation de latence de l'entrée audio (ms).
+async fn audio_in_latency_get(State(s): State<AppState>) -> impl IntoResponse {
+    let ms = s.audio_in_latency_ms.load(std::sync::atomic::Ordering::Relaxed);
+    axum::Json(serde_json::json!({ "ms": ms }))
+}
+
+/// POST /audio-in-latency — règle la compensation (0-500 ms).
+#[derive(serde::Deserialize)]
+struct AudioLatencyReq { ms: u32 }
+
+async fn audio_in_latency_post(State(s): State<AppState>, Json(b): Json<AudioLatencyReq>) -> impl IntoResponse {
+    let ms = b.ms.min(500);
+    s.audio_in_latency_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    axum::Json(serde_json::json!({ "ok": true, "ms": ms }))
+}
+
 /// Construit le routeur Axum complet (routes API + fallback frontend).
 /// Séparé de `main` pour être testable : les tests d'intégration HTTP
 /// GET /instruments-list — Liste les instruments disponibles pour le rendu
@@ -3321,6 +3342,7 @@ fn build_app(state: AppState) -> Router {
         .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/audio-files", get(audio_files))
         .route("/audio-file/:name", get(audio_file))
+        .route("/audio-in-latency", get(audio_in_latency_get).post(audio_in_latency_post))
         .route("/rendered/:file", get(serve_rendered))
         .route("/audio-devices", get(audio_devices))
         .route("/audio-device", post(audio_device))
@@ -3478,6 +3500,7 @@ async fn main() {
                 std::env::var("CLICK_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             ),
         }),
+        audio_in_latency_ms: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         rendered_dual: Arc::new(Mutex::new(None)),
         live_input: live_input::LiveInputState::new(),
         live_instrument: live_instrument::LiveInstrumentState::new(),
@@ -3938,10 +3961,26 @@ mod tests {
                 use432: AtomicBool::new(false),
             }),
             click: Arc::new(click::ClickState::default()),
+            audio_in_latency_ms: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             rendered_dual: Arc::new(Mutex::new(None)),
             live_input: live_input::LiveInputState::new(),
             live_instrument: live_instrument::LiveInstrumentState::new(),
         }
+    }
+
+
+    /// Compensation de latence d'entrée audio : défaut 0, POST puis GET.
+    #[tokio::test]
+    async fn api_audio_in_latency_default_puis_regelee() {
+        let app = build_app(test_state());
+        let (s0, body0) = req(&app, "GET", "/audio-in-latency", None).await;
+        assert_eq!(s0, StatusCode::OK);
+        assert!(body0.contains("\"ms\":0"), "défaut = 0 : {body0}");
+        let (s1, _) = req(&app, "POST", "/audio-in-latency", Some(serde_json::json!({ "ms": 25 }))).await;
+        assert_eq!(s1, StatusCode::OK);
+        let (s2, body2) = req(&app, "GET", "/audio-in-latency", None).await;
+        assert_eq!(s2, StatusCode::OK);
+        assert!(body2.contains("\"ms\":25"), "régé à 25 : {body2}");
     }
 
     /// Envoie une requête HTTP à l'app montée en mémoire.
