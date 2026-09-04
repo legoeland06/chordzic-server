@@ -24,6 +24,8 @@
 /// - `render`   : génération SMF + rendu WAV batch
 /// - `walking`  : génération de walking bass
 /// - `grilles`  : sauvegarde/chargement des grilles en JSON
+/// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
+mod audio;
 mod click;
 mod dsp;
 mod engine;
@@ -3191,6 +3193,52 @@ async fn pad_stop(State(s): State<AppState>) -> impl IntoResponse {
     StatusCode::OK.into_response()
 }
 
+// ─── Audio — pistes enregistrées (🎙️ mode PostProd) ────────────────────
+
+/// POST /audio-upload — enregistre une piste audio enregistrée dans le
+/// navigateur (WAV brut). Body BRUT (les octets du fichier), nom d'origine
+/// dans le header `x-filename` (servira à la partie « nom » lisible ;
+/// l'extension est TOUJOURS forcée en `.wav`). Retourne le nom stocké
+/// (`audio_<timestamp>_<nom>.wav`).
+async fn audio_upload(
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let fname = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    match audio::save(&body, &fname) {
+        Ok(name) => (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true, "name": name }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// GET /audio-files — liste des pistes audio enregistrées (tri date desc).
+async fn audio_files() -> impl IntoResponse {
+    axum::Json(serde_json::json!(audio::list()))
+}
+
+/// GET /audio-file/<name> — sert une piste audio enregistrée (audio/wav).
+async fn audio_file(axum::extract::Path(name): axum::extract::Path<String>) -> impl IntoResponse {
+    let Some(path) = audio::path_for(&name) else {
+        return (StatusCode::BAD_REQUEST, "nom de fichier invalide").into_response();
+    };
+    match std::fs::read(&path) {
+        Ok(data) => {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("wav");
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, audio::content_type(ext))],
+                data,
+            )
+                .into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "piste introuvable").into_response(),
+    }
+}
+
 /// Construit le routeur Axum complet (routes API + fallback frontend).
 /// Séparé de `main` pour être testable : les tests d'intégration HTTP
 /// GET /instruments-list — Liste les instruments disponibles pour le rendu
@@ -3270,6 +3318,9 @@ fn build_app(state: AppState) -> Router {
         .route("/pad-sample/:name", get(pad_sample))
         .route("/pad-trigger", post(pad_trigger))
         .route("/pad-stop", post(pad_stop))
+        .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
+        .route("/audio-files", get(audio_files))
+        .route("/audio-file/:name", get(audio_file))
         .route("/rendered/:file", get(serve_rendered))
         .route("/audio-devices", get(audio_devices))
         .route("/audio-device", post(audio_device))
@@ -4282,6 +4333,196 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST, "préfixe pad_ exigé");
         let (s, _) = req(&app, "POST", "/pad-trigger", Some(serde_json::json!({ "file": "pad_absent_xyz.wav" }))).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "fichier absent → 404");
+    }
+
+    /// AUDIO_DIR est une variable d'env GLOBALE — les tests d'intégration
+    /// audio (upload/liste/service) se la partagent pour figer le dossier
+    /// vers un répertoire de test, comme PADS_DIR côté pads : le vrai
+    /// ~/ChordZIC/audio n'est JAMAIS touché.
+    static AUDIO_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Mini WAV RIFF valide (1 échantillon 16 bits / 8000 Hz) — le serveur
+    /// ne décode pas le contenu, mais un vrai header RIFF rend le test
+    /// représentatif du flux réel (MediaRecorder → upload).
+    fn mini_wav() -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1, sample_rate: 8000, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buf = Vec::new();
+        {
+            let mut w = hound::WavWriter::new(std::io::Cursor::new(&mut buf), spec).unwrap();
+            w.write_sample::<i16>(440i16).unwrap();
+            w.finalize().unwrap();
+        }
+        buf
+    }
+
+    /// Pistes audio : upload d'un WAV brut (header x-filename) → nom
+    /// `audio_*.wav` retourné ; présent dans GET /audio-files (avec la
+    /// taille) ; GET /audio-file/<nom> → octets IDENTIQUES + content-type
+    /// audio/wav.
+    #[tokio::test]
+    async fn audio_upload_liste_service() {
+        let _guard = AUDIO_DIR_LOCK.lock().unwrap();
+        let test_dir = std::env::temp_dir().join("chordj_audio_test_a");
+        let _ = std::fs::remove_dir_all(&test_dir); // départ propre
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let old_dir = std::env::var("AUDIO_DIR").ok();
+        std::env::set_var("AUDIO_DIR", &test_dir);
+        let result = async {
+            let app = build_app(test_state());
+            let wav_bytes = mini_wav();
+
+            // Upload brut + x-filename (comme les samples de pads)
+            let rb = axum::http::Request::builder()
+                .method("POST")
+                .uri("/audio-upload")
+                .header("content-type", "application/octet-stream")
+                .header("x-filename", "piste_essai.wav");
+            let resp = app.clone().oneshot(rb.body(axum::body::Body::from(wav_bytes.clone())).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "upload accepté");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let name = v["name"].as_str().unwrap().to_string();
+            assert!(name.starts_with("audio_"), "nom unique audio_* : {name}");
+            assert!(name.contains("piste_essai"), "partie nom reprise : {name}");
+            assert!(name.ends_with(".wav"), "extension forcée .wav : {name}");
+
+            // Liste : la piste y est, avec sa taille en octets
+            let (s, body) = req(&app, "GET", "/audio-files", None).await;
+            assert_eq!(s, StatusCode::OK);
+            let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let entry = list.as_array().unwrap().iter().find(|x| x["name"].as_str() == Some(name.as_str()))
+                .unwrap_or_else(|| panic!("piste listée : {body}"));
+            assert_eq!(entry["bytes"].as_u64(), Some(wav_bytes.len() as u64), "taille exacte");
+
+            // Service : octets identiques + content-type audio/wav
+            // (oneshot direct : le helper `req` perd les headers)
+            let rb = axum::http::Request::builder()
+                .method("GET")
+                .uri(&format!("/audio-file/{name}"));
+            let resp = app.clone().oneshot(rb.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let ct = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+            assert_eq!(ct, "audio/wav", "content-type audio/wav");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(bytes.as_ref(), wav_bytes.as_slice(), "octets restitués identiques");
+        }.await;
+        match old_dir {
+            Some(d) => std::env::set_var("AUDIO_DIR", d),
+            None => std::env::remove_var("AUDIO_DIR"),
+        }
+        let _ = result;
+    }
+
+    /// Pistes audio : x-filename malveillant (« ../../secret.wav ») ou vide
+    /// → 400 propre, AUCUNE écriture dans le dossier (save refuse avant
+    /// toute I/O) ; GET /audio-file avec traversée → 400.
+    #[tokio::test]
+    async fn audio_upload_anti_traversal() {
+        let _guard = AUDIO_DIR_LOCK.lock().unwrap();
+        let test_dir = std::env::temp_dir().join("chordj_audio_test_b");
+        let _ = std::fs::remove_dir_all(&test_dir); // départ propre
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let old_dir = std::env::var("AUDIO_DIR").ok();
+        std::env::set_var("AUDIO_DIR", &test_dir);
+        let result = async {
+            let app = build_app(test_state());
+            let wav_bytes = mini_wav();
+
+            // x-filename = traversée → 400
+            for evil in ["../../secret.wav", "..\\..\\secret.wav", "a/b.wav"] {
+                let rb = axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/audio-upload")
+                    .header("content-type", "application/octet-stream")
+                    .header("x-filename", evil);
+                let resp = app.clone().oneshot(rb.body(axum::body::Body::from(wav_bytes.clone())).unwrap()).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "x-filename « {evil} » refusé");
+            }
+            // x-filename vide OU header absent → 400 (nom par défaut refusé)
+            let rb = axum::http::Request::builder()
+                .method("POST")
+                .uri("/audio-upload")
+                .header("content-type", "application/octet-stream")
+                .header("x-filename", "");
+            let resp = app.clone().oneshot(rb.body(axum::body::Body::from(wav_bytes.clone())).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "x-filename vide refusé");
+            let rb = axum::http::Request::builder()
+                .method("POST")
+                .uri("/audio-upload")
+                .header("content-type", "application/octet-stream");
+            let resp = app.clone().oneshot(rb.body(axum::body::Body::from(wav_bytes)).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "header absent refusé");
+
+            // GET avec traversée encodée → 400 (validation stricte path_for)
+            let (s, _) = req(&app, "GET", "/audio-file/..%2F..%2Fsecret.wav", None).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "GET traversée refusé");
+            let (s, _) = req(&app, "GET", "/audio-file/secret.wav", None).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "préfixe audio_ exigé");
+
+            // AUCUNE écriture : le dossier de test doit être resté vide
+            let n = std::fs::read_dir(&test_dir).unwrap().count();
+            assert_eq!(n, 0, "aucun fichier écrit (dossier vide, n={n})");
+        }.await;
+        match old_dir {
+            Some(d) => std::env::set_var("AUDIO_DIR", d),
+            None => std::env::remove_var("AUDIO_DIR"),
+        }
+        let _ = result;
+    }
+
+    /// Grille contenant un tableau `audioTracks` (champ libre, non validé
+    /// par le serveur) : /save puis GET /grilles/<nom> → le tableau est
+    /// restitué INTACT (aller-retour JSON, aucune perte de champ).
+    #[tokio::test]
+    #[allow(non_snake_case)] // nom imposé : `audioTracks` est le champ JSON du frontend
+    async fn grille_avec_audioTracks_roundtrip() {
+        let _guard = live_instrument::HOME_LOCK.lock().unwrap(); // $HOME partagé
+        let tmp = tempfile::tempdir().unwrap();
+        let old_home = std::env::var("HOME").ok();
+        std::env::set_var("HOME", tmp.path());
+        let result = async {
+            let app = build_app(test_state());
+            let audio_tracks = serde_json::json!([
+                { "name": "audio_1_prise_guitare.wav", "channel": 0, "gain": 0.9, "mute": false },
+                { "name": "audio_2_prise_voix.wav",    "channel": 1, "gain": 1.0, "mute": true }
+            ]);
+            // Sauvegarde avec le champ libre audioTracks
+            let (s, body) = req(
+                &app,
+                "POST",
+                "/save",
+                Some(serde_json::json!({
+                    "name": "grille_audio",
+                    "tempo": 120,
+                    "sig": "4/4",
+                    "audioTracks": audio_tracks,
+                })),
+            ).await;
+            assert_eq!(s, StatusCode::OK, "save doit réussir : {body}");
+
+            // Liste : la grille apparaît
+            let (s, body) = req(&app, "GET", "/grilles", None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(body.contains("grille_audio"), "grille listée : {body}");
+
+            // Doc complet : audioTracks restitué INTACT
+            let (s, body) = req(&app, "GET", "/grilles/grille_audio", None).await;
+            assert_eq!(s, StatusCode::OK);
+            let doc: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(doc["audioTracks"], audio_tracks, "audioTracks intact après roundtrip");
+
+            // Nettoyage
+            let (s, _) = req(&app, "DELETE", "/grilles/grille_audio", None).await;
+            assert_eq!(s, StatusCode::OK, "delete doit réussir");
+        }.await;
+        match old_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = result;
     }
 
     /// Seed de SESSION : le PRÉ-REMPLISSAGE (render-notes, fresh) tire un
