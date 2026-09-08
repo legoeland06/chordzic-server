@@ -4694,6 +4694,42 @@ mod tests {
         let _ = result; // évite un warning si le contenu n'est pas utilisé
     }
 
+    /// 🐛 RÉGRESSION « le fichier est toujours là après suppression » : le
+    /// DELETE doit tolérer le nom AVEC l'extension `.json` (c'est ce que
+    /// renvoie GET /grilles via `file`) — sans le strip, le point devenait
+    /// « _ » et le serveur cherchait un fichier inexistant (404 silencieux).
+    #[tokio::test]
+    async fn api_grilles_delete_accepte_le_nom_avec_extension_json() {
+        let _guard = live_instrument::HOME_LOCK.lock().unwrap(); // $HOME partagé
+        let tmp = tempfile::tempdir().unwrap();
+        let old_home = std::env::var("HOME").ok();
+        std::env::set_var("HOME", tmp.path());
+        let result = async {
+            let app = build_app(test_state());
+            let (s, body) = req(
+                &app,
+                "POST",
+                "/save",
+                Some(serde_json::json!({"name": "ma_grille_test", "grille": []})),
+            ).await;
+            assert_eq!(s, StatusCode::OK, "save doit réussir : {body}");
+            // La liste renvoie `file` AVEC l'extension (comme le frontend l'utilise).
+            let (s, body) = req(&app, "GET", "/grilles", None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(body.contains("ma_grille_test.json"), "file avec .json : {body}");
+            // DELETE avec l'extension → doit supprimer le VRAI fichier.
+            let (s, _) = req(&app, "DELETE", "/grilles/ma_grille_test.json", None).await;
+            assert_eq!(s, StatusCode::OK, "delete avec .json doit réussir");
+            let (_, body) = req(&app, "GET", "/grilles", None).await;
+            assert!(!body.contains("ma_grille_test"), "grille supprimée : {body}");
+        }.await;
+        match old_home {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
+        let _ = result; // évite un warning si le contenu n'est pas utilisé
+    }
+
     /// 🐛 RÉGRESSION « Load charge l'aperçu … dans le champ texte » :
     /// la liste LÉGÈRE ne doit JAMAIS exposer le champ `input` (seulement
     /// `inputPreview`, tronqué + « … ») — sinon le frontend l'utilisait

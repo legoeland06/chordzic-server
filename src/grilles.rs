@@ -70,7 +70,12 @@ fn sanitize_name(name: &str) -> String {
 
 /// Sécurise un nom reçu dans l'URL (Path) : même sanitisation, mais on
 /// refuse aussi les noms qui contiendraient un séparateur de chemin.
+/// Tolère le nom AVEC ou SANS l'extension `.json` (la liste renvoie
+/// « fichier.json », l'API parle « nom ») — sans ce strip, le point
+/// deviendrait « _ » et le serveur chercherait un mauvais fichier
+/// (bug « la suppression ne supprime rien » : 404 silencieux côté UI).
 fn secure_path_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix(".json").unwrap_or(name);
     let safe = sanitize_name(name);
     if safe.contains('/') || safe.contains('\\') || safe.contains("..") {
         return None;
