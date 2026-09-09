@@ -277,6 +277,10 @@ struct AppState {
     /// affiche (PianoRoll) et entend (WAV), au lieu d'un groove aléatoire
     /// différent à chaque lecture.
     last_seed: Arc<Mutex<Option<u64>>>,
+    /// Process FluidSynth LIVE lancé par le serveur (changement de banque) :
+    /// gardé pour un kill/wait propre au redémarrage suivant (pas de
+    /// zombie). None = l'instance courante a été lancée par chordj.
+    fluid_child: Arc<Mutex<Option<std::process::Child>>>,
 }
 
 /// Ports MIDI disponibles, en cache (TTL ~250 ms) : l'énumération ALSA via
@@ -2660,13 +2664,146 @@ async fn drum_map(
 ///   {"source": "thru"}                    → Roland GM (défaut)
 ///   {"source": "vst3", "preset": …}      → Surge XT → audio USB → Roland
 ///   {"source": "fluid", "program": 51}   → FluidSynth (SoundFont GM)
+///   {"source": "fluid", "soundfont": …}  → FluidSynth avec CETTE banque
 /// preset = chemin .fxp OU nom partiel. program = instrument GM (0-127).
+/// soundfont = chemin .sf2/.sf3 (liste GET /soundfonts-list) ; absent/None =
+/// banque par défaut du serveur. Un changement de banque REDÉMARRE le
+/// process FluidSynth (la banque est passée en argument au lancement —
+/// FluidSynth ne peut pas changer de SoundFont à chaud par MIDI).
 #[derive(Deserialize)]
 struct LiveInstrumentReq {
     source: String,
     preset: Option<String>,
     program: Option<u8>,
     soundfont: Option<String>,
+}
+
+/// Chemin canonique d'une SoundFont (résout les symlinks) — utilisé pour
+/// comparer deux banques indépendamment du chemin donné. Fonction pure.
+fn canon_sf(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+/// Extrait le chemin .sf2/.sf3 de la ligne de commande d'un process
+/// FluidSynth (lecture /proc/<pid>/cmdline) : le dernier argument qui finit
+/// par .sf2/.sf3. Fonction pure (testable). Retourne None si absent.
+fn fluid_sf_from_cmdline(cmdline: &[u8]) -> Option<String> {
+    cmdline
+        .split(|&b| b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .filter(|a| {
+            let l = a.to_lowercase();
+            l.ends_with(".sf2") || l.ends_with(".sf3")
+        })
+        .last()
+}
+
+/// Banque réellement chargée dans le process FluidSynth qui tourne : lit
+/// /proc/*/cmdline du process nommé « fluidsynth » et en extrait la
+/// SoundFont. None si aucun process ou si elle n'est pas identifiable.
+fn running_fluid_soundfont() -> Option<String> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for e in entries.flatten() {
+        let pid = e.file_name().to_string_lossy().parse::<u32>().ok()?;
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+        if comm.trim() != "fluidsynth" {
+            continue;
+        }
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        if let Some(sf) = fluid_sf_from_cmdline(&cmdline) {
+            return Some(sf);
+        }
+    }
+    None
+}
+
+/// Arguments de lancement du process FluidSynth LIVE — les MÊMES que chordj
+/// (audio pulseaudio, polyphonie 64, 44,1 kHz, driver ALSA seq, mode serveur
+/// sans shell). La banque est le dernier argument.
+/// ⚠️ Format `-o name=value` en UN SEUL argument : `-o synth.polyphony 64`
+/// en deux arguments fait échouer FluidSynth (« out of range »).
+fn fluid_synth_args(sf: &str) -> Vec<String> {
+    [
+        "-a", "pulseaudio", "-g", "1.0",
+        "-o", "synth.polyphony=64",
+        "-o", "synth.sample-rate=44100",
+        "-o", "midi.driver=alsa_seq",
+        "-is", sf,
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// Redémarre le process FluidSynth avec la SoundFont `sf` : tue l'instance
+/// courante (notre Child si on l'a lancée, sinon pkill -x fluidsynth — nom
+/// exact, jamais -f), relance avec la banque (process gardé dans AppState :
+/// kill/wait propre au prochain redémarrage — pas de zombie), attend que le
+/// port MIDI réapparaisse et RECONNECTE l'émetteur fluid (MPE / monitoring)
+/// sur le nouveau process.
+fn restart_fluid_synth(s: &AppState, sf: &str) -> Result<(), String> {
+    if !std::path::Path::new(sf).exists() {
+        return Err(format!("SoundFont introuvable : {sf}"));
+    }
+    println!("🔄 FluidSynth : rechargement de la banque → {sf}");
+
+    // 1. Tuer l'instance courante : notre Child (kill + wait) si on l'a
+    //    lancée, sinon pkill -x fluidsynth (nom exact — jamais -f : le
+    //    serveur s'appelle chords-server-rs, aucune collision possible).
+    {
+        let mut guard = s.fluid_child.lock().unwrap();
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            let _ = std::process::Command::new("pkill")
+                .arg("-x")
+                .arg("fluidsynth")
+                .status();
+        }
+    }
+    // Laisser le port ALSA se libérer (max 3 s).
+    for _ in 0..30 {
+        if !midi::list_ports().iter().any(|n| n.to_lowercase().contains("fluid")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    // 2. Relancer avec la banque — process gardé (kill/wait au prochain
+    //    changement ; il continue si le serveur meurt).
+    let log_dir = "/tmp/chordjava";
+    let _ = std::fs::create_dir_all(log_dir);
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{log_dir}/fluidsynth.log"))
+        .map_err(|e| format!("log fluidsynth : {e}"))?;
+    let mut cmd = std::process::Command::new("fluidsynth");
+    cmd.args(fluid_synth_args(sf));
+    cmd.stdout(log.try_clone().map_err(|e| e.to_string())?);
+    cmd.stderr(log);
+    let child = cmd.spawn().map_err(|e| format!("fluidsynth : {e}"))?;
+    *s.fluid_child.lock().unwrap() = Some(child);
+
+    // 3. Attendre le nouveau port MIDI (max 5 s) puis reconnecter
+    //    l'émetteur fluid (MPE + monitoring source=fluid).
+    for _ in 0..50 {
+        if let Some(h) = midi::open_by_name("fluid") {
+            live_input::set_fluid_sender(&s.live_input, Box::new(move |msg: &[u8]| {
+                if let Ok(mut c) = h.lock() {
+                    midi::snd(&mut c, msg);
+                }
+            }));
+            println!("✅ FluidSynth relancé avec {sf}");
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("FluidSynth redémarré mais port MIDI introuvable après 5 s".into())
 }
 
 async fn live_instrument(State(s): State<AppState>, Json(b): Json<LiveInstrumentReq>) -> impl IntoResponse {
@@ -2699,6 +2836,34 @@ async fn live_instrument(State(s): State<AppState>, Json(b): Json<LiveInstrument
             }
             "fluid" => {
                 live_instrument::stop(&s.live_instrument.vst3);
+                // ── Changement de banque à chaud ─────────────────────
+                // Le process FluidSynth est lancé avec UNE banque en
+                // argument (comme chordj) : FluidSynth ne peut pas changer
+                // de SoundFont à chaud par MIDI → on redémarre le process
+                // avec la banque demandée, puis on reconnecte l'émetteur.
+                // `soundfont` ABSENT = ne pas changer la banque (le frontend
+                // envoie le chemin explicite de la banque du serveur pour
+                // revenir au défaut).
+                if let Some(sf) = b.soundfont.as_deref() {
+                    // Banque effectivement chargée : choix précédent, sinon
+                    // la banque par défaut du serveur (celle du boot).
+                    let current = s
+                        .live_instrument
+                        .fluid_soundfont
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .or_else(|| s.soundfont.clone())
+                        .map(|c| canon_sf(&c))
+                        .unwrap_or_default();
+                    if canon_sf(sf) != current {
+                        // Redémarrage bloquant (~1-2 s) : le process est
+                        // tué puis relancé avec la banque ; le program
+                        // change ci-dessous part sur le NOUVEAU process.
+                        restart_fluid_synth(s, sf)?;
+                    }
+                    *s.live_instrument.fluid_soundfont.lock().unwrap() = Some(sf.to_string());
+                }
                 let program = b.program.unwrap_or(0).min(127);
                 // Canal cible (écho ✨ sinon canal de jeu) — copies, verrous
                 // relâchés avant tout envoi (jamais de lock imbriqué).
@@ -2727,7 +2892,6 @@ async fn live_instrument(State(s): State<AppState>, Json(b): Json<LiveInstrument
                 }
                 drop(sender);
                 *s.live_instrument.fluid_program.lock().unwrap() = Some(program);
-                *s.live_instrument.fluid_soundfont.lock().unwrap() = b.soundfont.clone();
                 *s.live_instrument.source.lock().unwrap() = live_instrument::LiveSource::Fluid;
                 Ok(())
             }
@@ -3450,6 +3614,16 @@ async fn main() {
     // Détection automatique de la SoundFont
     let soundfont = find_soundfont();
 
+    // Scan des banques d'instruments .sf2/.sf3 au démarrage (toutes les
+    // racines du PC, dédupliquées) — la liste est servie par
+    // GET /soundfonts-list et re-scannée à chaque appel (fraîcheur si une
+    // banque est ajoutée sans redémarrer).
+    let sf_scan = live_instrument::scan_soundfonts();
+    println!("🎹 {} banques d'instruments disponibles (.sf2/.sf3) :", sf_scan.len());
+    for sf in sf_scan.iter().take(40) {
+        println!("   • {} ({})", sf.name, sf.kind);
+    }
+
     // Initialisation MIDI
     let midi = Arc::new(Mutex::new(init_midi().map(|(handle, port)| MidiLink { handle, port })));
 
@@ -3463,6 +3637,7 @@ async fn main() {
         soundfont,
         pad_players: Arc::new(Mutex::new(HashMap::new())),
         last_seed: Arc::new(Mutex::new(None)),
+        fluid_child: Arc::new(Mutex::new(None)),
         live: Arc::new(Live {
             tracks: Mutex::new(vec![
                 LiveTrack::new(0, 51, 60),
@@ -3554,6 +3729,16 @@ async fn main() {
         println!("🎛 MPE : cible FluidSynth disponible (son PC)");
     } else {
         println!("⚠️ MPE : FluidSynth introuvable — cible PC indisponible");
+    }
+
+    // Banque réellement chargée dans le process FluidSynth au démarrage
+    // (chordj la lance avec MuseScore par défaut, mais un redémarrage
+    // antérieur du serveur a pu la remplacer) : l'état live reflète la
+    // vérité dès le boot — le GET /live-instrument et l'UI montrent la
+    // bonne banque sans attendre un premier changement.
+    if let Some(sf) = running_fluid_soundfont() {
+        *state.live_instrument.fluid_soundfont.lock().unwrap() = Some(sf.clone());
+        println!("🎹 FluidSynth : banque chargée détectée → {}", sf);
     }
 
     // Ticker MPE (modal 🎛) : rafraîchit le bend LFO en continu (~20 ms) tant
@@ -3659,6 +3844,50 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── Changement de banque FluidSynth (moteur live) ───────────────
+
+    /// fluid_sf_from_cmdline : extrait la SoundFont (.sf2/.sf3) du dernier
+    /// argument d'une cmdline fluidsynth (/proc/<pid>/cmdline, NUL-séparé).
+    #[test]
+    fn fluid_sf_extrait_de_la_cmdline() {
+        // Cmdline typique de chordj : NUL entre chaque argument
+        let cmd = b"fluidsynth\0-a\0pulseaudio\0-g\01.0\0-o\0synth.polyphony\064\0-is\0/usr/share/sounds/sf3/MuseScore_General_Full.sf3\0";
+        assert_eq!(
+            fluid_sf_from_cmdline(cmd).as_deref(),
+            Some("/usr/share/sounds/sf3/MuseScore_General_Full.sf3")
+        );
+        // Banque .sf2 personnalisée en dernier
+        let cmd2 = b"fluidsynth\0-a\0pulseaudio\0-is\0/home/user/soundfonts/AliceGM.sf2\0";
+        assert_eq!(
+            fluid_sf_from_cmdline(cmd2).as_deref(),
+            Some("/home/user/soundfonts/AliceGM.sf2")
+        );
+        // Pas de SoundFont → None
+        assert_eq!(fluid_sf_from_cmdline(b"fluidsynth\0-a\0pulseaudio\0"), None);
+        // Cmdline vide → None
+        assert_eq!(fluid_sf_from_cmdline(b""), None);
+    }
+
+    /// canon_sf : résout les symlinks ; chemin inexistant → retourné tel quel.
+    #[test]
+    fn canon_sf_resout_les_chemins() {
+        // Chemin inexistant → inchangé
+        assert_eq!(canon_sf("/tmp/zz_inexistant_123.sf2"), "/tmp/zz_inexistant_123.sf2");
+        // Chemin existant → canonique (les candidats du serveur existent)
+        if let Some(sf) = std::path::Path::new("/usr/share/sounds/sf3/MuseScore_General_Full.sf3").canonicalize().ok() {
+            assert_eq!(canon_sf("/usr/share/sounds/sf3/MuseScore_General_Full.sf3"), sf.display().to_string());
+        }
+    }
+
+    /// fluid_synth_args : la banque est le DERNIER argument (ordre stable).
+    #[test]
+    fn fluid_synth_args_banque_en_dernier() {
+        let args = fluid_synth_args("/x/banque.sf2");
+        assert_eq!(args.last().map(String::as_str), Some("/x/banque.sf2"));
+        assert!(args.contains(&"-is".to_string()));
+        assert!(args.contains(&"pulseaudio".to_string()));
+    }
 
     /// Simule l'horloge du clic métronome MIDI (nouvelle version) : la cible
     /// est recalculée à chaque beat (b × tempo + décalage) → intervalles
@@ -3943,6 +4172,7 @@ mod tests {
             soundfont: None,
             pad_players: Arc::new(Mutex::new(HashMap::new())),
             last_seed: Arc::new(Mutex::new(None)),
+            fluid_child: Arc::new(Mutex::new(None)),
             live: Arc::new(Live {
                 tracks: Mutex::new(vec![
                     LiveTrack::new(0, 51, 60),

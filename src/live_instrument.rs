@@ -756,18 +756,53 @@ fn engine_stop(state: &Arc<Vst3LiveState>, live: &mut Option<(Vst3Host, cpal::St
     println!("🛑 Moteur VST3 live arrêté (thru MIDI de nouveau actif)");
 }
 
-/// Scan des SoundFonts .sf2/.sf3 sur le système : dossier système
-/// (/usr/share/sounds) + ~/soundfonts (banques ajoutées à la main).
-/// Retourne la SoundFont du serveur (MuseScore General Full) en premier.
-pub fn scan_soundfonts() -> Vec<SoundfontInfo> {
+/// Dossiers où chercher les SoundFonts .sf2/.sf3 — dans l'ordre de PRIORITÉ :
+/// quand une même banque existe à plusieurs endroits (copie), seule la
+/// première occurrence (dossier prioritaire) est gardée. Dossiers
+/// utilisateur d'abord (~/soundfonts, ~/chordzic_extras…), puis système.
+pub fn soundfont_roots() -> Vec<std::path::PathBuf> {
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut roots: Vec<std::path::PathBuf> = vec![
+    let h = std::path::PathBuf::from(&home);
+    vec![
+        // Banques ajoutées à la main par l'utilisateur (priorité 1 : un nom
+        // présent ici écrase une copie ailleurs).
+        h.join("soundfonts"),
+        // Dossiers système — AVANT chordzic_extras/Téléchargements : la
+        // SoundFont du serveur (MuseScore_General_Full.sf3) y vit, et une
+        // copie dans ~/chordzic_extras ne doit pas la masquer.
         std::path::PathBuf::from("/usr/share/sounds"),
-        std::path::PathBuf::from(&home).join("soundfonts"),
-        std::path::PathBuf::from(&home).join(".local/share/soundfonts"),
-    ];
+        std::path::PathBuf::from("/usr/local/share/sounds"),
+        std::path::PathBuf::from("/opt/homebrew/share/sounds"),
+        h.join(".local/share/soundfonts"),
+        h.join("chordzic_extras"),
+        // Téléchargements : une banque fraîchement récupérée y est encore
+        // (les copies de ~/soundfonts sont éliminées par la dédup).
+        h.join("Téléchargements"),
+        h.join("Downloads"),
+        h.join("Library/Audio/Sounds"),
+    ]
+}
+
+/// Scan des SoundFonts .sf2/.sf3 sur le système : dossiers utilisateur
+/// (~/soundfonts, ~/chordzic_extras, téléchargements…) + dossiers système.
+///
+/// Déduplication :
+/// - les SYMLINKS sont résolus (canonicalize) : `default-GM.sf2` →
+///   FluidR3_GM.sf2, `MuseScore_General.sf3` → MuseScore_General_Full.sf3 —
+///   chaque fichier réel ne compte qu'une fois (chemin réel affiché) ;
+/// - les COPIES (même nom de fichier + même taille, ex. ~/Téléchargements =
+///   copie de ~/soundfonts) ne sont gardées qu'une fois, dans le dossier
+///   prioritaire.
+///
+/// Retourne la SoundFont du serveur (MuseScore General Full) en premier,
+/// puis le reste trié par nom.
+pub fn scan_soundfonts() -> Vec<SoundfontInfo> {
     let mut out = Vec::new();
-    for root in roots.drain(..) {
+    // Fichiers réels déjà vus (symlinks résolus) — clé : chemin canonique.
+    let mut seen_real: std::collections::HashSet<std::path::PathBuf> = Default::default();
+    // Copies déjà vues — clé : (nom de fichier en minuscules, taille).
+    let mut seen_copy: std::collections::HashSet<(String, u64)> = Default::default();
+    for root in soundfont_roots() {
         if !root.is_dir() {
             continue;
         }
@@ -778,30 +813,47 @@ pub fn scan_soundfonts() -> Vec<SoundfontInfo> {
                     let p = e.path();
                     if p.is_dir() {
                         stack.push(p);
-                    } else if let Some(ext) = p.extension() {
-                        let kind = ext.to_string_lossy().to_lowercase();
-                        if kind == "sf2" || kind == "sf3" {
-                            if let Ok(meta) = std::fs::metadata(&p) {
-                                let name = p
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                out.push(SoundfontInfo {
-                                    name,
-                                    path: p.display().to_string(),
-                                    kind,
-                                    size: meta.len(),
-                                });
-                            }
-                        }
+                        continue;
                     }
+                    let Some(ext) = p.extension() else { continue };
+                    let kind = ext.to_string_lossy().to_lowercase();
+                    if kind != "sf2" && kind != "sf3" {
+                        continue;
+                    }
+                    // Symlinks résolus → le fichier réel (une seule entrée).
+                    let real = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+                    if !seen_real.insert(real.clone()) {
+                        continue;
+                    }
+                    let Ok(meta) = std::fs::metadata(&real) else { continue };
+                    // Copie d'une banque déjà vue → dossier prioritaire gagne.
+                    let fname = real
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    if !seen_copy.insert((fname, meta.len())) {
+                        continue;
+                    }
+                    let name = real
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    out.push(SoundfontInfo {
+                        name,
+                        path: real.display().to_string(),
+                        kind,
+                        size: meta.len(),
+                    });
                 }
             }
         }
     }
+    // Tri alphabétique (insensible à la casse) → liste stable et lisible.
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     // La SoundFont du serveur en premier (banque par défaut du moteur live
-    // FluidSynth) — les doublons de nom sont gardés (chemins différents).
+    // FluidSynth et du rendu).
     if let Some(sf) = find_system_soundfont() {
         if let Some(pos) = out.iter().position(|s| s.path == sf) {
             let item = out.remove(pos);
@@ -941,6 +993,28 @@ mod tests {
             assert!(s.kind == "sf2" || s.kind == "sf3");
             assert!(s.size > 0);
         }
+    }
+
+    #[test]
+    fn scan_soundfonts_dedup_pas_de_doublons() {
+        let _guard = HOME_LOCK.lock().unwrap(); // $HOME est partagé entre tests
+        let sfs = scan_soundfonts();
+        // Aucun chemin dupliqué (les symlinks système résolus ne doivent pas
+        // apparaître deux fois : default-GM.sf2 → FluidR3_GM.sf2, etc.)
+        let mut paths = std::collections::HashSet::new();
+        // Aucune copie identique (même nom + même taille, ex. ~/Téléchargements
+        // = copie de ~/soundfonts)
+        let mut sigs = std::collections::HashSet::new();
+        for s in &sfs {
+            assert!(paths.insert(s.path.clone()), "chemin dupliqué : {}", s.path);
+            assert!(
+                sigs.insert((s.name.to_lowercase(), s.size)),
+                "copie non dédupliquée : {} ({} o)",
+                s.name, s.size
+            );
+        }
+        // Les noms en double ne peuvent exister que si les tailles diffèrent
+        // (deux banques distinctes homonymes) — jamais le même (nom, taille).
     }
 
     #[test]
