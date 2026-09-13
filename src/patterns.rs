@@ -748,6 +748,63 @@ fn percus_light(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
     }
 }
 
+/// FILL de batterie de TRANSITION (fin de section / annotation `** FILL`) :
+/// descente de toms sur la 2e moitié de la mesure (positions en unités de
+/// subdivision — 12 par mesure en ternaire, 8 en binaire). Utilisé par le
+/// générateur de STRUCTURE (render.rs) : mêmes hits pour tous les styles.
+pub fn drum_fill_hits(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    // (position, pitch, vélocité, durée) — pitches GM toms + caisse claire.
+    if binaire {
+        vec![
+            (4, 50, 92, 1),   // High Tom
+            (5, 47, 102, 1),  // Low-Mid Tom
+            (6, 45, 110, 1),  // Low Tom
+            (7, 38, 120, 1),  // Snare (chute)
+        ]
+    } else {
+        vec![
+            (6, 50, 90, 1),   // High Tom
+            (7, 48, 96, 1),   // Hi-Mid Tom
+            (8, 47, 104, 1),  // Low-Mid Tom
+            (9, 45, 110, 1),  // Low Tom
+            (10, 43, 114, 1), // High Floor Tom
+            (11, 38, 120, 1), // Snare (chute)
+        ]
+    }
+}
+
+/// CRASH de SECTION : cymbale crash au temps 1 (début d'une nouvelle
+/// section) — (pitch, vélocité, durée en unités de subdivision).
+pub fn section_crash() -> (u8, u8, u8) {
+    (49, 120, 4) // Crash Cymbal 1
+}
+
+/// BUILD (montée) — annotation `** BUILD` : densification rythmique sur la
+/// mesure, caisse claire puis toms en crescendo (positions en unités de
+/// subdivision — 12 par mesure en ternaire, 8 en binaire). Mêmes hits pour
+/// tous les styles. Format : (position, pitch, vélocité, durée).
+pub fn drum_build_hits(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+    if binaire {
+        vec![
+            (2, 38, 72, 1),   // Snare
+            (4, 38, 84, 1),   // Snare
+            (5, 38, 96, 1),   // Snare
+            (6, 50, 108, 1),  // High Tom
+            (7, 38, 122, 1),  // Snare (chute)
+        ]
+    } else {
+        vec![
+            (3, 38, 70, 1),   // Snare
+            (6, 38, 82, 1),   // Snare
+            (7, 38, 94, 1),   // Snare
+            (8, 50, 104, 1),  // High Tom
+            (9, 47, 112, 1),  // Low-Mid Tom
+            (10, 45, 118, 1), // Low Tom
+            (11, 38, 124, 1), // Snare (chute)
+        ]
+    }
+}
+
 fn percus_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
     let ev = crate::host::host_events(host_seed, mes_abs);

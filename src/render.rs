@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{jazz_hits, reggae_hits, percus_hits, sc};
+use crate::patterns::{drum_build_hits, drum_fill_hits, jazz_hits, reggae_hits, percus_hits, sc, section_crash};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -97,6 +97,63 @@ const RIM: u8 = 37;      // Rimshot
 
 // ─── Config de rendu ─────────────────────────────────────────────────
 
+/// Événement de STRUCTURE du morceau (balise de section ou annotation
+/// `** …`) positionné en TEMPS — envoyé par le frontend depuis le champ
+/// d'édition (parseGrille → structure). Le générateur y place ses
+/// transitions (fill de batterie, crash de section, break…).
+#[derive(Debug, Clone, Default)]
+pub struct StructEv {
+    pub beat: f64,
+    /// Balise de section (ex. "Couplet") — None si c'est une annotation.
+    pub tag: Option<String>,
+    /// Annotation `** …` (ex. "FILL DRUMS", "BREAK") — None si balise.
+    pub mark: Option<String>,
+}
+
+/// Sous-ensemble musical d'un événement de structure pour UNE mesure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StructFlags {
+    /// Fill de batterie demandé (annotation FILL/ROLL ou fin de section).
+    pub fill: bool,
+    /// Break : tous les instruments sauf la batterie se taisent.
+    pub brk: bool,
+    /// Première mesure d'une nouvelle section (attaque : crash…).
+    pub section_start: bool,
+    /// Dernière mesure d'une section (fill de transition avant la suivante).
+    pub section_end: bool,
+    /// DRUMS ONLY / BATTERIE SEULE : seuls le kit et les perçus jouent.
+    pub drums_only: bool,
+    /// NO DRUMS / SANS BATT : batterie + perçus muets, le mélodique continue.
+    pub no_drums: bool,
+    /// BUILD / MONTE / CRESCENDO : montée (densification rythmique).
+    pub build: bool,
+    /// DROP : retour PLEIN (annule toute réduction de la mesure) + crash.
+    pub drop: bool,
+    /// SHOT : coup d'arrêt net — crash au temps 1, tout le reste se tait.
+    pub shot: bool,
+    /// SOLO : le lead est mis en avant, l'accompagnement s'allège (comping off).
+    pub solo: bool,
+    /// VAMP : comping seul — le lead se tait, l'harmonie tourne.
+    pub vamp: bool,
+    /// STAB : un unique accord court et accentué sur le temps 1.
+    pub stab: bool,
+    /// RIFF : motif répété au lead (notes de l'accord en croches).
+    pub riff: bool,
+}
+
+impl StructFlags {
+    /// Les instruments MÉLODIQUES (lead, basse, nappes, accent) sont-ils
+    /// muets sur la mesure ? (BREAK / DRUMS ONLY / SHOT)
+    pub fn melodic_muted(&self) -> bool {
+        self.brk || self.drums_only || self.shot
+    }
+    /// La batterie et les perçus sont-elles muettes ? (NO DRUMS / SHOT —
+    /// un DROP l'emporte : retour plein.)
+    pub fn drums_muted(&self) -> bool {
+        (self.no_drums || self.shot) && !self.drop
+    }
+}
+
 /// Configuration complète d'un rendu batch.
 /// Les champs correspondent aux paramètres envoyés depuis le frontend.
 pub struct RenderCfg {
@@ -115,6 +172,11 @@ pub struct RenderCfg {
     /// `None` = seed ALEATOIRE à chaque rendu (variété d'une écoute à
     /// l'autre) ; `Some(n)` = rendu déterministe reproductible.
     pub seed: Option<u64>,
+    /// STRUCTURE du morceau (balises + annotations `**`, positions en temps).
+    /// Vide = aucune structure → génération purement seedée (comportement
+    /// historique). Règle Eric 10/09/2026 : le générateur réagit aux
+    /// balises ET aux annotations.
+    pub structure: Vec<StructEv>,
 }
 
 /// Configuration d'une piste pour le render.
@@ -139,6 +201,7 @@ impl Default for RenderCfg {
         Self {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: None,
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -152,6 +215,168 @@ impl Default for RenderCfg {
                 TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         }
+    }
+}
+
+/// Nature d'une annotation `** …` du champ d'édition : instruction musicale
+/// reconnue (fill / break) ou texte libre (paroles) → ignoré.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotKind {
+    None,
+    Fill,
+    Break,
+    DrumsOnly,
+    NoDrums,
+    Build,
+    Drop,
+    Shot,
+    Solo,
+    Vamp,
+    Stab,
+    Riff,
+}
+
+/// Pliage d'un caractère accentué (français) vers son équivalent ASCII
+/// MAJUSCULE — pour que « Montée » matche le mot-clé « MONTEE ».
+fn fold_ascii(c: char) -> char {
+    match c {
+        'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'A',
+        'é' | 'è' | 'ê' | 'ë' => 'E',
+        'î' | 'ï' | 'í' | 'ì' => 'I',
+        'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'O',
+        'û' | 'ü' | 'ú' | 'ù' => 'U',
+        'ç' => 'C',
+        'ñ' => 'N',
+        _ => c.to_ascii_uppercase(),
+    }
+}
+
+/// Vrai si l'annotation contient la SUITE DE MOTS `words` en MOTS ENTIERS
+/// (insensible à la casse, accents pliés, séparateurs non alphanumériques
+/// ignorés).
+///
+/// Remplace l'ancien test de sous-chaîne : « ROLL » ne doit PAS matcher
+/// « ROLLING STONE » — seules les vraies instructions agissent.
+fn has_words(text: &str, words: &[&str]) -> bool {
+    let norm: String = text
+        .chars()
+        .map(|c| {
+            let u = fold_ascii(c);
+            if u.is_ascii_alphanumeric() { u } else { ' ' }
+        })
+        .collect();
+    let tokens: Vec<&str> = norm.split_whitespace().collect();
+    if words.is_empty() || tokens.len() < words.len() {
+        return false;
+    }
+    tokens.windows(words.len()).any(|w| w == words)
+}
+
+/// Reconnaît les annotations MUSICALES du champ d'édition. Vocabulaire
+/// volontairement restreint : les paroles libres (`** Bébé je t'aime`) ne
+/// déclenchent rien — seules les instructions explicites agissent.
+///
+/// Vocabulaire validé par Eric (11/09/2026) — matching MOT ENTIER :
+///   · FILL / ROLL / TOM FILL            → fill de batterie
+///   · BREAK / STOP / TACET / SILENCE    → coupure mélodique
+///   · DRUMS ONLY / BATTERIE SEULE       → seul le rythme joue
+///   · NO DRUMS / SANS BATT              → batterie muette, mélodique gardé
+///   · BUILD / BUILD-UP / MONTE / CRESCENDO → montée
+///   · DROP                              → retour plein + crash
+///   · SHOT                              → coup d'arrêt + crash
+///   · SOLO                              → lead en avant (comping off)
+///   · VAMP                              → comping seul (lead off)
+///   · STAB                              → accord court accentué
+///   · RIFF                              → motif répété au lead
+pub fn annot_kind(mark: &str) -> AnnotKind {
+    // L'ordre compte : les instructions les plus spécifiques d'abord.
+    if has_words(mark, &["DRUMS", "ONLY"])
+        || has_words(mark, &["BATTERIE", "SEULE"])
+        || has_words(mark, &["PERCUS", "ONLY"])
+    {
+        AnnotKind::DrumsOnly
+    } else if has_words(mark, &["NO", "DRUMS"])
+        || has_words(mark, &["SANS", "BATT"])
+        || has_words(mark, &["SANS", "BATTERIE"])
+    {
+        AnnotKind::NoDrums
+    } else if has_words(mark, &["FILL"]) || has_words(mark, &["ROLL"]) {
+        AnnotKind::Fill
+    } else if has_words(mark, &["BUILD"])
+        || has_words(mark, &["MONTE"])
+        || has_words(mark, &["MONTEE"])
+        || has_words(mark, &["CRESCENDO"])
+    {
+        AnnotKind::Build
+    } else if has_words(mark, &["DROP"]) {
+        AnnotKind::Drop
+    } else if has_words(mark, &["SHOT"]) {
+        AnnotKind::Shot
+    } else if has_words(mark, &["BREAK"])
+        || has_words(mark, &["STOP"])
+        || has_words(mark, &["TACET"])
+        || has_words(mark, &["SILENCE"])
+    {
+        AnnotKind::Break
+    } else if has_words(mark, &["SOLO"]) {
+        AnnotKind::Solo
+    } else if has_words(mark, &["VAMP"]) {
+        AnnotKind::Vamp
+    } else if has_words(mark, &["STAB"]) {
+        AnnotKind::Stab
+    } else if has_words(mark, &["RIFF"]) {
+        AnnotKind::Riff
+    } else {
+        AnnotKind::None
+    }
+}
+
+impl RenderCfg {
+    /// Événements de STRUCTURE de la mesure absolue `mes` (balises + 
+    /// annotations). Une balise ouvre une section → `section_start` sur sa
+    /// mesure et `section_end` (donc fill de transition) sur la précédente ;
+    /// une annotation FILL/BREAK agit sur sa mesure. Fonction pure.
+    pub fn struct_flags(&self, mes: u32, beats_per_bar: f64) -> StructFlags {
+        if self.structure.is_empty() || beats_per_bar <= 0.0 {
+            return StructFlags::default();
+        }
+        let mes_i = mes as i64;
+        let mut f = StructFlags::default();
+        for ev in &self.structure {
+            let b = (ev.beat / beats_per_bar).floor() as i64;
+            if ev.tag.is_some() {
+                if b == mes_i { f.section_start = true; }
+                // Dernière mesure AVANT une nouvelle section → transition.
+                if b == mes_i + 1 { f.section_end = true; }
+            }
+            if let Some(mark) = &ev.mark {
+                if b == mes_i {
+                    match annot_kind(mark) {
+                        AnnotKind::Fill => f.fill = true,
+                        AnnotKind::Break => f.brk = true,
+                        AnnotKind::DrumsOnly => f.drums_only = true,
+                        AnnotKind::NoDrums => f.no_drums = true,
+                        AnnotKind::Build => f.build = true,
+                        AnnotKind::Drop => f.drop = true,
+                        AnnotKind::Shot => f.shot = true,
+                        AnnotKind::Solo => f.solo = true,
+                        AnnotKind::Vamp => f.vamp = true,
+                        AnnotKind::Stab => f.stab = true,
+                        AnnotKind::Riff => f.riff = true,
+                        AnnotKind::None => {}
+                    }
+                }
+            }
+        }
+        if f.section_end { f.fill = true; }
+        // DROP = retour PLEIN : il annule toute réduction de la mesure.
+        if f.drop {
+            f.brk = false;
+            f.drums_only = false;
+            f.no_drums = false;
+            f.shot = false;
+        }
+        f
     }
 }
 
@@ -580,6 +805,13 @@ pub fn generate_notes(
     let binaire = cfg.groove == "binaire";
     let sub = if binaire { 2.0 } else { 3.0 };        // unités par temps
     let sub_u8: u8 = if binaire { 2 } else { 3 };
+    // REGGAE — longueur FIXE des accords plaqués Lead & Accent (demande
+    // Eric 10/09, confirmée par les grilles de référence TheyWill_175 et
+    // MyBeautyFull_123) : 1/16 de temps en BINAIRE (0,0625 — le skank
+    // staccato de TheyWill_175) et 1/12 de temps en TERNAIRE (0,0833 — la
+    // pompe de MyBeautyFull_123). Plus d'accords « trop longs » (appuis
+    // tenus, coup sec 1/8…) : toutes ces notes prennent cette longueur.
+    let reggae_chop = if binaire { 1.0 / 16.0 } else { 1.0 / 12.0 };
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
     // APPIUS d'arrangement (pistes Lead/Accent) : un accord plaqué TENU
@@ -608,6 +840,10 @@ pub fn generate_notes(
         // (jamais Lead ET Accent simultanés — règle Eric) et l'espacement
         // est contrôlé par `last_appui` (≥ 2 mesures entre deux appuis).
         let mes_cour = (abs_beats / beats_per_bar as f64).floor() as u32;
+        // ── Structure du morceau (balises + annotations `**`) : fill de
+        // transition en fin de section / annotation FILL, crash d'attaque de
+        // section, break (les instruments se taisent, la batterie reste). —
+        let sf = cfg.struct_flags(mes_cour, beats_per_bar as f64);
         let appui_hash = mix64(host_seed ^ (mes_cour as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let appui_kind: Option<bool> = if appui_hash % 100 < 18 {
             Some(((appui_hash >> 8) & 1) == 1) // true = Lead, false = Accent
@@ -643,7 +879,9 @@ pub fn generate_notes(
         // Accord < 1 temps : plaqué au début (le contretemps déborderait).
         // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
         // la walking bass, le comping piano et la drums faire le travail.
-        if !lead_mute && cfg.pattern != "jazz" {
+        if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
+            && !sf.vamp && !sf.stab && !sf.riff
+        {
             let lv = sc(lead_vol, 127);
             let reggae_pompe = cfg.pattern == "reggae";
             // REGGAE (binaire ET ternaire) : la pompe lead est transposée
@@ -655,7 +893,10 @@ pub fn generate_notes(
                 for &n in chord {
                     out.push(CustomNote {
                         channel: CH_LEAD, start_time: abs_beats, pitch: lead_pitch(n),
-                        duration: bc.min(0.25), velocity: lv,
+                        // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16
+                        // staccato sur les accords courts des autres styles.
+                        duration: if reggae_pompe { reggae_chop } else { bc.min(0.25) },
+                        velocity: lv,
                     });
                 }
             } else {
@@ -672,7 +913,10 @@ pub fn generate_notes(
                     let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
                     if appui_lead && gap_ok && beat_mes == appui_beat {
                         let off = if reggae_pompe && !binaire { 2.0 / 3.0 } else { 0.5 };
-                        let d = (0.5f64).min(bc - b as f64 - off).max(0.0);
+                        // REGGAE : même longueur FIXE que la pompe (le plaqué
+                        // « tenu » n'existe que pour les autres styles).
+                        let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
+                        let d = base.min(bc - b as f64 - off).max(0.0);
                         if d > 0.0 {
                             for &n in chord {
                                 out.push(CustomNote {
@@ -690,9 +934,11 @@ pub fn generate_notes(
                     // durée 1/16) — le skank classique. Les autres styles
                     // gardent le contretemps.
                     let (start, dur) = if reggae_pompe && binaire {
-                        (abs_beats + b as f64 + 0.5, 0.25)
+                        // BINAIRE : contretemps 8ème, longueur FIXE 1/16 t.
+                        (abs_beats + b as f64 + 0.5, reggae_chop)
                     } else if reggae_pompe {
-                        (abs_beats + b as f64 + 2.0 / 3.0, 1.0 / 12.0)
+                        // TERNAIRE : 3e triolet, longueur FIXE 1/12 t.
+                        (abs_beats + b as f64 + 2.0 / 3.0, reggae_chop)
                     } else {
                         (abs_beats + b as f64 + 0.5, 0.25)
                     };
@@ -703,6 +949,38 @@ pub fn generate_notes(
                         });
                     }
                 }
+            }
+        }
+
+        // ── RIFF (annotation `** RIFF`) — motif répété au LEAD : les notes de
+        // l'accord jouées en cellules de croches ascendantes (0-1-2-1),
+        // relancées à chaque temps. Remplace la pompe de la mesure.
+        if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord {
+            let lv = sc(lead_vol, 127);
+            let cell = [0usize, 1, 2, 1];
+            for b in 0..nq {
+                for k in 0..2 {
+                    let step = (b as usize) * 2 + k;
+                    let idx = cell[step % cell.len()] % chord.len();
+                    out.push(CustomNote {
+                        channel: CH_LEAD,
+                        start_time: abs_beats + b as f64 + k as f64 * 0.5,
+                        pitch: chord[idx], duration: 0.25, velocity: lv,
+                    });
+                }
+            }
+        }
+
+        // ── STAB (annotation `** STAB`) — un unique accord COURT et ACCENTUÉ
+        // sur le temps 1 (canal Accent), puis silence : remplace comping et
+        // pompe de la mesure.
+        if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
+            let av = sc(acc_vol, 127);
+            for &n in chord {
+                out.push(CustomNote {
+                    channel: CH_ACC, start_time: abs_beats, pitch: n,
+                    duration: 0.125, velocity: av,
+                });
             }
         }
 
@@ -717,6 +995,10 @@ pub fn generate_notes(
         let is_run_start = ci == 0 || notes_arrays[ci] != notes_arrays[ci - 1];
 
         // ── Basse — walking bass ou note tenue ──
+        // NB : on ne filtre PAS ici sur les annotations (break / drums only…)
+        // — la basse d'un RUN d'accords identiques est générée au-delà de la
+        // mesure courante. C'est le FILTRE FINAL (mesure par mesure) qui
+        // applique les coupures.
         if !bass_mute {
             let bv = sc(bass_vol, 127);
             if cfg.walking && chord.len() >= 1 && !short_chord {
@@ -956,7 +1238,7 @@ pub fn generate_notes(
         // comportement. En reggae, les nappes ne jouent que sur les accords
         // courts.
         let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0;
-        if !str_mute && !reggae_skip_nappe {
+        if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
             let sv = sc(str_vol, 127);
             let is_piano = str_cfg.map_or(false, |t| t.program == 0);
             if is_piano {
@@ -1020,7 +1302,47 @@ pub fn generate_notes(
         // de la grille (mod 8) ; les coups hors de l'accord courant sont
         // filtrés. Vélocités et durées originales, humanisées par le seed
         // (vélocité ±8, timing ±1/48 — début clampé à l'accord).
-        if !drums_mute && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+        // ── STRUCTURE — batterie : fill de transition (fin de section ou
+        // annotation FILL) + crash d'attaque de section. Mêmes hits pour
+        // TOUS les styles (le pattern par temps reste inchangé par ailleurs).
+        if !drums_mute && (sf.fill || sf.section_start || sf.build || sf.drop || sf.shot) {
+            let dv = sc(drums_vol, 127);
+            let bpb = beats_per_bar as f64;
+            let mes_debut = (abs_beats / bpb).floor() * bpb;
+            if sf.fill && !sf.drums_muted() {
+                for &(pt, pp, pv, pd) in &drum_fill_hits(binaire) {
+                    let start = (mes_debut + pt as f64 / sub).max(abs_beats);
+                    if start < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: start, pitch: pp,
+                            duration: pd as f64 / sub, velocity: sc(dv, pv),
+                        });
+                    }
+                }
+            }
+            // BUILD (annotation `** BUILD`) : montée — densification de
+            // caisse claire / toms en crescendo sur la mesure.
+            if sf.build && !sf.drums_muted() {
+                for &(pt, pp, pv, pd) in &drum_build_hits(binaire) {
+                    let start = (mes_debut + pt as f64 / sub).max(abs_beats);
+                    if start < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: start, pitch: pp,
+                            duration: pd as f64 / sub, velocity: sc(dv, pv),
+                        });
+                    }
+                }
+            }
+            if (sf.section_start || sf.drop || sf.shot) && !sf.no_drums {
+                let (cp, cv, cd) = section_crash();
+                out.push(CustomNote {
+                    channel: CH_DRUMS, start_time: abs_beats, pitch: cp,
+                    duration: cd as f64 / sub, velocity: sc(dv, cv),
+                });
+            }
+        }
+
+        if !drums_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
             let dv = sc(drums_vol, 127);
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
@@ -1051,7 +1373,7 @@ pub fn generate_notes(
         // pendant les FILLS/BREATH, humanisée par le jitter. Les notes
         // gardent le canal de la piste (PianoRoll) ; le SMF les redirige
         // vers le canal drums natif 9 (le kit sonne).
-        if !percus_mute && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+        if !percus_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
             let pvol = sc(percus_vol, 127);
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
@@ -1082,7 +1404,7 @@ pub fn generate_notes(
             let play_up = !short_chord;
 
             // ── Drums — pattern exact comme drum_hit() ──────────
-            if !drums_mute {
+            if !drums_mute && !sf.drums_muted() {
                 let dv = sc(drums_vol, 127);
 
                 // Pre-calculs des vélocités scalées (identiques au SMF)
@@ -1199,7 +1521,7 @@ pub fn generate_notes(
             // ── Accent (temps 2&4) ──────────────────────
             // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
             // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-            if !acc_mute && cfg.pattern != "jazz" && (b == 1 || b == 3) {
+            if !acc_mute && cfg.pattern != "jazz" && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3) {
                 let av = sc(acc_vol, 127);
                 // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
                 // lieu du coup sec 1/8) — jamais simultané avec l'appui
@@ -1209,7 +1531,16 @@ pub fn generate_notes(
                 if tenu {
                     last_appui = Some(mes_cour);
                 }
-                let dur = if tenu { 1.0f64.min(bc - b as f64) } else { 0.125 };
+                // REGGAE : longueur FIXE (1/12 ou 1/16) — plus de coup sec
+                // 1/8 ni d'accord tenu 1 temps (demande Eric 10/09).
+                let reggae_acc = cfg.pattern == "reggae";
+                let dur = if reggae_acc {
+                    reggae_chop
+                } else if tenu {
+                    1.0f64.min(bc - b as f64)
+                } else {
+                    0.125
+                };
                 for &n in chord {
                     out.push(CustomNote {
                         channel: CH_ACC, start_time: t0, pitch: n,
@@ -1221,9 +1552,10 @@ pub fn generate_notes(
             // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
             // de phrase, règle Eric). Indépendant des appuis (position
             // différente : temps 1).
-            if !acc_mute && cfg.pattern != "jazz" && bar_beat == 0 && acc_sur_temps && !short_chord {
+            if !acc_mute && cfg.pattern != "jazz" && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord {
                 let av = sc(acc_vol, 127);
-                let dur = 1.0f64.min(bc);
+                // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
+                let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
                 for &n in chord {
                     out.push(CustomNote {
                         channel: CH_ACC, start_time: t0, pitch: n,
@@ -1235,6 +1567,30 @@ pub fn generate_notes(
 
         // Position absolue pour le prochain accord
         abs_beats += bc;
+    }
+
+    // ── BREAKs de structure — FILTRE FINAL : les notes des instruments
+    // mélodiques tombant dans une mesure « break » sont retirées (la
+    // batterie et les percussions restent). Indispensable car certaines
+    // lignes (walking bass / basse reggae d'un RUN d'accords identiques)
+    // sont générées au-delà de la mesure courante.
+    if !cfg.structure.is_empty() {
+        let bpb = beats_per_bar as f64;
+        let crash_pitch = section_crash().0;
+        let is_drum_ch = |ch: u8| ch == CH_DRUMS
+            || cfg.tracks.iter().any(|t| t.channel == ch && t.drums);
+        out.retain(|n| {
+            let m = (n.start_time / bpb).floor() as u32;
+            let sf = cfg.struct_flags(m, bpb);
+            if is_drum_ch(n.channel) {
+                // Seul le CRASH structurel d'un SHOT survit à la coupure.
+                if sf.drums_muted() {
+                    return sf.shot && n.pitch == crash_pitch;
+                }
+                return true;
+            }
+            !sf.melodic_muted()
+        });
     }
 
     out
@@ -1803,6 +2159,7 @@ mod tests {
         let cfg = RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
+            structure: Vec::new(),
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -1823,6 +2180,7 @@ mod tests {
         let cfg2 = RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -2013,6 +2371,7 @@ mod tests {
         let cfg = RenderCfg {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2136,6 +2495,7 @@ mod tests {
         let mut cfg = RenderCfg {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2166,6 +2526,7 @@ mod tests_courtes {
         RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0), // déterministe pour les tests
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2705,6 +3066,239 @@ mod tests_courtes {
             "rock : durée 1/16");
     }
 
+    /// ANNEXE — reconnaissance des annotations `** …` du champ d'édition.
+    #[test]
+    fn annotations_musicales_reconnues() {
+        assert_eq!(annot_kind("FILL DRUMS"), AnnotKind::Fill);
+        assert_eq!(annot_kind("fill"), AnnotKind::Fill);
+        assert_eq!(annot_kind("Roll toms"), AnnotKind::Fill);
+        assert_eq!(annot_kind("BREAK"), AnnotKind::Break);
+        assert_eq!(annot_kind("stop"), AnnotKind::Break);
+        assert_eq!(annot_kind("tacet"), AnnotKind::Break);
+        // Paroles libres → ignorées (le générateur ne doit rien déclencher).
+        assert_eq!(annot_kind("Bébé je t'aime"), AnnotKind::None);
+        assert_eq!(annot_kind(""), AnnotKind::None);
+        // MOT ENTIER : « ROLL » ne matche pas « ROLLING STONE ».
+        assert_eq!(annot_kind("Rolling Stone"), AnnotKind::None);
+        assert_eq!(annot_kind("Whiter Shade"), AnnotKind::None);
+    }
+
+    /// ANNEXE — vocabulaire ÉTENDU (noyau + jeu/instrumentation, règle
+    /// Eric 11/09/2026) : reconnaissance mot entier, insensible à la casse
+    /// ET aux accents.
+    #[test]
+    fn annotations_etendues_reconnues() {
+        assert_eq!(annot_kind("DRUMS ONLY"), AnnotKind::DrumsOnly);
+        assert_eq!(annot_kind("Batterie seule"), AnnotKind::DrumsOnly);
+        assert_eq!(annot_kind("NO DRUMS"), AnnotKind::NoDrums);
+        assert_eq!(annot_kind("Sans batt"), AnnotKind::NoDrums);
+        assert_eq!(annot_kind("BUILD"), AnnotKind::Build);
+        assert_eq!(annot_kind("build-up"), AnnotKind::Build);
+        assert_eq!(annot_kind("Montée"), AnnotKind::Build);
+        assert_eq!(annot_kind("crescendo"), AnnotKind::Build);
+        assert_eq!(annot_kind("DROP"), AnnotKind::Drop);
+        assert_eq!(annot_kind("shot"), AnnotKind::Shot);
+        assert_eq!(annot_kind("SOLO"), AnnotKind::Solo);
+        assert_eq!(annot_kind("Vamp"), AnnotKind::Vamp);
+        assert_eq!(annot_kind("STAB"), AnnotKind::Stab);
+        assert_eq!(annot_kind("Riff couplet"), AnnotKind::Riff);
+        // Le plus spécifique l'emporte : « DRUMS ONLY » n'est pas un BREAK.
+        assert_ne!(annot_kind("DRUMS ONLY"), AnnotKind::Break);
+    }
+
+    /// STRUCTURE — drapeaux ÉTENDUS par mesure + helpers d'effet.
+    #[test]
+    fn struct_flags_annotations_etendues() {
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 4.0, mark: Some("DRUMS ONLY".into()), tag: None }, // m1
+            StructEv { beat: 8.0, mark: Some("NO DRUMS".into()), tag: None },   // m2
+            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None },     // m3
+            StructEv { beat: 16.0, mark: Some("SHOT".into()), tag: None },      // m4
+            StructEv { beat: 20.0, mark: Some("SOLO".into()), tag: None },      // m5
+            StructEv { beat: 24.0, mark: Some("STAB".into()), tag: None },      // m6
+        ];
+        let f1 = cfg.struct_flags(1, 4.0);
+        assert!(f1.drums_only && f1.melodic_muted() && !f1.drums_muted());
+        let f2 = cfg.struct_flags(2, 4.0);
+        assert!(f2.no_drums && f2.drums_muted() && !f2.melodic_muted());
+        assert!(cfg.struct_flags(3, 4.0).build);
+        let f4 = cfg.struct_flags(4, 4.0);
+        assert!(f4.shot && f4.melodic_muted() && f4.drums_muted());
+        assert!(cfg.struct_flags(5, 4.0).solo);
+        assert!(cfg.struct_flags(6, 4.0).stab);
+        // Une annotation inconnue reste inerte.
+        assert_eq!(cfg.struct_flags(7, 4.0), StructFlags::default());
+    }
+
+    /// STRUCTURE — DROP = retour PLEIN : annule les réductions de la mesure.
+    #[test]
+    fn drop_annule_les_reductions() {
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 0.0, mark: Some("BREAK".into()), tag: None },
+            StructEv { beat: 0.0, mark: Some("DROP".into()), tag: None },
+        ];
+        let f = cfg.struct_flags(0, 4.0);
+        assert!(f.drop && !f.brk && !f.melodic_muted() && !f.drums_muted());
+    }
+
+    /// STRUCTURE — le générateur réagit au vocabulaire ÉTENDU : DRUMS ONLY
+    /// (mélodique muet), NO DRUMS (batterie muette), SHOT (crash + silence),
+    /// BUILD (densification).
+    #[test]
+    fn generate_notes_reagit_aux_annotations_etendues() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.groove = "binaire".into();
+        cfg.structure = vec![
+            StructEv { beat: 0.0, mark: Some("DRUMS ONLY".into()), tag: None }, // m0
+            StructEv { beat: 4.0, mark: Some("NO DRUMS".into()), tag: None },   // m1
+            StructEv { beat: 8.0, mark: Some("SHOT".into()), tag: None },       // m2
+            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None },     // m3
+        ];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+
+        // m0 DRUMS ONLY : batterie présente, mélodique muet.
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS
+            && n.start_time >= 0.0 && n.start_time < 4.0), "drums only : batterie attendue");
+        assert!(!out.iter().any(|n| [CH_LEAD, CH_ACC, CH_BASS, CH_STR].contains(&n.channel)
+            && n.start_time >= 0.0 && n.start_time < 4.0), "drums only : mélodique muet");
+        // m1 NO DRUMS : mélodique présent, batterie muette.
+        assert!(out.iter().any(|n| n.channel == CH_BASS
+            && n.start_time >= 4.0 && n.start_time < 8.0), "no drums : basse attendue");
+        assert!(!out.iter().any(|n| n.channel == CH_DRUMS
+            && n.start_time >= 4.0 && n.start_time < 8.0), "no drums : batterie muette");
+        // m2 SHOT : SEUL le crash (49) survit sur la mesure.
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS && n.pitch == 49
+            && n.start_time >= 8.0 && n.start_time < 12.0), "shot : crash attendu");
+        assert!(out.iter().filter(|n| n.start_time >= 8.0 && n.start_time < 12.0)
+            .all(|n| n.channel == CH_DRUMS && n.pitch == 49), "shot : silence autour du crash");
+        // m3 BUILD : densification — au moins 3 caisse claire (38).
+        let snares = out.iter().filter(|n| n.channel == CH_DRUMS && n.pitch == 38
+            && n.start_time >= 12.0 && n.start_time < 16.0).count();
+        assert!(snares >= 3, "build : densification attendue (obtenu {snares})");
+    }
+
+    /// STRUCTURE — jeu/instrumentation : SOLO coupe le comping, VAMP coupe
+    /// le lead, STAB émet un accord court unique, RIFF répète une cellule.
+    #[test]
+    fn generate_notes_jeu_instrumentation() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 6];
+        let beats = vec![4.0; 6];
+        let mut cfg = cfg_test(); // rock, comping piano par défaut (strings)
+        cfg.structure = vec![
+            StructEv { beat: 0.0, mark: Some("SOLO".into()), tag: None },  // m0
+            StructEv { beat: 4.0, mark: Some("VAMP".into()), tag: None },  // m1
+            StructEv { beat: 8.0, mark: Some("STAB".into()), tag: None },  // m2
+            StructEv { beat: 12.0, mark: Some("RIFF".into()), tag: None }, // m3
+        ];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let in_bar = |ch: u8, b0: f64| out.iter().any(|n| n.channel == ch && n.start_time >= b0 && n.start_time < b0 + 4.0);
+
+        // SOLO : comping (CH_STR) absent, lead présent.
+        assert!(!in_bar(CH_STR, 0.0), "solo : comping coupé");
+        assert!(in_bar(CH_LEAD, 0.0), "solo : lead présent");
+        // VAMP : lead absent, comping présent.
+        assert!(!in_bar(CH_LEAD, 4.0), "vamp : lead coupé");
+        assert!(in_bar(CH_STR, 4.0), "vamp : comping présent");
+        // STAB : un accord court sur CH_ACC au temps 1 de la mesure 2.
+        assert!(out.iter().any(|n| n.channel == CH_ACC && (n.start_time - 8.0).abs() < 1e-9
+            && n.duration <= 0.25), "stab : accord court au temps 1 (m2)");
+        // RIFF : cellule répétée au lead sur la mesure 3 (croches).
+        let riff_leads = out.iter().filter(|n| n.channel == CH_LEAD
+            && n.start_time >= 12.0 && n.start_time < 16.0).count();
+        assert!(riff_leads >= 4, "riff : cellule répétée attendue (obtenu {riff_leads})");
+    }
+
+    /// STRUCTURE — drapeaux par mesure (balises + annotations).
+    #[test]
+    fn struct_flags_balises_et_annotations() {
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 8.0, tag: Some("Couplet".into()), mark: None },   // mesure 2
+            StructEv { beat: 24.0, mark: Some("FILL DRUMS".into()), tag: None }, // mesure 6
+            StructEv { beat: 32.0, mark: Some("BREAK".into()), tag: None },     // mesure 8
+        ];
+        // Mesure 1 : dernière avant le Couplet → fin de section + fill.
+        let m1 = cfg.struct_flags(1, 4.0);
+        assert!(m1.section_end && m1.fill && !m1.section_start);
+        // Mesure 2 : début de section.
+        let m2 = cfg.struct_flags(2, 4.0);
+        assert!(m2.section_start && !m2.section_end);
+        // Mesure 6 : annotation FILL.
+        assert!(cfg.struct_flags(6, 4.0).fill);
+        // Mesure 8 : annotation BREAK.
+        assert!(cfg.struct_flags(8, 4.0).brk);
+        // Mesure 4 : rien.
+        assert_eq!(cfg.struct_flags(4, 4.0), StructFlags::default());
+    }
+
+    /// STRUCTURE — le générateur réagit : crash sur l'attaque de section,
+    /// fill de transition en fin de section, et BREAK = instruments taisent
+    /// (sauf la batterie).
+    #[test]
+    fn generate_notes_reagit_a_la_structure() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.groove = "binaire".into();
+        // Balise au début de la mesure 4 + fill sur la mesure 2 + break m6.
+        cfg.structure = vec![
+            StructEv { beat: 8.0, mark: Some("FILL DRUMS".into()), tag: None },
+            StructEv { beat: 16.0, tag: Some("Refrain".into()), mark: None },
+            StructEv { beat: 24.0, mark: Some("BREAK".into()), tag: None },
+        ];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+
+        // Crash (49) au temps 0 de la mesure 4 (beat 16).
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS && n.pitch == 49
+            && (n.start_time - 16.0).abs() < 1e-9), "crash de section attendu au beat 16");
+        // Fill : au moins un tom (45/47/48/50) sur la mesure 2 (beats 8-12).
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS && [45, 47, 48, 50].contains(&n.pitch)
+            && n.start_time >= 8.0 && n.start_time < 12.0), "fill de toms attendu sur la mesure 2");
+        // BREAK mesure 6 (beats 24-28) : ni lead ni accent ni basse.
+        assert!(!out.iter().any(|n| n.start_time >= 24.0 && n.start_time < 28.0
+            && [CH_LEAD, CH_ACC, CH_BASS].contains(&n.channel)), "break : instruments muets");
+    }
+
+    /// REGGAE — longueur FIXE des accords plaqués Lead & Accent (demande
+    /// Eric 10/09) : 1/16 de temps en BINAIRE (skank staccato de
+    /// TheyWill_175), 1/12 de temps en TERNAIRE (pompe de MyBeautyFull_123).
+    /// Aucune note Lead/Accent reggae ne doit dépasser cette longueur — ni
+    /// la pompe, ni les appuis, ni le coup sec 2&4, ni le « sur le temps ».
+    #[test]
+    fn lead_et_accent_reggae_longueur_fixe() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+
+        // BINAIRE : 1/16 de temps (0,0625) sur TOUTES les notes Lead/Accent.
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.groove = "binaire".into();
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        for ch in [CH_LEAD, CH_ACC] {
+            let ns: Vec<_> = out.iter().filter(|n| n.channel == ch).collect();
+            assert!(!ns.is_empty(), "canal {ch} : des notes reggae doivent jouer");
+            assert!(ns.iter().all(|n| (n.duration - 1.0 / 16.0).abs() < 1e-9),
+                "canal {ch} binaire : durée fixe 1/16 de temps attendue");
+        }
+
+        // TERNAIRE : 1/12 de temps (0,0833).
+        let mut cfg2 = cfg_test();
+        cfg2.pattern = "reggae".into();
+        let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
+        for ch in [CH_LEAD, CH_ACC] {
+            let ns: Vec<_> = out2.iter().filter(|n| n.channel == ch).collect();
+            assert!(!ns.is_empty(), "canal {ch} : des notes reggae doivent jouer");
+            assert!(ns.iter().all(|n| (n.duration - 1.0 / 12.0).abs() < 1e-9),
+                "canal {ch} ternaire : durée fixe 1/12 de temps attendue");
+        }
+    }
+
     /// REGGAE : la pompe lead est transposée UNE OCTAVE PLUS BAS (demande
     /// Eric — binaire ET ternaire) ; les autres styles gardent l'octave.
     #[test]
@@ -3079,6 +3673,7 @@ mod tests_triolets {
         RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
+            structure: Vec::new(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },

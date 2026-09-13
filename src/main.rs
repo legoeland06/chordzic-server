@@ -385,6 +385,18 @@ fn sig_code(s: &str) -> u16 {
 
 // ─── Requêtes ──────────────────────────────────────────────────────────
 
+/// Événement de STRUCTURE envoyé par le frontend : balise de section ou
+/// annotation `** …`, positionné en temps (beats). Le générateur y place
+/// ses transitions (fill, crash de section, break).
+#[derive(Deserialize)]
+struct StructEvReq {
+    beat: f64,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    mark: Option<String>,
+}
+
 /// Requête POST /play — lance la séquence d'accords.
 ///
 /// Tous les champs ont des valeurs par défaut via serde, ce qui permet
@@ -443,6 +455,8 @@ struct PlayReq {
     custom_notes: Vec<CustomNote>,    // Notes personnalisées du PianoRoll (optionnel)
     #[serde(default)]
     custom_channels: Vec<u8>,         // Canaux en mode PianoRoll (même vides) — les autres canaux jouent le mode classique
+    #[serde(default)]
+    structure: Vec<StructEvReq>,      // Structure (balises + annotations) — transitions du générateur
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -809,6 +823,12 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         ]
     };
 
+    let structure: Vec<render::StructEv> = b.structure.iter().map(|e| render::StructEv {
+        beat: e.beat,
+        tag: e.tag.clone(),
+        mark: e.mark.clone(),
+    }).collect();
+
     let rcfg = render::RenderCfg {
         tempo: b.tempo,
         pattern: b.pattern.clone(),
@@ -817,6 +837,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         sig: b.sig.clone(),
         lead_inst: b.inst_val,
         seed: b.seed,
+        structure,
         tracks: tracks_cfg,
     };
 
