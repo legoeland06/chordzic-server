@@ -2108,6 +2108,18 @@ pub fn render_tracks_individual(
     Ok(out)
 }
 
+/// Limiteur DOUX : transparent en dessous de 0,95, arrondit progressivement
+/// au-delà (évite la saturation dure sans écraser le niveau).
+fn soft_limit(x: f32) -> f32 {
+    const T: f32 = 0.95;
+    if x.abs() <= T {
+        return x;
+    }
+    let s = x.signum();
+    let e = (x.abs() - T) / (1.0 - T);
+    s * (T + (1.0 - T) * (1.0 - (-e * 3.0).exp()))
+}
+
 /// Rendu « par piste » mixé : rend chaque piste séparément (voir
 /// `render_tracks_individual`), additionne les WAVs, normalise au pic
 /// (~0.5, -6 dBFS) pour un niveau stable quel que soit le nombre de pistes,
@@ -2161,15 +2173,10 @@ pub fn render_wav_mixed(
     }
     // ⚠️ Plus de normalisation « au pic » systématique : elle ANNULAIT tout
     // réglage de volume de piste (baisser le fader baissait le pic, donc la
-    // normalisation remontait d'autant → niveau final identique). Le mix est
-    // désormais simplement sommé puis atténué par le master ; une
-    // normalisation n'intervient QUE si le pic dépasse 1,0 (anti-saturation).
-    let norm = if pic > 1.0 { 0.95 / pic } else { 1.0 };
-    // Gain de mixage FIXE (×2.5) : compense la disparition de la
-    // normalisation automatique (les pistes FluidSynth sont rendues à plein
-    // niveau, le mix demande un peu de marge) — constant, donc le fader
-    // reste LINÉAIRE. L'atténuation n'intervient qu'au-delà de 1,0.
-    let gain = 2.5 * norm * (master_vol as f32) / 127.0;
+    // normalisation remontait d'autant → niveau final identique).
+    // Gain FIXE (0,5 = marge de mixage) × master volume → fader LINÉAIRE ;
+    // un limiteur DOUX n'intervient qu'au-delà de 0,95 (anti-saturation).
+    let gain = 0.5 * (master_vol as f32) / 127.0;
 
     let spec = WavSpec {
         channels: 2, sample_rate: 44100,
@@ -2178,8 +2185,8 @@ pub fn render_wav_mixed(
     let mut buf = Vec::new();
     if let Ok(mut w) = WavWriter::new(std::io::Cursor::new(&mut buf), spec) {
         for i in 0..ml.len() {
-            let _ = w.write_sample(((ml[i] * gain).clamp(-1.0, 1.0) * 32767.0) as i16);
-            let _ = w.write_sample(((mr[i] * gain).clamp(-1.0, 1.0) * 32767.0) as i16);
+            let _ = w.write_sample((soft_limit(ml[i] * gain) * 32767.0) as i16);
+            let _ = w.write_sample((soft_limit(mr[i] * gain) * 32767.0) as i16);
         }
         let _ = w.finalize();
     }

@@ -282,6 +282,26 @@ pub struct KitPad {
     pub reverse: bool,
 }
 
+/// Niveau de référence visé pour un échantillon décodé (crête) — les kits
+/// personnels sont ramenés à ce niveau : les échantillons « à pleine échelle »
+/// ne saturent plus le mix, et le FADER de piste redevient utile.
+pub const KIT_PEAK: f32 = 0.6;
+
+/// Ramène la crête d'un PCM stéréo entrelacé à `KIT_PEAK` (no-op si silence).
+fn normalize_peak(pcm: &mut [f32]) {
+    let mut peak = 0f32;
+    for v in pcm.iter() {
+        peak = peak.max(v.abs());
+    }
+    if peak <= 1e-6 {
+        return;
+    }
+    let k = KIT_PEAK / peak;
+    for v in pcm.iter_mut() {
+        *v *= k;
+    }
+}
+
 /// Inverse les trames d'un PCM stéréo entrelacé (reverse).
 fn reverse_frames(pcm: &mut [f32]) {
     let frames = pcm.len() / 2;
@@ -398,6 +418,8 @@ pub fn render_kit_track(
         if !cache.contains_key(&n.pitch) {
             match decode_sample(&path, pad.tune, sr) {
                 Ok(mut pcm) => {
+                    // Niveau de référence (crête) : évite la saturation du mix.
+                    normalize_peak(&mut pcm);
                     // REVERSE : lecture à l'envers (mêmes trames, ordre inversé).
                     if pad.reverse {
                         reverse_frames(&mut pcm);
