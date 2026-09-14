@@ -205,6 +205,10 @@ pub struct RenderCfg {
     /// est défini, la piste BATTERIE (canal 9) n'est plus synthétisée par
     /// FluidSynth mais MIXÉE depuis les échantillons du kit (v1.1).
     pub kit: Option<String>,
+    /// KITS de batterie perso PAR PISTE (canal → nom du kit) — PRIORITAIRE sur
+    /// `kit` (kit global historique). Plusieurs pistes de percussion peuvent
+    /// ainsi jouer des kits DIFFÉRENTS (Eric 15/09/2026).
+    pub kits: std::collections::HashMap<u8, String>,
 }
 
 /// Configuration d'une piste pour le render.
@@ -232,6 +236,7 @@ impl Default for RenderCfg {
             structure: Vec::new(),
             reggae: crate::reggae::ReggaeVars::default(),
             kit: None,
+            kits: Default::default(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2189,7 +2194,13 @@ pub fn render_tracks_individual(
         // par FluidSynth. En cas d'échec (kit absent/vide/indécodable), on
         // retombe sur le rendu FluidSynth habituel.
         let is_drums = t.channel == CH_DRUMS || t.drums;
-        let wav = match (cfg.kit.as_deref(), is_drums) {
+        // Kit de CETTE piste (multi-kit) sinon kit global (historique).
+        let kit_for = cfg
+            .kits
+            .get(&t.channel)
+            .map(|s| s.as_str())
+            .or(cfg.kit.as_deref());
+        let wav = match (kit_for, is_drums) {
             (Some(kit), true) => {
                 let kn: Vec<crate::kits::KitNote> = notes
                     .iter()
@@ -2563,7 +2574,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -2585,7 +2596,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -2777,7 +2788,7 @@ mod tests {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2902,7 +2913,7 @@ mod tests {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2934,7 +2945,7 @@ mod tests_courtes {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0), // déterministe pour les tests
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -4204,7 +4215,7 @@ mod tests_triolets {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None,
+            reggae: Default::default(), kit: None, kits: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },

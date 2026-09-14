@@ -472,6 +472,10 @@ struct PlayReq {
     /// rendue avec les ÉCHANTILLONS du kit (v1.1) au lieu de FluidSynth.
     #[serde(default)]
     kit: Option<String>,
+    /// KITS par canal (préférés au `kit` global) — multi-kit par piste de
+    /// percussion (Eric 15/09/2026).
+    #[serde(default)]
+    kits: std::collections::HashMap<u8, String>,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -857,6 +861,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         structure,
         reggae: b.reggae,
         kit: b.kit.clone(),
+        kits: b.kits.clone(),
         tracks: tracks_cfg,
     };
 
