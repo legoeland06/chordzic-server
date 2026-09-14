@@ -3503,6 +3503,27 @@ async fn kit_delete_sample(
     }
 }
 
+/// POST /kit/<name>/duplicate — DUPLIQUE le kit <name> sous un nouveau nom
+/// (body JSON `{ "name": "<nouveau>" }`). Copie le mapping ET les échantillons.
+async fn kit_duplicate(
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(v): axum::Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let to = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    match kits::duplicate(&name, &to) {
+        Ok(()) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({ "ok": true, "name": to })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
 /// GET /kit-file/<kit>/<file> — sert un échantillon de kit (audio/*).
 async fn kit_file(
     axum::extract::Path((kit, file)): axum::extract::Path<(String, String)>,
@@ -3660,6 +3681,7 @@ fn build_app(state: AppState) -> Router {
         .route("/pad-sample/:name", get(pad_sample))
         .route("/kits", get(kits_list))
         .route("/kit/:name", get(kit_load).post(kit_save).delete(kit_delete))
+        .route("/kit/:name/duplicate", post(kit_duplicate))
         .route(
             "/kit/:name/sample",
             post(kit_upload).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),

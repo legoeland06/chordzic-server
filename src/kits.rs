@@ -249,6 +249,47 @@ pub fn delete(name: &str) -> Result<(), String> {
     delete_in(Path::new(&kits_dir()), name)
 }
 
+/// DUPLIQUE un kit (mapping `kit.json` + échantillons) sous un NOUVEAU nom.
+/// Copie RÉELLE des fichiers (le mapping référence les noms de fichiers du
+/// dossier → une simple copie du JSON donnerait un kit cassé). Refuse
+/// d'écraser un kit existant.
+pub fn duplicate_in(root: &Path, from: &str, to: &str) -> Result<(), String> {
+    let src = kit_dir_in(root, from, false)
+        .ok_or_else(|| "nom de kit source invalide".to_string())?;
+    if !src.is_dir() {
+        return Err("kit source introuvable".into());
+    }
+    let dst = kit_dir_in(root, to, false)
+        .ok_or_else(|| "nom de kit cible invalide".to_string())?;
+    if dst.exists() {
+        return Err("un kit de ce nom existe déjà".into());
+    }
+    std::fs::create_dir_all(&dst).map_err(|e| format!("création impossible : {e}"))?;
+    for entry in std::fs::read_dir(&src).map_err(|e| e.to_string())?.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(fname) = p.file_name() else { continue };
+        std::fs::copy(&p, dst.join(fname)).map_err(|e| format!("copie impossible : {e}"))?;
+    }
+    // Le mapping porte le nom du kit → réécrit pour la copie.
+    if let Some(mut map) = load_in(root, to) {
+        if let Some(o) = map.as_object_mut() {
+            o.insert("name".into(), serde_json::Value::String(to.trim().to_string()));
+        }
+        let _ = std::fs::write(
+            dst.join("kit.json"),
+            serde_json::to_string_pretty(&map).unwrap_or_default(),
+        );
+    }
+    Ok(())
+}
+
+pub fn duplicate(from: &str, to: &str) -> Result<(), String> {
+    duplicate_in(Path::new(&kits_dir()), from, to)
+}
+
 // ─── RENDU AUDIO du kit (v1.1) : mixer les échantillons dans un WAV ───────
 
 fn one() -> f32 {
@@ -536,6 +577,35 @@ mod tests {
             w.write_sample(s).unwrap();
         }
         w.finalize().unwrap();
+    }
+
+    #[test]
+    fn duplicate_copie_mapping_et_echantillons() {
+        let root = tmp("dup");
+        // Kit source : mapping + un échantillon (vrai fichier).
+        save_in(&root, "Src", &serde_json::json!({
+            "name": "Src",
+            "samples": [{ "note": 36, "file": "kick.wav", "gain": 1 }]
+        }))
+        .unwrap();
+        let dir = kit_dir_in(&root, "Src", true).unwrap();
+        let bytes: &[u8] = b"RIFFfake-kick";
+        std::fs::write(dir.join("kick.wav"), bytes).unwrap();
+        // Duplication.
+        duplicate_in(&root, "Src", "Copie").unwrap();
+        // Le mapping de la copie porte son propre nom (mapping + samples copiés).
+        let m = load_in(&root, "Copie").unwrap();
+        assert_eq!(m["name"], "Copie");
+        assert_eq!(m["samples"][0]["file"], "kick.wav");
+        let copied = kit_dir_in(&root, "Copie", false).unwrap().join("kick.wav");
+        assert!(copied.is_file(), "échantillon copié");
+        assert_eq!(std::fs::read(&copied).unwrap(), bytes);
+        // Liste : les deux kits sont présents.
+        assert_eq!(list_in(&root).len(), 2);
+        // Refuse d'écraser un kit existant, et une source inexistante.
+        assert!(duplicate_in(&root, "Src", "Copie").is_err());
+        assert!(duplicate_in(&root, "Inexistant", "Autre").is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
