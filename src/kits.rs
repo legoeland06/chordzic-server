@@ -270,6 +270,26 @@ pub struct KitPad {
     pub looping: bool,
     #[serde(default)]
     pub choke: Option<String>,
+    /// Sensibilité à la vélocité (0..1) — 0 = toujours à plein niveau,
+    /// 1 = niveau proportionnel à la vélocité. Défaut 1.
+    #[serde(default = "one", rename = "velSens")]
+    pub vel_sens: f32,
+    /// Départ dans l'échantillon (ms) — saute l'attaque. Défaut 0.
+    #[serde(default, rename = "startMs")]
+    pub start_ms: f32,
+    /// Lecture inversée (reverse). Défaut false.
+    #[serde(default)]
+    pub reverse: bool,
+}
+
+/// Inverse les trames d'un PCM stéréo entrelacé (reverse).
+fn reverse_frames(pcm: &mut [f32]) {
+    let frames = pcm.len() / 2;
+    for i in 0..frames / 2 {
+        let j = frames - 1 - i;
+        pcm.swap(i * 2, j * 2);
+        pcm.swap(i * 2 + 1, j * 2 + 1);
+    }
 }
 
 /// Note de percussion à rendre (sous-ensemble de `render::CustomNote`).
@@ -377,7 +397,11 @@ pub fn render_kit_track(
         let Some(path) = sample_path_in(root, kit, &pad.file) else { continue };
         if !cache.contains_key(&n.pitch) {
             match decode_sample(&path, pad.tune, sr) {
-                Ok(pcm) => {
+                Ok(mut pcm) => {
+                    // REVERSE : lecture à l'envers (mêmes trames, ordre inversé).
+                    if pad.reverse {
+                        reverse_frames(&mut pcm);
+                    }
                     cache.insert(n.pitch, pcm);
                 }
                 Err(_) => continue,
@@ -407,7 +431,10 @@ pub fn render_kit_track(
             .map(|t| (t.max(0.0) * sr as f64).round() as usize)
             .unwrap_or(usize::MAX);
 
-        let gain = n.velocity as f32 / 127.0 * pad.gain.max(0.0);
+        // Vélocité pondérée par la SENSIBILITÉ du pad (velSens) × gain.
+        let sens = pad.vel_sens.clamp(0.0, 1.0);
+        let vel_frac = (n.velocity as f32 / 127.0).clamp(0.0, 1.0);
+        let gain = ((1.0 - sens) + sens * vel_frac) * pad.gain.max(0.0);
         // Pan équilibré (loi constante) : gain_l/gain_r.
         let pan = pad.pan.clamp(-1.0, 1.0);
         let gl = gain * (1.0 - pan).max(0.0).sqrt();
@@ -417,10 +444,12 @@ pub fn render_kit_track(
             continue;
         }
         let max_pos = frames.min(lim_frames);
+        // DÉPART dans l'échantillon (ms) — saute l'attaque.
+        let off = ((pad.start_ms.max(0.0) * sr as f32 / 1000.0) as usize).min(n_frames - 1);
         let total = if pad.looping {
             max_pos.saturating_sub(start)
         } else {
-            n_frames.min(max_pos.saturating_sub(start))
+            (n_frames - off).min(max_pos.saturating_sub(start))
         };
         // Extinction douce sur 5 ms (anti-clic) en fin de sample tronqué.
         let fade = ((0.005 * sr as f32) as usize).max(1);
@@ -429,7 +458,10 @@ pub fn render_kit_track(
             if pos >= max_pos {
                 break;
             }
-            let si = if pad.looping { k % n_frames } else { k };
+            let si = if pad.looping { (off + k) % n_frames } else { off + k };
+            if si >= n_frames {
+                break;
+            }
             let l = pcm[si * 2];
             let r = pcm[si * 2 + 1];
             let ramp = if pos + fade >= max_pos {
@@ -474,8 +506,7 @@ mod tests {
     }
 
     /// Mini WAV mono/44100 (carré 1 kHZ, 100 ms) — vrai fichier décodable.
-    fn mini_wav_file(path: &Path) {
-        use hound::{SampleFormat, WavSpec, WavWriter};
+    fn mini_wav_file(path: &Path) {        use hound::{SampleFormat, WavSpec, WavWriter};
         let spec = WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: SampleFormat::Int };
         let mut w = WavWriter::create(path, spec).unwrap();
         for i in 0..4410 {
@@ -732,6 +763,108 @@ mod tests {
         assert!(peak(0.0, 0.9) == 0, "silence avant 1,0 s (pas de tempo doublé)");
         assert!(peak(1.0, 1.1) > 1000, "la note sonne à 1,0 s (temps 2 @ 120 BPM)");
         assert!(peak(1.5, 2.0) == 0, "rien après (sample de 100 ms)");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn reverse_frames_inverse_l_ordre_des_trames() {
+        let mut pcm = vec![1.0, 1.5, 2.0, 2.5, 3.0, 3.5]; // 3 trames stéréo
+        reverse_frames(&mut pcm);
+        assert_eq!(pcm, vec![3.0, 3.5, 2.0, 2.5, 1.0, 1.5]);
+    }
+
+    /// WAV mono/44100 : silence 100 ms puis signal fort 100 ms (pour tester
+    /// le DÉPART dans l'échantillon).
+    fn rampe_wav_file(path: &Path) {
+        use hound::{SampleFormat, WavSpec, WavWriter};
+        let spec = WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut w = WavWriter::create(path, spec).unwrap();
+        for i in 0..8820 {
+            let s = if i < 4410 { 0i16 } else { if (i / 22) % 2 == 0 { 9000 } else { -9000 } };
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    /// velSens = 0 → le niveau ne dépend plus de la vélocité ; velSens = 1 → si.
+    #[test]
+    fn render_kit_track_vel_sens_module_la_nuance() {
+        let root = tmp("velsens");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        mini_wav_file(&dir.join("smp_k.wav"));
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_k.wav"}]
+        }))
+        .unwrap();
+        let peak_of = |wav: &[u8]| {
+            let mut rd = hound::WavReader::new(std::io::Cursor::new(wav)).unwrap();
+            rd.samples::<i16>().map(|x| x.unwrap().unsigned_abs()).max().unwrap_or(0)
+        };
+        // Deux notes : vélocité 20 puis 127.
+        let notes = [
+            KitNote { start_time: 0.0, pitch: 36, velocity: 20 },
+            KitNote { start_time: 0.4, pitch: 36, velocity: 127 },
+        ];
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 1.0, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        let seg = |from: f64, to: f64| {
+            let a = (from * 44100.0) as usize * 2;
+            let b = ((to * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        // velSens par défaut (1) : la note faible est BEAUCOUP plus basse.
+        let faible = seg(0.0, 0.1);
+        let fort = seg(0.4, 0.5);
+        assert!(fort > faible * 3, "nuance respectée ({faible} vs {fort})");
+        assert!(peak_of(&wav) > 1000);
+
+        // velSens = 0 : les deux notes au même niveau.
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_k.wav", "velSens": 0}]
+        }))
+        .unwrap();
+        let wav2 = render_kit_track(&root, "K", &notes, 60.0, 1.0, 44100).unwrap();
+        let mut rd2 = hound::WavReader::new(std::io::Cursor::new(&wav2)).unwrap();
+        let s2: Vec<i16> = rd2.samples::<i16>().map(|x| x.unwrap()).collect();
+        let seg2 = |from: f64, to: f64| {
+            let a = (from * 44100.0) as usize * 2;
+            let b = ((to * 44100.0) as usize * 2).min(s2.len());
+            s2[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert_eq!(seg2(0.0, 0.1), seg2(0.4, 0.5), "velSens 0 → niveau constant");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// startMs : le DÉBUT de l'échantillon est sauté (ici 100 ms de silence).
+    #[test]
+    fn render_kit_track_start_ms_saute_l_attaque() {
+        let root = tmp("startms");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        rampe_wav_file(&dir.join("smp_ramp.wav"));
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_ramp.wav"}]
+        }))
+        .unwrap();
+        let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 127 }];
+        // Sans départ : les 100 premiers ms sont silencieux.
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 0.5, 44100).unwrap();
+        let peak = |w: &[u8], from: f64, to: f64| {
+            let mut rd = hound::WavReader::new(std::io::Cursor::new(w)).unwrap();
+            let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+            let a = (from * 44100.0) as usize * 2;
+            let b = ((to * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert_eq!(peak(&wav, 0.0, 0.09), 0, "début silencieux");
+        assert!(peak(&wav, 0.1, 0.2) > 1000, "signal après 100 ms");
+        // Avec un départ de 100 ms : le signal démarre immédiatement.
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_ramp.wav", "startMs": 100}]
+        }))
+        .unwrap();
+        let wav2 = render_kit_track(&root, "K", &notes, 60.0, 0.5, 44100).unwrap();
+        assert!(peak(&wav2, 0.0, 0.05) > 1000, "l’attaque silencieuse est sautée");
         std::fs::remove_dir_all(&root).ok();
     }
 
