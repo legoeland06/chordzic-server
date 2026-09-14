@@ -2089,6 +2089,7 @@ pub fn render_tracks_individual(
                     std::path::Path::new(&crate::kits::kits_dir()),
                     kit,
                     &kn,
+                    cfg.tempo as f64,
                     duration_sec,
                     44100,
                 ) {

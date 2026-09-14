@@ -273,6 +273,9 @@ pub struct KitPad {
 }
 
 /// Note de percussion à rendre (sous-ensemble de `render::CustomNote`).
+/// ⚠️ `start_time` est en **TEMPS (beats)**, comme `render::CustomNote` —
+/// la conversion en secondes se fait dans `render_kit_track` avec le tempo.
+/// (L'oublier = samples joués à `tempo/60` × trop vite : « tempo doublé ».)
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KitNote {
     pub start_time: f64,
@@ -341,10 +344,19 @@ pub fn render_kit_track(
     root: &Path,
     kit: &str,
     notes: &[KitNote],
+    tempo: f64,
     duration_sec: f64,
     sr: u32,
 ) -> Result<Vec<u8>, String> {
     use hound::{SampleFormat, WavSpec, WavWriter};
+
+    // Beats → secondes (⚠️ `start_time` est en TEMPS, pas en secondes).
+    let spb = 60.0 / tempo.max(1.0);
+    let notes_s: Vec<KitNote> = notes
+        .iter()
+        .map(|n| KitNote { start_time: n.start_time * spb, ..*n })
+        .collect();
+    let notes: &[KitNote] = &notes_s;
 
     let pads = load_pads_in(root, kit).ok_or_else(|| "kit introuvable".to_string())?;
     if pads.is_empty() {
@@ -597,7 +609,7 @@ mod tests {
             KitNote { start_time: 0.2, pitch: 36, velocity: 127 },
             KitNote { start_time: 0.5, pitch: 49, velocity: 127 },
         ];
-        let wav = render_kit_track(&root, "K", &notes, 1.0, 44100).unwrap();
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 1.0, 44100).unwrap();
         let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
         let spec = rd.spec();
         assert_eq!(spec.channels, 2);
@@ -633,7 +645,7 @@ mod tests {
             KitNote { start_time: 0.0, pitch: 46, velocity: 127 },
             KitNote { start_time: 0.2, pitch: 42, velocity: 127 },
         ];
-        let wav = render_kit_track(&root, "K", &notes, 1.0, 44100).unwrap();
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 1.0, 44100).unwrap();
         let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
         let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
         let peak = |from_s: f64, to_s: f64| {
@@ -657,7 +669,7 @@ mod tests {
         }))
         .unwrap();
         let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 127 }];
-        let wav = render_kit_track(&root, "K", &notes, 0.5, 44100).unwrap();
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 0.5, 44100).unwrap();
         let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
         let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
         let peak = |from_s: f64, to_s: f64| {
@@ -683,7 +695,7 @@ mod tests {
         }))
         .unwrap();
         let notes = [KitNote { start_time: 0.1, pitch: 60, velocity: 100 }];
-        let wav = render_kit_track(&root, "K", &notes, 0.5, 44100).unwrap();
+        let wav = render_kit_track(&root, "K", &notes, 60.0, 0.5, 44100).unwrap();
         let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
         let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
         let peak = |from_s: f64, to_s: f64| {
@@ -697,12 +709,39 @@ mod tests {
     }
 
     #[test]
+    fn render_kit_track_convertit_les_temps_en_secondes() {
+        // 🔴 Régression « tempo doublé » : `start_time` est en TEMPS (beats),
+        // pas en secondes. À 120 BPM, un temps = 0,5 s → une note au temps 2
+        // doit sonner à 1,0 s (et pas à 2,0 s).
+        let root = tmp("tempo");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        mini_wav_file(&dir.join("smp_k.wav")); // 100 ms
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_k.wav"}]
+        }))
+        .unwrap();
+        let notes = [KitNote { start_time: 2.0, pitch: 36, velocity: 127 }]; // temps 2
+        let wav = render_kit_track(&root, "K", &notes, 120.0, 2.0, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        let peak = |from_s: f64, to_s: f64| {
+            let a = (from_s * 44100.0) as usize * 2;
+            let b = ((to_s * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert!(peak(0.0, 0.9) == 0, "silence avant 1,0 s (pas de tempo doublé)");
+        assert!(peak(1.0, 1.1) > 1000, "la note sonne à 1,0 s (temps 2 @ 120 BPM)");
+        assert!(peak(1.5, 2.0) == 0, "rien après (sample de 100 ms)");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn render_kit_track_refuse_kit_absent_ou_vide() {
         let root = tmp("empty");
         let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 100 }];
-        assert!(render_kit_track(&root, "Inconnu", &notes, 1.0, 44100).is_err());
+        assert!(render_kit_track(&root, "Inconnu", &notes, 60.0, 1.0, 44100).is_err());
         save_in(&root, "Vide", &serde_json::json!({"samples": []})).unwrap();
-        assert!(render_kit_track(&root, "Vide", &notes, 1.0, 44100).is_err());
+        assert!(render_kit_track(&root, "Vide", &notes, 60.0, 1.0, 44100).is_err());
         std::fs::remove_dir_all(&root).ok();
     }
 }
