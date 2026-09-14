@@ -87,6 +87,7 @@ const CH_LEAD: u8 = 0;   // Lead — pompe skank
 const CH_BASS: u8 = 2;   // Basse — walking ou tenue
 const CH_STR: u8 = 3;    // Nappes (strings/pad)
 const CH_ACC: u8 = 4;    // Accent 2&4
+const CH_PIANO: u8 = 5;  // Piano — GIMIC (figure adaptée à l'accord contextuel)
 const CH_DRUMS: u8 = 9;  // Drums (GM percussions)
 
 // Raccourcis notes drums (mêmes valeurs que dans patterns.rs)
@@ -149,6 +150,9 @@ pub struct StructFlags {
     pub stab: bool,
     /// RIFF : motif répété au lead (notes de l'accord en croches).
     pub riff: bool,
+    /// GIMIC : figure de PIANO adaptée à l'accord contextuel (canal 5).
+    /// Exemple de référence : `ChordZIC/grilles/sansTitreTest.json` mesure 59.
+    pub gimic: bool,
     /// BREAK CYMBAL (variante reggae) : caisse claire + crash sur 2 temps
     /// (le reste de la batterie de la mesure est coupé).
     pub break_cymbal: bool,
@@ -263,6 +267,8 @@ pub enum AnnotKind {
     Vamp,
     Stab,
     Riff,
+    /// GIMIC : figure de piano (motif à deux voix) calée sur l'accord.
+    Gimic,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -317,6 +323,8 @@ fn has_words(text: &str, words: &[&str]) -> bool {
 ///   · VAMP                              → comping seul (lead off)
 ///   · STAB                              → accord court accentué
 ///   · RIFF                              → motif répété au lead
+///   · GIMIC / GIMMICK                   → figure de piano (accord contextuel)
+///   · GIMIC / GIMMICK                   → figure de piano adaptée à l'accord
 pub fn annot_kind(mark: &str) -> AnnotKind {
     // L'ordre compte : les instructions les plus spécifiques d'abord.
     if has_words(mark, &["DRUMS", "ONLY"])
@@ -362,6 +370,8 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         AnnotKind::Stab
     } else if has_words(mark, &["RIFF"]) {
         AnnotKind::Riff
+    } else if has_words(mark, &["GIMIC"]) || has_words(mark, &["GIMMICK"]) {
+        AnnotKind::Gimic
     } else {
         AnnotKind::None
     }
@@ -378,6 +388,7 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
     };
     let clear_role = |f: &mut StructFlags| {
         f.solo = false; f.vamp = false; f.stab = false; f.riff = false;
+        f.gimic = false;
     };
     match kind {
         AnnotKind::Fill => f.fill = true,
@@ -392,6 +403,7 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
         AnnotKind::Vamp => { clear_role(f); f.vamp = true; }
         AnnotKind::Stab => { clear_role(f); f.stab = true; }
         AnnotKind::Riff => { clear_role(f); f.riff = true; }
+        AnnotKind::Gimic => { clear_role(f); f.gimic = true; }
         AnnotKind::None => {}
     }
 }
@@ -852,6 +864,39 @@ fn lead_rhythm(style: &str, binaire: bool) -> &'static [(f64, f64)] {
     }
 }
 
+/// Figure de GIMIC — motif de PIANO **adapté à l'accord contextuel** : deux
+/// voix qui alternent deux renversements de l'accord, posées sur les
+/// contretemps. Positions exprimées en FRACTIONS de mesure (donc valables
+/// pour toute signature) : 1/4, 3/8, 5/8, 3/4.
+///
+/// En 4/4 cela donne exactement l'exemple d'Eric
+/// (`ChordZIC/grilles/sansTitreTest.json`, mesure 59, accord Dm) :
+///   temps 1   → 3ce + 5te        (F3  A3)
+///   temps 1&  → fondamentale + 3ce à l'octave (D4  F4)
+///   temps 2&  → idem                          (D4  F4)
+///   temps 3   → 5te                            (A3)
+///
+/// `bass` = la FONDAMENTALE (1re note de l'accord, ex. D3 = 50) et `chord`
+/// = les notes SUIVANTES (3ce, 5te… — Dm → [53, 57]). Renvoie des couples
+/// (décalage en temps DANS la mesure, pitch) — fonction PURE (testable),
+/// aucune dépendance au seed : la figure est un CHOIX musical assumé, seule
+/// la transposition suit l'accord contextuel.
+pub fn gimic_figure(bass: u8, chord: &[u8], bar_beats: f64) -> Vec<(f64, u8)> {
+    // Accord d'une seule note : on réutilise la fondamentale (dégénère bien).
+    let t1 = chord.first().copied().unwrap_or(bass);
+    let t2 = chord.get(1).copied().unwrap_or(t1);
+    let up = |p: u8| p.saturating_add(12);
+    vec![
+        (0.250 * bar_beats, t1),
+        (0.250 * bar_beats, t2),
+        (0.375 * bar_beats, up(bass)),
+        (0.375 * bar_beats, up(t1)),
+        (0.625 * bar_beats, up(bass)),
+        (0.625 * bar_beats, up(t1)),
+        (0.750 * bar_beats, t2),
+    ]
+}
+
 /// Motifs de RIFF — indices dans les notes de l'accord, joués en croches
 /// (relancés toutes les 2 croches). La VARIANTE est tirée par MESURE (seed)
 /// → le riff vit au lieu de répéter éternellement le même dessin.
@@ -929,6 +974,8 @@ pub fn generate_notes(
     // « Percus » canal 1 de coolre.json) — générée automatiquement comme la
     // drums reggae (cycle de 8 mesures, ternaire/binaire).
     let percus_cfg = cfg.tracks.iter().find(|t| t.drums && t.channel != CH_DRUMS);
+    // Piste PIANO (canal 5) : sert au GIMIC (`** GIMIC`). Absente = muette.
+    let pian_cfg = cfg.tracks.iter().find(|t| t.channel == CH_PIANO);
 
     // Canal ABSENT de la config = piste supprimée côté utilisateur → MUET.
     // (map_or(true) : absence = muet. L'ancien map_or(false) laissait jouer
@@ -940,8 +987,10 @@ pub fn generate_notes(
     let drums_mute = drums_cfg.map_or(true, |t| t.mute);
     let acc_mute = acc_cfg.map_or(true, |t| t.mute);
     let percus_mute = percus_cfg.map_or(true, |t| t.mute);
+    let pian_mute = pian_cfg.map_or(true, |t| t.mute);
 
     let lead_vol = lead_cfg.map_or(80, |t| t.volume);
+    let pian_vol = pian_cfg.map_or(80, |t| t.volume);
     let bass_vol = bass_cfg.map_or(90, |t| t.volume);
     let str_vol = str_cfg.map_or(60, |t| t.volume);
     let drums_vol = drums_cfg.map_or(100, |t| t.volume);
@@ -1129,6 +1178,20 @@ pub fn generate_notes(
                         pitch: chord[idx], duration: 0.25, velocity: lv,
                     });
                 }
+            }
+        }
+
+        // ── GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5)
+        // ADAPTÉE à l'accord contextuel : les notes suivent l'harmonie de la
+        // mesure (voir `gimic_figure`). Piste absente ou muette = rien.
+        if !pian_mute && sf.gimic && !sf.melodic_muted() {
+            let pv = sc(pian_vol, 127);
+            let bar = bc.min(beats_per_bar as f64).max(1.0);
+            for (off, pitch) in gimic_figure(bass_note, &chord, bar) {
+                out.push(CustomNote {
+                    channel: CH_PIANO, start_time: abs_beats + off,
+                    pitch, duration: 0.0625, velocity: pv,
+                });
             }
         }
 
@@ -3517,6 +3580,73 @@ mod tests_courtes {
         let riff_leads = out.iter().filter(|n| n.channel == CH_LEAD
             && n.start_time >= 12.0 && n.start_time < 16.0).count();
         assert!(riff_leads >= 4, "riff : cellule répétée attendue (obtenu {riff_leads})");
+    }
+
+    /// GIMIC — figure PURE, exactement l'exemple d'Eric (mesure 59 de
+    /// sansTitreTest.json : Dm → F3/A3, D4/F4, D4/F4, A3).
+    #[test]
+    fn gimic_figure_adapte_a_l_accord() {
+        let fig = gimic_figure(50, &[53, 57], 4.0); // Dm : basse D3 + F3 A3
+        assert_eq!(
+            fig,
+            vec![(1.0, 53), (1.0, 57), (1.5, 62), (1.5, 65), (2.5, 62), (2.5, 65), (3.0, 57)],
+            "la figure doit reproduire l'exemple de la mesure 59 (Dm)"
+        );
+        // Autre accord → mêmes POSITIONS, hauteurs transposées (adaptation).
+        let fig2 = gimic_figure(45, &[48, 52], 4.0); // Am : basse A2 + C3 E3
+        assert_eq!(fig2.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
+                   fig.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
+                   "positions identiques quel que soit l'accord");
+        assert_eq!(fig2.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
+                   vec![48, 52, 57, 60, 57, 60, 52]);
+        // Signature 3/4 : positions en fractions de mesure → 3/4 des valeurs.
+        let fig3 = gimic_figure(50, &[53, 57], 3.0);
+        assert_eq!(fig3[0].0, 0.75);
+        // Accord d'UNE note (basse seule) : la figure dégénère sans panique.
+        let fig4 = gimic_figure(50, &[], 4.0);
+        assert_eq!(fig4.len(), 7);
+    }
+
+    /// GIMIC — le vocabulaire d'annotations est reconnu (mots entiers, casse).
+    #[test]
+    fn annot_kind_gimic() {
+        assert_eq!(annot_kind("GIMIC"), AnnotKind::Gimic);
+        assert_eq!(annot_kind("** gimic"), AnnotKind::Gimic);
+        assert_eq!(annot_kind("Gimmick piano"), AnnotKind::Gimic);
+        assert_eq!(annot_kind("STAB"), AnnotKind::Stab, "pas de confusion entre annotations");
+        assert_eq!(annot_kind("Bébé je t'aime"), AnnotKind::None, "paroles = ignoré");
+    }
+
+    /// GIMIC — la figure est écrite sur la piste PIANO (canal 5), seulement
+    /// là où l'annotation est posée, et seulement si la piste existe/joue.
+    #[test]
+    fn generate_notes_gimic_piano() {
+        let notes_arrays = vec![vec![50, 53, 57]; 2]; // 2 mesures de Dm
+        let beats = vec![4.0; 2];
+        let mut cfg = cfg_test();
+        cfg.tracks.push(TrackCfg {
+            channel: CH_PIANO, program: 0, volume: 100, mute: false, drums: false,
+            bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+        });
+        // Sans annotation : AUCUNE note sur le canal Piano.
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        assert!(!out.iter().any(|n| n.channel == CH_PIANO), "sans annotation : rien");
+        // Mesure 1 annotée GIMIC : la figure exacte, sur la 1re mesure seule.
+        cfg.structure = vec![StructEv { beat: 4.0, mark: Some("GIMIC".into()), tag: None,
+                                          end_beat: None, depth: 0 }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let mut gim: Vec<(f64, u8)> = out.iter().filter(|n| n.channel == CH_PIANO)
+            .map(|n| (n.start_time, n.pitch)).collect();
+        gim.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(gim, vec![(5.0, 53), (5.0, 57), (5.5, 62), (5.5, 65),
+                             (6.5, 62), (6.5, 65), (7.0, 57)],
+                   "gimic attendu sur la mesure annotée (transposé de +1 mesure)");
+        assert!(out.iter().filter(|n| n.channel == CH_PIANO).all(|n| n.duration <= 0.25),
+                "figure staccato");
+        // Piste muette : plus rien.
+        cfg.tracks.last_mut().unwrap().mute = true;
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        assert!(!out.iter().any(|n| n.channel == CH_PIANO), "piste muette : silence");
     }
 
     /// STRUCTURE — drapeaux par mesure (balises + annotations).
