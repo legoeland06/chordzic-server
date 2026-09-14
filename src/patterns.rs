@@ -388,9 +388,9 @@ pub fn jazz_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<
 /// RYTHMIQUE DE LA CHARLEY varie par seed (5 variantes) et des PERCUSSIONS
 /// DISCRÈTES colorent le pattern. COORDONNÉ par le générateur-hôte.
 /// Format retour : (pos_tiers 0-11, pitch, vel, durée en tiers).
-fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
-    let ev = crate::host::host_events(host_seed, mes_abs);
+    let ev = crate::host::host_events_v(host_seed, mes_abs, vars);
     let h = mes_hash(seed, mes_abs);
     let r0 = h & 0xFF;         // variante charley + kick ghost
     let r1 = (h >> 8) & 0xFF;  // HH pédale/ouverte + ride-bell
@@ -409,7 +409,7 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     } else if ev.fill {
         82 // vD dense
     } else {
-        r0 % 100
+        vars.pick_hat_variant(r0 % 100)
     };
     match v {
         0..=49 => {
@@ -462,21 +462,21 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     }
 
     // ── HH pédale (44) : coups discrets (jamais sur le drop, déjà pris) ──
-    if r1 % 100 < 40 {
+    if r1 % 100 < vars.pedal_drop_rate as u64 {
         out.push((6, 44, 55, 1)); // avec le drop
     }
-    if r1 % 100 < 15 {
+    if r1 % 100 < vars.pedal_t1_rate as u64 {
         out.push((0, 44, 45, 1)); // temps 1
     }
-    if r2 % 100 < 12 && !ev.fill {
+    if r2 % 100 < vars.pedal_t4_rate as u64 && !ev.fill {
         out.push((9, 44, 50, 1)); // temps 4
     }
 
     // ── HH ouverte (46) : fin de phrase GARANTIE (phrase_end), sinon rare ──
-    if ev.phrase_end || r1 % 100 >= 80 {
+    if ev.phrase_end || r1 % 100 < vars.open_end_rate as u64 {
         out.push((11, 46, 70, 1)); // 4e triolet (ouverte)
     }
-    if r2 % 100 >= 88 {
+    if r2 % 100 < vars.open_t1_rate as u64 {
         out.push((0, 46, 55, 1)); // temps 1
     }
 
@@ -489,9 +489,9 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     } else if ev.breath {
         (0, 0)
     } else if m >= 4 {
-        (55, 3)
+        (vars.ghost_rate_b as u64, 3)
     } else {
-        (30, 2)
+        (vars.ghost_rate_a as u64, 2)
     };
     if r2 % 100 < prob && max_n > 0 {
         let pos = shuffled_offbeats(h);
@@ -506,7 +506,7 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     }
 
     // ── Kick ghost (doubles) : 2e moitié de cycle ; GARANTI sur FILL ──
-    if ev.fill || (m >= 4 && r0 % 100 >= 70) {
+    if ev.fill || (m >= 4 && r0 % 100 >= vars.kick_ghost_rate as u64) {
         let kp = match r0 % 3 {
             0 => 0u8,
             1 => 2u8,
@@ -516,13 +516,13 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     }
 
     // ── Couleurs rares : ride-bell (53), china (52), splash (55) ──
-    if r1 % 100 >= 90 {
+    if r1 % 100 < vars.ride_bell_rate as u64 {
         out.push((6, 53, 62, 2)); // ride-bell avec le drop
     }
-    if r2 % 100 < 8 {
+    if r2 % 100 < vars.china_rate as u64 {
         out.push((0, 52, 100, 1)); // china temps 1
     }
-    if r2 % 100 >= 92 && m >= 4 && !ev.fill {
+    if r2 % 100 < vars.splash_rate as u64 && m >= 4 && !ev.fill {
         out.push((9, 55, 60, 1)); // splash temps 4 (2e moitié)
     }
 
@@ -543,9 +543,9 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
 /// 5 variantes adaptées, percussions discrètes sur les contretemps
 /// impairs {1,3,5,7}, coordonné par le générateur-hôte (fills/breath).
 /// Format retour : (pos_croches 0-7, pitch, vel, durée en demis-temps).
-fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
-    let ev = crate::host::host_events(host_seed, mes_abs);
+    let ev = crate::host::host_events_v(host_seed, mes_abs, vars);
     let h = mes_hash(seed, mes_abs);
     let r0 = h & 0xFF;         // variante charley + kick ghost
     let r1 = (h >> 8) & 0xFF;  // HH pédale/ouverte + ride-bell
@@ -564,7 +564,7 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     } else if ev.fill {
         82 // dense
     } else {
-        r0 % 100
+        vars.pick_hat_variant(r0 % 100)
     };
     match v {
         0..=49 => {
@@ -616,21 +616,21 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     }
 
     // ── HH pédale (44) : coups discrets ──
-    if r1 % 100 < 40 {
+    if r1 % 100 < vars.pedal_drop_rate as u64 {
         out.push((4, 44, 55, 1)); // avec le drop
     }
-    if r1 % 100 < 15 {
+    if r1 % 100 < vars.pedal_t1_rate as u64 {
         out.push((0, 44, 45, 1)); // temps 1
     }
-    if r2 % 100 < 12 && !ev.fill {
+    if r2 % 100 < vars.pedal_t4_rate as u64 && !ev.fill {
         out.push((6, 44, 50, 1)); // temps 4
     }
 
     // ── HH ouverte (46) : fin de phrase GARANTIE, sinon rare ──
-    if ev.phrase_end || r1 % 100 >= 80 {
+    if ev.phrase_end || r1 % 100 < vars.open_end_rate as u64 {
         out.push((7, 46, 70, 1)); // et4 (ouverte)
     }
-    if r2 % 100 >= 88 {
+    if r2 % 100 < vars.open_t1_rate as u64 {
         out.push((0, 46, 55, 1)); // temps 1
     }
 
@@ -641,9 +641,9 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     } else if ev.breath {
         (0, 0)
     } else if m >= 4 {
-        (55, 3)
+        (vars.ghost_rate_b as u64, 3)
     } else {
-        (30, 2)
+        (vars.ghost_rate_a as u64, 2)
     };
     if r2 % 100 < prob && max_n > 0 {
         // Les 4 contretemps binaires (positions impaires 1,3,5,7).
@@ -659,7 +659,7 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     }
 
     // ── Kick ghost (doubles) : 2e moitié de cycle ; GARANTI sur FILL ──
-    if ev.fill || (m >= 4 && r0 % 100 >= 70) {
+    if ev.fill || (m >= 4 && r0 % 100 >= vars.kick_ghost_rate as u64) {
         let kp = match r0 % 3 {
             0 => 0u8,
             1 => 1u8,
@@ -669,13 +669,13 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
     }
 
     // ── Couleurs rares : ride-bell (53), china (52), splash (55) ──
-    if r1 % 100 >= 90 {
+    if r1 % 100 < vars.ride_bell_rate as u64 {
         out.push((4, 53, 62, 1)); // ride-bell avec le drop
     }
-    if r2 % 100 < 8 {
+    if r2 % 100 < vars.china_rate as u64 {
         out.push((0, 52, 100, 1)); // china temps 1
     }
-    if r2 % 100 >= 92 && m >= 4 && !ev.fill {
+    if r2 % 100 < vars.splash_rate as u64 && m >= 4 && !ev.fill {
         out.push((6, 55, 60, 1)); // splash temps 4 (2e moitié)
     }
 
@@ -718,11 +718,11 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
 // reggae_hits/jazz_hits. Instrumentarium GM : 56 Cowbell, 58 Vibraslap,
 // 59 Ride Cymbal 2, 60 Hi Bongo, 61 Low Bongo, 63 Open Hi Conga,
 // 69 Cabasa, 74 Low Agogo.
-pub fn percus_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+pub fn percus_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     if binaire {
-        percus_hits_binaire(seed, host_seed, mes_abs)
+        percus_hits_binaire(seed, host_seed, mes_abs, vars)
     } else {
-        percus_hits_ternaire(seed, host_seed, mes_abs)
+        percus_hits_ternaire(seed, host_seed, mes_abs, vars)
     }
 }
 
@@ -748,29 +748,36 @@ fn percus_light(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
     }
 }
 
-/// FILL de batterie de TRANSITION (fin de section / annotation `** FILL`) :
-/// descente de toms sur la 2e moitié de la mesure (positions en unités de
-/// subdivision — 12 par mesure en ternaire, 8 en binaire). Utilisé par le
-/// générateur de STRUCTURE (render.rs) : mêmes hits pour tous les styles.
-pub fn drum_fill_hits(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
-    // (position, pitch, vélocité, durée) — pitches GM toms + caisse claire.
-    if binaire {
-        vec![
-            (4, 50, 92, 1),   // High Tom
-            (5, 47, 102, 1),  // Low-Mid Tom
-            (6, 45, 110, 1),  // Low Tom
-            (7, 38, 120, 1),  // Snare (chute)
-        ]
-    } else {
-        vec![
-            (6, 50, 90, 1),   // High Tom
-            (7, 48, 96, 1),   // Hi-Mid Tom
-            (8, 47, 104, 1),  // Low-Mid Tom
-            (9, 45, 110, 1),  // Low Tom
-            (10, 43, 114, 1), // High Floor Tom
-            (11, 38, 120, 1), // Snare (chute)
-        ]
-    }
+/// VARIANTES de FILL de batterie — motifs (position en subdivision, pitch,
+/// vélocité, durée) tirés PAR MESURE (seed). `variety` limite le nombre de
+/// motifs actifs (1 = toujours le premier → variabilité minimale).
+/// Positions : 12 par mesure en ternaire, 8 en binaire (comme les patterns).
+/// Demande Eric 14/09 : « faire de même avec FILL ».
+pub fn fill_variant(seed: u64, mes_abs: u32, binaire: bool, variety: u32) -> &'static [(u8, u8, u8, u8)] {
+    const TER: [&[(u8, u8, u8, u8)]; 5] = [
+        // vA — référence : descente de toms (chute caisse claire)
+        &[(6, 50, 90, 1), (7, 48, 96, 1), (8, 47, 104, 1), (9, 45, 110, 1), (10, 43, 114, 1), (11, 38, 120, 1)],
+        // vB — roulement de caisse claire (crescendo)
+        &[(6, 38, 88, 1), (7, 38, 94, 1), (8, 38, 100, 1), (9, 38, 106, 1), (10, 38, 113, 1), (11, 38, 120, 1)],
+        // vC — toms espacés + crash final
+        &[(6, 50, 96, 1), (8, 47, 106, 1), (10, 45, 114, 1), (11, 49, 118, 2)],
+        // vD — fill court (3 derniers triolets)
+        &[(9, 47, 104, 1), (10, 45, 112, 1), (11, 38, 120, 1)],
+        // vE — syncopé (kick + caisse claire)
+        &[(6, 36, 100, 1), (8, 38, 110, 1), (10, 36, 106, 1), (11, 38, 122, 1)],
+    ];
+    const BIN: [&[(u8, u8, u8, u8)]; 5] = [
+        &[(4, 50, 92, 1), (5, 47, 102, 1), (6, 45, 110, 1), (7, 38, 120, 1)],
+        &[(4, 38, 90, 1), (5, 38, 98, 1), (6, 38, 108, 1), (7, 38, 120, 1)],
+        &[(4, 50, 96, 1), (6, 47, 106, 1), (7, 49, 118, 2)],
+        &[(5, 47, 104, 1), (6, 45, 112, 1), (7, 38, 120, 1)],
+        &[(4, 36, 100, 1), (6, 38, 112, 1), (7, 38, 122, 1)],
+    ];
+    let table = if binaire { &BIN } else { &TER };
+    let n = table.len() as u64;
+    let v = (variety.clamp(1, n as u32)) as u64;
+    let h = crate::render::mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x2545_F491_4F6C_DD1D)));
+    table[(h % v) as usize]
 }
 
 /// CRASH de SECTION : cymbale crash au temps 1 (début d'une nouvelle
@@ -805,9 +812,9 @@ pub fn drum_build_hits(binaire: bool) -> Vec<(u8, u8, u8, u8)> {
     }
 }
 
-fn percus_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn percus_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
-    let ev = crate::host::host_events(host_seed, mes_abs);
+    let ev = crate::host::host_events_v(host_seed, mes_abs, vars);
     let h = mes_hash(seed, mes_abs);
     let r0 = h & 0xFF;
     let r1 = (h >> 8) & 0xFF;
@@ -861,9 +868,9 @@ fn percus_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8,
     out
 }
 
-fn percus_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, u8, u8)> {
+fn percus_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
-    let ev = crate::host::host_events(host_seed, mes_abs);
+    let ev = crate::host::host_events_v(host_seed, mes_abs, vars);
     let h = mes_hash(seed, mes_abs);
     let r0 = h & 0xFF;
     let r1 = (h >> 8) & 0xFF;
@@ -921,11 +928,11 @@ fn percus_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32) -> Vec<(u8, u8, 
 /// coordonné par le générateur-hôte (fills/breath). Le format retour suit
 /// la subdivision du mode : (pos_sub, pitch, vel, durée_en_sub) — diviser
 /// par 3 (ternaire) ou 2 (binaire) pour des temps.
-pub fn reggae_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool) -> Vec<(u8, u8, u8, u8)> {
+pub fn reggae_hits(seed: u64, host_seed: u64, mes_abs: u32, binaire: bool, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     if binaire {
-        reggae_hits_binaire(seed, host_seed, mes_abs)
+        reggae_hits_binaire(seed, host_seed, mes_abs, vars)
     } else {
-        reggae_hits_ternaire(seed, host_seed, mes_abs)
+        reggae_hits_ternaire(seed, host_seed, mes_abs, vars)
     }
 }
 
@@ -1148,7 +1155,7 @@ mod tests {
         // pour TOUTES les mesures et tous les seeds.
         for seed in 0..30u64 {
             for m in 0..16u32 {
-                let hits = reggae_hits(seed, seed, m, false);
+                let hits = reggae_hits(seed, seed, m, false, &crate::reggae::ReggaeVars::default());
                 assert!(hits.iter().any(|&(p, pp, v, _)| p == 6 && pp == 36 && v == 120), "kick drop (seed {seed}, mes {m})");
                 assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 37), "rim drop (seed {seed}, mes {m})");
                 assert!(hits.iter().any(|&(p, pp, _, _)| p == 6 && pp == 42), "HH drop (seed {seed}, mes {m})");
@@ -1165,7 +1172,7 @@ mod tests {
         // Les ghost snare (percussions discrètes) restent sur les contretemps.
         for seed in 0..50u64 {
             for m in 0..16u32 {
-                for &(p, pp, v, _) in &reggae_hits(seed, seed, m, false) {
+                for &(p, pp, v, _) in &reggae_hits(seed, seed, m, false, &crate::reggae::ReggaeVars::default()) {
                     if pp == 38 {
                         assert!(!matches!(p, 0 | 3 | 6 | 9), "ghost snare sur un temps");
                         assert!(v <= 39, "ghost snare discret (vel {v})");
@@ -1181,7 +1188,7 @@ mod tests {
         // toutes les positions < 8, ghost snare sur contretemps impairs.
         for seed in 0..30u64 {
             for m in 0..16u32 {
-                let hits = reggae_hits(seed, seed, m, true);
+                let hits = reggae_hits(seed, seed, m, true, &crate::reggae::ReggaeVars::default());
                 assert!(hits.iter().any(|&(p, pp, v, _)| p == 4 && pp == 36 && v == 120),
                     "kick drop pos 4 (seed {seed}, mes {m})");
                 assert!(hits.iter().any(|&(p, pp, _, _)| p == 4 && pp == 37), "rim drop pos 4");
@@ -1197,9 +1204,9 @@ mod tests {
             }
         }
         // Crash en tête de cycle (mes 0) et charley présente.
-        assert!(reggae_hits(3, 3, 0, true).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49),
+        assert!(reggae_hits(3, 3, 0, true, &crate::reggae::ReggaeVars::default()).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49),
             "crash début de cycle (binaire)");
-        assert!(reggae_hits(3, 3, 0, true).iter().any(|&(_, pp, _, _)| pp == 42), "charley présente");
+        assert!(reggae_hits(3, 3, 0, true, &crate::reggae::ReggaeVars::default()).iter().any(|&(_, pp, _, _)| pp == 42), "charley présente");
     }
 
     #[test]
@@ -1208,8 +1215,8 @@ mod tests {
         // seulement la vélocité).
         let mut differ = false;
         for m in 0..8u32 {
-            let a: Vec<(u8, u8)> = reggae_hits(5, 5, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
-            let b: Vec<(u8, u8)> = reggae_hits(6, 6, m, true).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let a: Vec<(u8, u8)> = reggae_hits(5, 5, m, true, &crate::reggae::ReggaeVars::default()).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = reggae_hits(6, 6, m, true, &crate::reggae::ReggaeVars::default()).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
             if a != b {
                 differ = true;
                 break;
@@ -1227,7 +1234,7 @@ mod tests {
         for seed in 0..300u64 {
             for m in 0..32u32 {
                 let ev = crate::host::host_events(seed, m);
-                let hits = reggae_hits(seed, seed, m, true);
+                let hits = reggae_hits(seed, seed, m, true, &crate::reggae::ReggaeVars::default());
                 if ev.fill && !fill_ok {
                     assert!(hits.iter().any(|&(_, pp, _, _)| pp == 38),
                         "fill binaire → ghost snare garanti");
@@ -1248,8 +1255,8 @@ mod tests {
         // La RYTHMIQUE DE LA CHARLEY change avec le seed (variantes A-E).
         let mut differ = false;
         for m in 0..8u32 {
-            let a: Vec<(u8, u8)> = reggae_hits(3, 3, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
-            let b: Vec<(u8, u8)> = reggae_hits(4, 4, m, false).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let a: Vec<(u8, u8)> = reggae_hits(3, 3, m, false, &crate::reggae::ReggaeVars::default()).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
+            let b: Vec<(u8, u8)> = reggae_hits(4, 4, m, false, &crate::reggae::ReggaeVars::default()).iter().map(|&(p, pp, _, _)| (p, pp)).collect();
             if a != b {
                 differ = true;
                 break;
@@ -1257,7 +1264,7 @@ mod tests {
         }
         assert!(differ, "deux seeds doivent produire des grooves reggae différents");
         // Le crash marque le début du cycle (mes 0).
-        assert!(reggae_hits(3, 3, 0, false).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
+        assert!(reggae_hits(3, 3, 0, false, &crate::reggae::ReggaeVars::default()).iter().any(|&(p, pp, _, _)| p == 0 && pp == 49), "crash début de cycle");
     }
 
     // ─── percus_hits : la piste « Percus » (bongos/congas/cabasa/…) ────
@@ -1275,14 +1282,14 @@ mod tests {
                 if ev.fill || ev.breath {
                     return false;
                 }
-                let hits = percus_hits(seed, seed, m, false);
+                let hits = percus_hits(seed, seed, m, false, &crate::reggae::ReggaeVars::default());
                 hits.iter().all(|&(_, pp, _, _)| pp != 59 && pp != 74)
             });
             if ok { break; }
             seed += 1;
         }
         for m in 0..8u32 {
-            let hits = percus_hits(seed, seed, m, false);
+            let hits = percus_hits(seed, seed, m, false, &crate::reggae::ReggaeVars::default());
             match m {
                 0 => {
                     // Cabasa 69 au 3e triolet du t3.
@@ -1320,13 +1327,13 @@ mod tests {
                 if ev.fill || ev.breath {
                     return false;
                 }
-                percus_hits(seed, seed, m, true).iter().all(|&(_, pp, _, _)| pp != 59 && pp != 74)
+                percus_hits(seed, seed, m, true, &crate::reggae::ReggaeVars::default()).iter().all(|&(_, pp, _, _)| pp != 59 && pp != 74)
             });
             if ok { break; }
             seed += 1;
         }
         for m in 0..8u32 {
-            let hits = percus_hits(seed, seed, m, true);
+            let hits = percus_hits(seed, seed, m, true, &crate::reggae::ReggaeVars::default());
             assert!(hits.iter().all(|&(p, _, _, d)| p < 8 && d >= 1 && d <= 4),
                 "positions < 8, durées ≤ 2 temps (m{m}) : {hits:?}");
             match m {
@@ -1360,13 +1367,13 @@ mod tests {
             // Agogo : le seed déclenche la variante (r0 < 15) SANS être
             // court-circuité par un fill/breath ou la variante ride.
             if h & 0xFF < 15 && !ev.fill && !ev.breath && ((h >> 8) & 0xFF) % 100 < 92 {
-                let m1 = percus_hits(seed, seed, 1, false);
+                let m1 = percus_hits(seed, seed, 1, false, &crate::reggae::ReggaeVars::default());
                 if m1.iter().any(|&(_, pp, _, _)| pp == 74) { agogo = true; }
             }
             // Ride : le seed déclenche la variante (r1 % 100 >= 92) hors
             // fill/breath (qui court-circuitent avant).
             if ((h >> 8) & 0xFF) % 100 >= 92 && !ev.fill && !ev.breath {
-                let m = percus_hits(seed, seed, 1, false);
+                let m = percus_hits(seed, seed, 1, false, &crate::reggae::ReggaeVars::default());
                 if m.iter().any(|&(_, pp, _, _)| pp == 59) { ride = true; }
             }
         }
@@ -1383,7 +1390,7 @@ mod tests {
                 let fill = crate::host::host_events(seed, m).fill;
                 let breath = crate::host::host_events(seed, m).breath;
                 if fill || breath {
-                    let hits = percus_hits(seed, seed, m, false);
+                    let hits = percus_hits(seed, seed, m, false, &crate::reggae::ReggaeVars::default());
                     assert_eq!(hits, vec![(11, 69, 50, 1)], "fill/breath → cabasa seul (seed={seed} m={m})");
                 }
             }

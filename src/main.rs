@@ -37,6 +37,7 @@ mod midi;
 mod mpe;
 mod pads;
 mod patterns;
+mod reggae;
 mod render;
 mod samples;
 mod live_instrument;
@@ -395,6 +396,13 @@ struct StructEvReq {
     tag: Option<String>,
     #[serde(default)]
     mark: Option<String>,
+    /// Fin de plage d'une annotation encadrante (`<DRUMS ONLY> … </…>`),
+    /// en temps (exclusive). Absent = annotation ponctuelle (`** FILL`).
+    #[serde(default)]
+    end_beat: Option<f64>,
+    /// Profondeur d'imbrication (0 = externe). La plus grande gagne.
+    #[serde(default)]
+    depth: u32,
 }
 
 /// Requête POST /play — lance la séquence d'accords.
@@ -457,6 +465,8 @@ struct PlayReq {
     custom_channels: Vec<u8>,         // Canaux en mode PianoRoll (même vides) — les autres canaux jouent le mode classique
     #[serde(default)]
     structure: Vec<StructEvReq>,      // Structure (balises + annotations) — transitions du générateur
+    #[serde(default)]
+    reggae: crate::reggae::ReggaeVars, // Variabilité du style reggae (frontend 14/09)
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -827,6 +837,8 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         beat: e.beat,
         tag: e.tag.clone(),
         mark: e.mark.clone(),
+        end_beat: e.end_beat,
+        depth: e.depth,
     }).collect();
 
     let rcfg = render::RenderCfg {
@@ -838,6 +850,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         lead_inst: b.inst_val,
         seed: b.seed,
         structure,
+        reggae: b.reggae,
         tracks: tracks_cfg,
     };
 
@@ -1468,6 +1481,20 @@ async fn midi_port(State(s): State<AppState>, Json(b): Json<MidiPortReq>) -> imp
 }
 
 /// GET /click — config de la piste de clic (mode Navig).
+/// GET /reggae-vars — valeurs par défaut (historiques) des paramètres de
+/// variabilité du style reggae + les presets proposés. Le frontend les
+/// charge pour construire son panneau de réglage (UX 14/09/2026).
+async fn get_reggae_vars() -> impl IntoResponse {
+    let presets: Vec<serde_json::Value> = crate::reggae::PRESETS
+        .iter()
+        .map(|(k, label, v)| serde_json::json!({ "key": k, "label": label, "vars": v }))
+        .collect();
+    axum::Json(serde_json::json!({
+        "defaults": crate::reggae::ReggaeVars::default(),
+        "presets": presets,
+    }))
+}
+
 async fn get_click(State(s): State<AppState>) -> impl IntoResponse {
     let c = click::load(&s.click);
     let cfg = serde_json::json!({
@@ -3548,6 +3575,7 @@ fn build_app(state: AppState) -> Router {
         .route("/rec-midi-state", get(rec_midi_state))
         .route("/tts", post(tts))
         .route("/click", get(get_click).post(post_click))
+        .route("/reggae-vars", get(get_reggae_vars))
         .route("/navig-click-start", post(navig_click_start))
         .route("/navig-click-stop", post(navig_click_stop))
         .route("/navig-play", post(navig_play))

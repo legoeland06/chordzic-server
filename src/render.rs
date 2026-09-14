@@ -19,7 +19,7 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
-use crate::patterns::{drum_build_hits, drum_fill_hits, jazz_hits, reggae_hits, percus_hits, sc, section_crash};
+use crate::patterns::{drum_build_hits, fill_variant, jazz_hits, reggae_hits, percus_hits, sc, section_crash};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -97,17 +97,27 @@ const RIM: u8 = 37;      // Rimshot
 
 // ─── Config de rendu ─────────────────────────────────────────────────
 
-/// Événement de STRUCTURE du morceau (balise de section ou annotation
-/// `** …`) positionné en TEMPS — envoyé par le frontend depuis le champ
-/// d'édition (parseGrille → structure). Le générateur y place ses
-/// transitions (fill de batterie, crash de section, break…).
+/// Événement de STRUCTURE du morceau — soit une balise de SECTION
+/// (`<Couplet>`), soit une ANNOTATION. Une annotation peut être :
+/// - **PONCTUELLE** (`** FILL`) : n'agit que sur SA mesure (`end_beat = None`) ;
+/// - **ENCADRANTE** (`<DRUMS ONLY> … </DRUMS ONLY>`) : agit sur TOUTE la plage
+///   `[beat, end_beat[` (en temps).
+///
+/// `depth` = profondeur d'imbrication (0 = niveau le plus externe). En cas de
+/// chevauchement, la balise la PLUS INTERNE (depth la plus grande) écrase les
+/// flags concurrents des balises qui la contiennent (règle Eric 14/09/2026).
 #[derive(Debug, Clone, Default)]
 pub struct StructEv {
     pub beat: f64,
     /// Balise de section (ex. "Couplet") — None si c'est une annotation.
     pub tag: Option<String>,
-    /// Annotation `** …` (ex. "FILL DRUMS", "BREAK") — None si balise.
+    /// Annotation (ex. "FILL DRUMS", "BREAK", "DRUMS ONLY") — None si balise.
     pub mark: Option<String>,
+    /// Fin de la PLAGE d'une annotation encadrante (temps, exclusive).
+    /// `None` = annotation ponctuelle (n'agit que sur sa mesure).
+    pub end_beat: Option<f64>,
+    /// Profondeur d'imbrication (0 = externe). La plus grande gagne.
+    pub depth: u32,
 }
 
 /// Sous-ensemble musical d'un événement de structure pour UNE mesure.
@@ -139,6 +149,12 @@ pub struct StructFlags {
     pub stab: bool,
     /// RIFF : motif répété au lead (notes de l'accord en croches).
     pub riff: bool,
+    /// BREAK CYMBAL (variante reggae) : caisse claire + crash sur 2 temps
+    /// (le reste de la batterie de la mesure est coupé).
+    pub break_cymbal: bool,
+    /// Reprise DÉPOUILLÉE (mesure SUIVANT un BREAK CYMBAL) : pas de cymbales
+    /// (« pêches » incluses : crash, splash, ride, charley).
+    pub no_cymbals: bool,
 }
 
 impl StructFlags {
@@ -177,6 +193,10 @@ pub struct RenderCfg {
     /// historique). Règle Eric 10/09/2026 : le générateur réagit aux
     /// balises ET aux annotations.
     pub structure: Vec<StructEv>,
+    /// PARAMÈTRES de VARIABILITÉ reggae (Eric 14/09) : densité d'ornements,
+    /// taux de fill/breath, variété de charley, fantaisie de basse. Défaut =
+    /// comportement HISTORIQUE (aucune régression) — réglables côté serveur.
+    pub reggae: crate::reggae::ReggaeVars,
 }
 
 /// Configuration d'une piste pour le render.
@@ -202,6 +222,7 @@ impl Default for RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: None,
             structure: Vec::new(),
+            reggae: crate::reggae::ReggaeVars::default(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -225,6 +246,9 @@ pub enum AnnotKind {
     None,
     Fill,
     Break,
+    /// BREAK « cymbales » (variante reggae) : caisse claire + crash sur
+    /// 2 temps, puis la mesure SUIVANTE reprend SANS cymbales (ni « pêches »).
+    BreakCymbal,
     DrumsOnly,
     NoDrums,
     Build,
@@ -240,13 +264,13 @@ pub enum AnnotKind {
 /// MAJUSCULE — pour que « Montée » matche le mot-clé « MONTEE ».
 fn fold_ascii(c: char) -> char {
     match c {
-        'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => 'A',
-        'é' | 'è' | 'ê' | 'ë' => 'E',
-        'î' | 'ï' | 'í' | 'ì' => 'I',
-        'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'O',
-        'û' | 'ü' | 'ú' | 'ù' => 'U',
-        'ç' => 'C',
-        'ñ' => 'N',
+        'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' | 'À' | 'Â' | 'Ä' | 'Á' | 'Ã' | 'Å' => 'A',
+        'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'E',
+        'î' | 'ï' | 'í' | 'ì' | 'Î' | 'Ï' | 'Í' | 'Ì' => 'I',
+        'ô' | 'ö' | 'ó' | 'ò' | 'õ' | 'Ô' | 'Ö' | 'Ó' | 'Ò' | 'Õ' => 'O',
+        'û' | 'ü' | 'ú' | 'ù' | 'Û' | 'Ü' | 'Ú' | 'Ù' => 'U',
+        'ç' | 'Ç' => 'C',
+        'ñ' | 'Ñ' => 'N',
         _ => c.to_ascii_uppercase(),
     }
 }
@@ -312,6 +336,13 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         AnnotKind::Drop
     } else if has_words(mark, &["SHOT"]) {
         AnnotKind::Shot
+    } else if has_words(mark, &["BREAK2"])
+        || has_words(mark, &["BREAK", "CYMBAL"])
+        || has_words(mark, &["CYMBAL", "BREAK"])
+        || has_words(mark, &["PECHE"])
+    {
+        // « pêche » = coup de cymbale (crash/splash) : break de cymbales.
+        AnnotKind::BreakCymbal
     } else if has_words(mark, &["BREAK"])
         || has_words(mark, &["STOP"])
         || has_words(mark, &["TACET"])
@@ -331,17 +362,59 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     }
 }
 
+/// Applique une annotation aux flags de la mesure — en ÉCRASANT les flags
+/// CONCURRENTS de la même catégorie (coupure / rôle). Utilisé dans l'ordre
+/// externe → interne : la balise la plus interne gagne.
+fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
+    // Réinitialise les flags de coupure (une seule réduction à la fois).
+    let clear_cut = |f: &mut StructFlags| {
+        f.brk = false; f.break_cymbal = false; f.drums_only = false;
+        f.no_drums = false; f.shot = false; f.drop = false;
+    };
+    let clear_role = |f: &mut StructFlags| {
+        f.solo = false; f.vamp = false; f.stab = false; f.riff = false;
+    };
+    match kind {
+        AnnotKind::Fill => f.fill = true,
+        AnnotKind::Build => f.build = true,
+        AnnotKind::Break => { clear_cut(f); f.brk = true; }
+        AnnotKind::BreakCymbal => { clear_cut(f); f.break_cymbal = true; }
+        AnnotKind::DrumsOnly => { clear_cut(f); f.drums_only = true; }
+        AnnotKind::NoDrums => { clear_cut(f); f.no_drums = true; }
+        AnnotKind::Shot => { clear_cut(f); f.shot = true; }
+        AnnotKind::Drop => { clear_cut(f); f.drop = true; }
+        AnnotKind::Solo => { clear_role(f); f.solo = true; }
+        AnnotKind::Vamp => { clear_role(f); f.vamp = true; }
+        AnnotKind::Stab => { clear_role(f); f.stab = true; }
+        AnnotKind::Riff => { clear_role(f); f.riff = true; }
+        AnnotKind::None => {}
+    }
+}
+
 impl RenderCfg {
     /// Événements de STRUCTURE de la mesure absolue `mes` (balises + 
     /// annotations). Une balise ouvre une section → `section_start` sur sa
     /// mesure et `section_end` (donc fill de transition) sur la précédente ;
     /// une annotation FILL/BREAK agit sur sa mesure. Fonction pure.
+    /// Événements de STRUCTURE de la mesure absolue `mes`.
+    ///
+    /// - Balise de SECTION → `section_start` sur sa mesure + `section_end`
+    ///   (donc fill de transition) sur la précédente.
+    /// - ANNOTATIONS : une ponctuelle (`** FILL`) n'agit que sur SA mesure ;
+    ///   une encadrante (`<DRUMS ONLY> … </DRUMS ONLY>`) agit sur TOUTE sa
+    ///   plage. En cas de chevauchement, les balises sont appliquées de la
+    ///   plus EXTERNE à la plus INTERNE : la plus interne écrase les flags
+    ///   CONCURRENTS (même catégorie) des balises qui la contiennent.
     pub fn struct_flags(&self, mes: u32, beats_per_bar: f64) -> StructFlags {
         if self.structure.is_empty() || beats_per_bar <= 0.0 {
             return StructFlags::default();
         }
         let mes_i = mes as i64;
+        let debut = mes_i as f64 * beats_per_bar;
+        let fin = debut + beats_per_bar;
         let mut f = StructFlags::default();
+        // Directives applicables à cette mesure : (profondeur, position, kind).
+        let mut dirs: Vec<(u32, f64, AnnotKind)> = Vec::new();
         for ev in &self.structure {
             let b = (ev.beat / beats_per_bar).floor() as i64;
             if ev.tag.is_some() {
@@ -349,33 +422,30 @@ impl RenderCfg {
                 // Dernière mesure AVANT une nouvelle section → transition.
                 if b == mes_i + 1 { f.section_end = true; }
             }
-            if let Some(mark) = &ev.mark {
-                if b == mes_i {
-                    match annot_kind(mark) {
-                        AnnotKind::Fill => f.fill = true,
-                        AnnotKind::Break => f.brk = true,
-                        AnnotKind::DrumsOnly => f.drums_only = true,
-                        AnnotKind::NoDrums => f.no_drums = true,
-                        AnnotKind::Build => f.build = true,
-                        AnnotKind::Drop => f.drop = true,
-                        AnnotKind::Shot => f.shot = true,
-                        AnnotKind::Solo => f.solo = true,
-                        AnnotKind::Vamp => f.vamp = true,
-                        AnnotKind::Stab => f.stab = true,
-                        AnnotKind::Riff => f.riff = true,
-                        AnnotKind::None => {}
-                    }
-                }
+            let Some(mark) = &ev.mark else { continue };
+            let kind = annot_kind(mark);
+            // ── Dépouille d'un BREAK CYMBAL : la mesure qui suit sa FIN. ──
+            if kind == AnnotKind::BreakCymbal {
+                let fin_plage = ev.end_beat.unwrap_or(ev.beat + beats_per_bar);
+                let b_apres = (fin_plage / beats_per_bar).floor() as i64;
+                if b_apres == mes_i { f.no_cymbals = true; }
+            }
+            if kind == AnnotKind::None { continue; }
+            // La mesure est-elle couverte ?
+            let couvre = match ev.end_beat {
+                Some(end) => ev.beat < fin - 1e-9 && end > debut + 1e-9,
+                None => b == mes_i,
+            };
+            if couvre {
+                dirs.push((ev.depth, ev.beat, kind));
             }
         }
-        if f.section_end { f.fill = true; }
-        // DROP = retour PLEIN : il annule toute réduction de la mesure.
-        if f.drop {
-            f.brk = false;
-            f.drums_only = false;
-            f.no_drums = false;
-            f.shot = false;
+        // Applique de la plus EXTERNE (depth faible) à la plus INTERNE.
+        dirs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+        for (_, _, kind) in dirs {
+            apply_struct_kind(&mut f, kind);
         }
+        if f.section_end { f.fill = true; }
         f
     }
 }
@@ -554,7 +624,7 @@ pub fn drum_jitter(seed: u64, mes: u8, pt: u8, pitch: u8) -> (i8, f64) {
 /// t2 6 %, et2 34 %, drop 100 %, et3 30 %, t4 26 %, et4 9 %). Durées en
 /// unités de subdivision (1 = tier ou croche). Retourne (position, durée),
 /// triées.
-pub fn reggae_bass_rythme(seed: u64, mesure: u32, binaire: bool) -> Vec<(u8, u8)> {
+pub fn reggae_bass_rythme(seed: u64, mesure: u32, binaire: bool, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8)> {
     // (position en subdivision, probabilité % relevée dans R.json)
     let cands: [(u8, u8); 8] = if binaire {
         [(0, 41), (1, 20), (2, 6), (3, 34), (4, 100), (5, 30), (6, 26), (7, 9)]
@@ -562,10 +632,14 @@ pub fn reggae_bass_rythme(seed: u64, mesure: u32, binaire: bool) -> Vec<(u8, u8)
         [(0, 41), (2, 20), (3, 6), (5, 34), (6, 100), (8, 30), (9, 26), (11, 9)]
     };
     let drop: u8 = if binaire { 4 } else { 6 };
+    // Variété de la basse : facteur sur les probabilités non-drop
+    // (0 % = sobre, 100 % = R.json historique, >100 % = plus libre).
+    let bf = vars.bass_variety as f64 / 100.0;
     let mut out: Vec<(u8, u8)> = Vec::new();
     for &(p, prob) in &cands {
         let h = mix64(seed ^ ((mesure as u64) << 8) ^ (p as u64 * 0x9E37_79B9));
-        let joue = if p == drop { true } else { (h % 100) < prob as u64 };
+        let peff = (prob as f64 * bf).round().min(100.0) as u64;
+        let joue = if p == drop { true } else { (h % 100) < peff };
         if joue {
             // Durées (en unités de subdivision) : le drop (simultané aux
             // cymbales + grosse caisse) est TENDU 1 temps presque toujours ;
@@ -744,6 +818,90 @@ pub fn piano_plaque(
 /// (~50 % sur m 4/5). La drums y répond par des fills de toms / charleys
 /// allégées-denses ; le piano RESPIRE pendant les fills (aucun plaqué) et
 /// plaque au temps 1 de façon garantie sur les débuts de phrase.
+/// Applique le SWING à un offset de contretemps : la croche binaire (0,5)
+/// devient le 3e triolet (2/3) en ternaire.
+fn swing(off: f64, binaire: bool) -> f64 {
+    if !binaire && (off - 0.5).abs() < 1e-9 { 2.0 / 3.0 } else { off }
+}
+
+/// Rythme de la pompe LEAD par STYLE : liste (offset DANS le temps, durée)
+/// répétée sur chaque temps de l'accord. Les contretemps (0,5) SWINGUENT en
+/// ternaire (→ 2/3). Demande Eric 13/09 : chaque style a SA rythmique — en
+/// Rock/Pop/Bossa/OneDrop le lead ne joue plus la pompe skank du reggae.
+fn lead_rhythm(style: &str, binaire: bool) -> &'static [(f64, f64)] {
+    match style {
+        // JAZZ : lead vierge (règle Eric — le style laisse walking + comping).
+        "jazz" => &[],
+        // REGGAE : skank sur le contretemps (binaire) / 3e triolet (ternaire).
+        "reggae" => {
+            if binaire { &[(0.5, 1.0 / 16.0)] } else { &[(2.0 / 3.0, 1.0 / 12.0)] }
+        }
+        // ONEDROP : skank « one drop » posé SUR le temps.
+        "onedrop" => &[(0.0, 0.35)],
+        // BOSSA : comping syncopé (temps + croche du 2e temps, swinguée).
+        "bossa" => &[(0.0, 0.4), (0.5, 0.25)],
+        // POP : accord plaqué sur le temps, aéré (pas de contretemps).
+        "pop" => &[(0.0, 0.5)],
+        // ROCK (défaut) : guitare rythmique en croches (contretemps swingué).
+        _ => &[(0.0, 0.28), (0.5, 0.22)],
+    }
+}
+
+/// Motifs de RIFF — indices dans les notes de l'accord, joués en croches
+/// (relancés toutes les 2 croches). La VARIANTE est tirée par MESURE (seed)
+/// → le riff vit au lieu de répéter éternellement le même dessin.
+/// (Demande Eric 14/09 : « il manque des variantes de RIFF ».)
+fn riff_cell(seed: u64, mes_abs: u32, variety: u32) -> &'static [usize] {
+    const CELLS: [&[usize]; 8] = [
+        &[0, 1, 2, 1], // référence : montée/descente
+        &[0, 1, 2, 0], // retombe sur la fondamentale
+        &[0, 2, 1, 2], // saute la seconde note
+        &[0, 1, 0, 1], // pédale fondamentale/seconde
+        &[0, 1, 2, 3], // ascendant (4 notes si l'accord en a 4)
+        &[2, 1, 0, 1], // descendant
+        &[1, 2, 1, 2], // évite la fondamentale
+        &[0, 2, 0, 1], // balancement 1-3
+    ];
+    let n = CELLS.len() as u64;
+    let v = (variety.clamp(1, n as u32)) as u64;
+    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    CELLS[(h % v) as usize]
+}
+
+/// Variantes de BREAK : motif de batterie AJOUTÉ sur la mesure (offsets en
+/// TEMPS, pitch, vélocité). Tiré par MESURE (seed) — comme les variantes de
+/// RIFF. `&[]` = aucun ajout (les mélodiques se taisent, la batterie garde
+/// son groove). Demande Eric 14/09.
+fn break_variant(seed: u64, mes_abs: u32, variety: u32) -> &'static [(f64, u8, u8)] {
+    const V: [&[(f64, u8, u8)]; 5] = [
+        &[],                                                                     // vA : aucun ajout
+        &[(0.0, 49, 105)],                                                       // vB : crash
+        &[(0.0, 38, 105), (1.0, 38, 105), (2.0, 38, 110), (3.0, 38, 118)],       // vC : roulement caisse claire
+        &[(0.0, 50, 100), (1.0, 47, 105), (2.0, 45, 110), (3.0, 38, 120)],       // vD : descente de toms
+        &[(0.0, 36, 115), (2.0, 38, 118)],                                       // vE : kick + snare
+    ];
+    let n = V.len() as u64;
+    let v = (variety.clamp(1, n as u32)) as u64;
+    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x517C_C1B7_2722_0A95)));
+    V[(h % v) as usize]
+}
+
+/// Variantes de BREAK CYMBAL : motif (offsets en TEMPS, pitch, vélocité) qui
+/// REMPLACE la batterie de la mesure. Tiré par MESURE (seed). Chaque variante
+/// contient UN SEUL coup de cymbale (demande Eric).
+fn break_cymbal_variant(seed: u64, mes_abs: u32, variety: u32) -> &'static [(f64, u8, u8)] {
+    const V: [&[(f64, u8, u8)]; 4] = [
+        &[(0.0, 49, 120), (0.0, 38, 110), (1.0, 38, 110)],                                       // vA : crash + caisse claire sur 2 temps
+        &[(0.0, 49, 120), (0.0, 38, 110)],                                                        // vB : crash + caisse claire (1 temps)
+        &[(0.0, 49, 120), (0.0, 38, 105), (1.0, 38, 110), (2.0, 38, 115)],                        // vC : 3 temps
+        &[(0.0, 49, 120), (0.0, 38, 100), (1.0, 38, 105), (2.0, 38, 110), (3.0, 38, 118)],        // vD : roulement 4 temps
+    ];
+    let n = V.len() as u64;
+    let v = (variety.clamp(1, n as u32)) as u64;
+    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    V[(h % v) as usize]
+}
+
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -912,7 +1070,7 @@ pub fn generate_notes(
                     let beat_mes = ((abs_beats + b as f64) % beats_per_bar as f64) as u32;
                     let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
                     if appui_lead && gap_ok && beat_mes == appui_beat {
-                        let off = if reggae_pompe && !binaire { 2.0 / 3.0 } else { 0.5 };
+                        let off = if binaire { 0.5 } else { 2.0 / 3.0 };
                         // REGGAE : même longueur FIXE que la pompe (le plaqué
                         // « tenu » n'existe que pour les autres styles).
                         let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
@@ -929,35 +1087,33 @@ pub fn generate_notes(
                         last_appui = Some(mes_cour);
                         continue; // pas de pompe staccato sur ce temps
                     }
-                    // Pompe : TERNAIRE reggae = 3e TRIOLET (t + 2/3, durée
-                    // 1/12) ; BINAIRE reggae = contretemps 8ème (t + 0.5,
-                    // durée 1/16) — le skank classique. Les autres styles
-                    // gardent le contretemps.
-                    let (start, dur) = if reggae_pompe && binaire {
-                        // BINAIRE : contretemps 8ème, longueur FIXE 1/16 t.
-                        (abs_beats + b as f64 + 0.5, reggae_chop)
-                    } else if reggae_pompe {
-                        // TERNAIRE : 3e triolet, longueur FIXE 1/12 t.
-                        (abs_beats + b as f64 + 2.0 / 3.0, reggae_chop)
-                    } else {
-                        (abs_beats + b as f64 + 0.5, 0.25)
-                    };
-                    for &n in chord {
-                        out.push(CustomNote {
-                            channel: CH_LEAD, start_time: start, pitch: lead_pitch(n),
-                            duration: dur, velocity: lv,
-                        });
+                    // Rythme du style (`lead_rhythm`) : chaque style a SA pompe
+                    // — rock = croches de guitare, pop = plaqué, bossa = syncopé,
+                    // onedrop/reggae = skank… (demande Eric 13/09 : le lead ne
+                    // doit plus sonner reggae dans tous les styles).
+                    for &(off, dur) in lead_rhythm(&cfg.pattern, binaire) {
+                        let off = swing(off, binaire);
+                        let start = abs_beats + b as f64 + off;
+                        let d = dur.min(bc - b as f64 - off).max(0.0);
+                        if d <= 0.0 { continue; }
+                        for &n in chord {
+                            out.push(CustomNote {
+                                channel: CH_LEAD, start_time: start, pitch: lead_pitch(n),
+                                duration: d, velocity: lv,
+                            });
+                        }
                     }
                 }
             }
         }
 
-        // ── RIFF (annotation `** RIFF`) — motif répété au LEAD : les notes de
-        // l'accord jouées en cellules de croches ascendantes (0-1-2-1),
-        // relancées à chaque temps. Remplace la pompe de la mesure.
+        // ── RIFF (annotation `<RIFF> … </RIFF>` ou `** RIFF`) — motif répété
+        // au LEAD : les notes de l'accord jouées en croches, relancées à
+        // chaque temps. Le MOTIF est tiré PAR MESURE (plusieurs variantes :
+        // montée/descente, pédale, ascendant, descendant…). Remplace la pompe.
         if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord {
             let lv = sc(lead_vol, 127);
-            let cell = [0usize, 1, 2, 1];
+            let cell = riff_cell(host_seed, mes_cour, cfg.reggae.riff_variety);
             for b in 0..nq {
                 for k in 0..2 {
                     let step = (b as usize) * 2 + k;
@@ -1068,7 +1224,7 @@ pub fn generate_notes(
                             + mesure as f64)
                             / beats_per_bar as f64)
                             .floor() as u32;
-                        let ev = crate::host::host_events(host_seed, mes_abs);
+                        let ev = crate::host::host_events_v(host_seed, mes_abs, &cfg.reggae);
                         if ev.fill && bi % 4 != 0 {
                             continue; // fill : fondamentale seule (tenue)
                         }
@@ -1192,7 +1348,7 @@ pub fn generate_notes(
                         // Début de l'entrée m dans le run (en temps) — sert
                         // à indexer la ligne (t_idx = base + bi).
                         let base = mes_debut - abs_beats;
-                        let positions = reggae_bass_rythme(seed, mes_abs, binaire);
+                        let positions = reggae_bass_rythme(seed, mes_abs, binaire, &cfg.reggae);
                         for i in 0..positions.len() {
                             let (pt, pd) = positions[i];
                             let pt_f = pt as f64 / sub;
@@ -1267,7 +1423,7 @@ pub fn generate_notes(
                     // les drums (respiration pendant un fill, plaqué au temps 1
                     // sur un repère fort).
                     let mes_abs = (abs_beats / beats_per_bar as f64).floor() as u32;
-                    let host_ev = crate::host::host_events(host_seed, mes_abs);
+                    let host_ev = crate::host::host_events_v(host_seed, mes_abs, &cfg.reggae);
                     if let Some((pos, dur)) = piano_plaque(
                         seed, ci, last_piano_abs, abs_beats, next_diff, bc, host_ev,
                     ) {
@@ -1305,12 +1461,38 @@ pub fn generate_notes(
         // ── STRUCTURE — batterie : fill de transition (fin de section ou
         // annotation FILL) + crash d'attaque de section. Mêmes hits pour
         // TOUS les styles (le pattern par temps reste inchangé par ailleurs).
-        if !drums_mute && (sf.fill || sf.section_start || sf.build || sf.drop || sf.shot) {
+        if !drums_mute && (sf.fill || sf.section_start || sf.build || sf.drop || sf.shot || sf.break_cymbal || sf.brk) {
             let dv = sc(drums_vol, 127);
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
+            // BREAK : variante AJOUTÉE à la batterie (roulement, toms, crash…).
+            if sf.brk {
+                for &(off, p, v) in break_variant(host_seed, mes_cour, cfg.reggae.break_variety) {
+                    let at = abs_beats + off;
+                    if at < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: at, pitch: p,
+                            duration: 0.25, velocity: sc(dv, v),
+                        });
+                    }
+                }
+            }
+            // BREAK CYMBAL (variante reggae, `<BREAK2>` / `** BREAK CYMBAL`) :
+            // motif (crash + caisse claire) tiré par mesure ; le reste de la
+            // batterie de la mesure est coupé par le filtre final.
+            if sf.break_cymbal {
+                for &(off, p, v) in break_cymbal_variant(host_seed, mes_cour, cfg.reggae.break2_variety) {
+                    let at = abs_beats + off;
+                    if at < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: at, pitch: p,
+                            duration: 0.25, velocity: sc(dv, v),
+                        });
+                    }
+                }
+            }
             if sf.fill && !sf.drums_muted() {
-                for &(pt, pp, pv, pd) in &drum_fill_hits(binaire) {
+                for &(pt, pp, pv, pd) in fill_variant(host_seed, mes_cour, binaire, cfg.reggae.fill_variety) {
                     let start = (mes_debut + pt as f64 / sub).max(abs_beats);
                     if start < abs_beats + bc {
                         out.push(CustomNote {
@@ -1350,7 +1532,7 @@ pub fn generate_notes(
             let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
                 jazz_hits(seed, host_seed, mes_abs, binaire)
             } else {
-                reggae_hits(seed, host_seed, mes_abs, binaire)
+                reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
             };
             for &(pt, pp, pv, pd) in &hits {
                 let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
@@ -1378,7 +1560,7 @@ pub fn generate_notes(
             let bpb = beats_per_bar as f64;
             let mes_debut = (abs_beats / bpb).floor() * bpb;
             let mes_abs = (mes_debut / bpb) as u32;
-            let hits = percus_hits(seed, host_seed, mes_abs, binaire);
+            let hits = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
             for &(pt, pp, hv, hd) in &hits {
                 let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
                 let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
@@ -1399,7 +1581,9 @@ pub fn generate_notes(
             // Beat absolu pour le pattern (wrap à beats_per_bar)
             let bar_beat = (abs_beats as u32 + b) % beats_per_bar;
             let t0 = abs_beats + b as f64;   // Début du temps
-            let up = t0 + 0.5;               // Contretemps 8ème
+            // Contretemps : croche BINAIRE (t+0.5) ou 3e TRIOLET de croche
+            // (t+2/3) selon le GROOVE — le hi-hat swingue comme la pompe lead.
+            let up = t0 + if binaire { 0.5 } else { 2.0 / 3.0 };
             // Accord < 1 temps : pas de contretemps (il déborderait de l'accord)
             let play_up = !short_chord;
 
@@ -1516,12 +1700,21 @@ pub fn generate_notes(
                         if play_up { hit(HH, hh_eighth, up); }
                     }
                 }
+                // GROOVE TERNAIRE — SHUFFLE du hi-hat : 1er triolet de croche
+                // (ghost) en plus du contretemps décalé au 3e triolet (`up`).
+                // Rend le groove ternaire audible sur TOUS les styles
+                // (rock/pop/onedrop/bossa), demande Eric 13/09.
+                if !binaire && play_up && cfg.pattern != "reggae" && cfg.pattern != "jazz" {
+                    hit(HH, sc(dv, 35), t0 + 1.0 / 3.0);
+                }
             }
 
             // ── Accent (temps 2&4) ──────────────────────
             // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
             // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-            if !acc_mute && cfg.pattern != "jazz" && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3) {
+            if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+                && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
+            {
                 let av = sc(acc_vol, 127);
                 // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
                 // lieu du coup sec 1/8) — jamais simultané avec l'appui
@@ -1552,7 +1745,9 @@ pub fn generate_notes(
             // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
             // de phrase, règle Eric). Indépendant des appuis (position
             // différente : temps 1).
-            if !acc_mute && cfg.pattern != "jazz" && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord {
+            if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+                && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
+            {
                 let av = sc(acc_vol, 127);
                 // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
                 let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
@@ -1583,6 +1778,19 @@ pub fn generate_notes(
             let m = (n.start_time / bpb).floor() as u32;
             let sf = cfg.struct_flags(m, bpb);
             if is_drum_ch(n.channel) {
+                // BREAK CYMBAL : seuls le crash et la caisse claire SUR LES
+                // POSITIONS ENTIÈRES (le motif) survivent.
+                if sf.break_cymbal {
+                    let rel = n.start_time - (m as f64 * bpb);
+                    return (n.pitch == SNARE || n.pitch == crash_pitch)
+                        && rel >= -1e-6 && rel.fract().abs() < 1e-6;
+                }
+                // Reprise DÉPOUILLÉE (mesure suivant un BREAK CYMBAL) : aucune
+                // cymbale — charley (42/44/46), ride (51/53/59), crash (49/57),
+                // china (52), splash (55).
+                if sf.no_cymbals {
+                    return !matches!(n.pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59);
+                }
                 // Seul le CRASH structurel d'un SHOT survit à la coupure.
                 if sf.drums_muted() {
                     return sf.shot && n.pitch == crash_pitch;
@@ -2160,6 +2368,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -2181,6 +2390,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -2372,6 +2582,7 @@ mod tests {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2496,6 +2707,7 @@ mod tests {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2527,6 +2739,7 @@ mod tests_courtes {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0), // déterministe pour les tests
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3056,14 +3269,20 @@ mod tests_courtes {
             "pompe sur le 3e triolet");
         assert!(leads.iter().all(|n| (n.duration - 1.0 / 12.0).abs() < 1e-9),
             "durée 1/12 (R.json)");
-        // Autres styles : contretemps 1/2 et durée 1/16 conservés.
-        let cfg2 = cfg_test(); // rock
+        // Autres styles — BINAIRE : contretemps 1/2 et durée 1/16 ; TERNAIRE :
+        // 3e triolet (le groove agit désormais sur TOUS les styles).
+        let mut cfg2 = cfg_test(); // rock
+        cfg2.groove = "binaire".into();
         let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
         let leads2: Vec<_> = out2.iter().filter(|n| n.channel == CH_LEAD).collect();
-        assert!(leads2.iter().all(|n| (n.start_time % 1.0 - 0.5).abs() < 1e-9),
-            "rock : contretemps 1/2");
-        assert!(leads2.iter().all(|n| (n.duration - 0.25).abs() < 1e-9),
-            "rock : durée 1/16");
+        assert!(leads2.iter().any(|n| (n.start_time % 1.0 - 0.5).abs() < 1e-9),
+            "rock binaire : contretemps 1/2 présent");
+        let mut cfg3 = cfg_test(); // rock ternaire
+        cfg3.groove = "ternaire".into();
+        let out3 = generate_notes(&notes_arrays, &beats, &cfg3);
+        let leads3: Vec<_> = out3.iter().filter(|n| n.channel == CH_LEAD).collect();
+        assert!(leads3.iter().any(|n| (n.start_time % 1.0 - 2.0 / 3.0).abs() < 1e-9),
+            "rock ternaire : le lead doit swinguer (3e triolet présent)");
     }
 
     /// ANNEXE — reconnaissance des annotations `** …` du champ d'édition.
@@ -3111,12 +3330,12 @@ mod tests_courtes {
     fn struct_flags_annotations_etendues() {
         let mut cfg = cfg_test();
         cfg.structure = vec![
-            StructEv { beat: 4.0, mark: Some("DRUMS ONLY".into()), tag: None }, // m1
-            StructEv { beat: 8.0, mark: Some("NO DRUMS".into()), tag: None },   // m2
-            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None },     // m3
-            StructEv { beat: 16.0, mark: Some("SHOT".into()), tag: None },      // m4
-            StructEv { beat: 20.0, mark: Some("SOLO".into()), tag: None },      // m5
-            StructEv { beat: 24.0, mark: Some("STAB".into()), tag: None },      // m6
+            StructEv { beat: 4.0, mark: Some("DRUMS ONLY".into()), tag: None, ..Default::default() }, // m1
+            StructEv { beat: 8.0, mark: Some("NO DRUMS".into()), tag: None, ..Default::default() },   // m2
+            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None, ..Default::default() },     // m3
+            StructEv { beat: 16.0, mark: Some("SHOT".into()), tag: None, ..Default::default() },      // m4
+            StructEv { beat: 20.0, mark: Some("SOLO".into()), tag: None, ..Default::default() },      // m5
+            StructEv { beat: 24.0, mark: Some("STAB".into()), tag: None, ..Default::default() },      // m6
         ];
         let f1 = cfg.struct_flags(1, 4.0);
         assert!(f1.drums_only && f1.melodic_muted() && !f1.drums_muted());
@@ -3136,8 +3355,8 @@ mod tests_courtes {
     fn drop_annule_les_reductions() {
         let mut cfg = cfg_test();
         cfg.structure = vec![
-            StructEv { beat: 0.0, mark: Some("BREAK".into()), tag: None },
-            StructEv { beat: 0.0, mark: Some("DROP".into()), tag: None },
+            StructEv { beat: 0.0, mark: Some("BREAK".into()), tag: None, ..Default::default() },
+            StructEv { beat: 0.0, mark: Some("DROP".into()), tag: None, ..Default::default() },
         ];
         let f = cfg.struct_flags(0, 4.0);
         assert!(f.drop && !f.brk && !f.melodic_muted() && !f.drums_muted());
@@ -3154,10 +3373,10 @@ mod tests_courtes {
         cfg.pattern = "reggae".into();
         cfg.groove = "binaire".into();
         cfg.structure = vec![
-            StructEv { beat: 0.0, mark: Some("DRUMS ONLY".into()), tag: None }, // m0
-            StructEv { beat: 4.0, mark: Some("NO DRUMS".into()), tag: None },   // m1
-            StructEv { beat: 8.0, mark: Some("SHOT".into()), tag: None },       // m2
-            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None },     // m3
+            StructEv { beat: 0.0, mark: Some("DRUMS ONLY".into()), tag: None, ..Default::default() }, // m0
+            StructEv { beat: 4.0, mark: Some("NO DRUMS".into()), tag: None, ..Default::default() },   // m1
+            StructEv { beat: 8.0, mark: Some("SHOT".into()), tag: None, ..Default::default() },       // m2
+            StructEv { beat: 12.0, mark: Some("BUILD".into()), tag: None, ..Default::default() },     // m3
         ];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
 
@@ -3190,10 +3409,10 @@ mod tests_courtes {
         let beats = vec![4.0; 6];
         let mut cfg = cfg_test(); // rock, comping piano par défaut (strings)
         cfg.structure = vec![
-            StructEv { beat: 0.0, mark: Some("SOLO".into()), tag: None },  // m0
-            StructEv { beat: 4.0, mark: Some("VAMP".into()), tag: None },  // m1
-            StructEv { beat: 8.0, mark: Some("STAB".into()), tag: None },  // m2
-            StructEv { beat: 12.0, mark: Some("RIFF".into()), tag: None }, // m3
+            StructEv { beat: 0.0, mark: Some("SOLO".into()), tag: None, ..Default::default() },  // m0
+            StructEv { beat: 4.0, mark: Some("VAMP".into()), tag: None, ..Default::default() },  // m1
+            StructEv { beat: 8.0, mark: Some("STAB".into()), tag: None, ..Default::default() },  // m2
+            StructEv { beat: 12.0, mark: Some("RIFF".into()), tag: None, ..Default::default() }, // m3
         ];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let in_bar = |ch: u8, b0: f64| out.iter().any(|n| n.channel == ch && n.start_time >= b0 && n.start_time < b0 + 4.0);
@@ -3218,9 +3437,9 @@ mod tests_courtes {
     fn struct_flags_balises_et_annotations() {
         let mut cfg = cfg_test();
         cfg.structure = vec![
-            StructEv { beat: 8.0, tag: Some("Couplet".into()), mark: None },   // mesure 2
-            StructEv { beat: 24.0, mark: Some("FILL DRUMS".into()), tag: None }, // mesure 6
-            StructEv { beat: 32.0, mark: Some("BREAK".into()), tag: None },     // mesure 8
+            StructEv { beat: 8.0, tag: Some("Couplet".into()), mark: None, ..Default::default() },   // mesure 2
+            StructEv { beat: 24.0, mark: Some("FILL DRUMS".into()), tag: None, ..Default::default() }, // mesure 6
+            StructEv { beat: 32.0, mark: Some("BREAK".into()), tag: None, ..Default::default() },     // mesure 8
         ];
         // Mesure 1 : dernière avant le Couplet → fin de section + fill.
         let m1 = cfg.struct_flags(1, 4.0);
@@ -3246,11 +3465,13 @@ mod tests_courtes {
         let mut cfg = cfg_test();
         cfg.pattern = "reggae".into();
         cfg.groove = "binaire".into();
+        // Variante de fill fixée à la référence (motif de toms) pour ce test.
+        cfg.reggae.fill_variety = 1;
         // Balise au début de la mesure 4 + fill sur la mesure 2 + break m6.
         cfg.structure = vec![
-            StructEv { beat: 8.0, mark: Some("FILL DRUMS".into()), tag: None },
-            StructEv { beat: 16.0, tag: Some("Refrain".into()), mark: None },
-            StructEv { beat: 24.0, mark: Some("BREAK".into()), tag: None },
+            StructEv { beat: 8.0, mark: Some("FILL DRUMS".into()), tag: None, ..Default::default() },
+            StructEv { beat: 16.0, tag: Some("Refrain".into()), mark: None, ..Default::default() },
+            StructEv { beat: 24.0, mark: Some("BREAK".into()), tag: None, ..Default::default() },
         ];
         let out = generate_notes(&notes_arrays, &beats, &cfg);
 
@@ -3674,6 +3895,7 @@ mod tests_triolets {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
+            reggae: Default::default(),
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3770,5 +3992,152 @@ mod tests_triolets {
         let ticks = smf_ticks(&smf, CH_BASS);
         assert_eq!(ticks, vec![0, 384, 768, 1152, 1536, 1920],
             "les triolets 3: doivent couvrir exactement 2 mesures de 4 temps");
+    }
+
+    /// GROOVE ternaire/binaire sur TOUS les styles (demande Eric 13/09) : la
+    /// pompe lead passe du contretemps 8ème (t+0,5) au 3e triolet (t+2/3) et
+    /// le hi-hat joue un SHUFFLE (1er + 3e triolet) — pour rock/pop/bossa/
+    /// onedrop aussi, plus seulement reggae/jazz.
+    #[test]
+    fn groove_ternaire_tous_les_styles() {
+        let notes = vec![vec![48u8, 60, 64, 67]]; // basse + C E G
+        let beats = vec![4.0];
+        for pat in ["rock", "pop", "bossa", "onedrop"] {
+            let mut tern = cfg_tt();
+            tern.pattern = pat.into();
+            tern.groove = "ternaire".into();
+            let mut bin = cfg_tt();
+            bin.pattern = pat.into();
+            bin.groove = "binaire".into();
+            let n_t = generate_notes(&notes, &beats, &tern);
+            let n_b = generate_notes(&notes, &beats, &bin);
+            let frac = |t: f64| t - t.floor();
+            // Lead : le groove fait swinguer les contretemps du style
+            // (rock et bossa en ont ; pop/onedrop jouent sur le temps).
+            let has = |v: &Vec<CustomNote>, off: f64| v.iter().any(|n| n.channel == CH_LEAD
+                && (frac(n.start_time) - off).abs() < 1e-6);
+            if pat == "rock" || pat == "bossa" {
+                assert!(has(&n_t, 2.0 / 3.0), "{pat} ternaire : lead swingué (3e triolet) attendu");
+                assert!(has(&n_b, 0.5), "{pat} binaire : lead au contretemps attendu");
+            }
+            // Hi-hat : shuffle ternaire (1er triolet) présent, absent en binaire.
+            let has_tri = |v: &Vec<CustomNote>| v.iter().any(|n| n.channel == CH_DRUMS
+                && n.pitch == HH && (frac(n.start_time) - 1.0 / 3.0).abs() < 1e-6);
+            assert!(has_tri(&n_t), "{pat} ternaire : le hi-hat doit jouer le 1er triolet");
+            assert!(!has_tri(&n_b), "{pat} binaire : pas de triolet au hi-hat");
+            assert_ne!(n_t.len(), n_b.len(), "{pat} : le groove doit changer le rendu");
+        }
+    }
+
+    /// BREAK et BREAK CYMBAL : plusieurs variantes tirées par mesure/seed.
+    #[test]
+    fn break_variantes_par_seed() {
+        use std::collections::HashSet;
+        let mut b: HashSet<String> = HashSet::new();
+        let mut c: HashSet<String> = HashSet::new();
+        for s in 0..16u64 {
+            b.insert(format!("{:?}", break_variant(s, 3, 5)));
+            c.insert(format!("{:?}", break_cymbal_variant(s, 3, 4)));
+        }
+        assert!(b.len() >= 3, "variantes de BREAK attendues, obtenu {}", b.len());
+        assert!(c.len() >= 3, "variantes de BREAK CYMBAL attendues, obtenu {}", c.len());
+        // Chaque variante de break-cymbales : UN SEUL coup de cymbale (49).
+        for s in 0..16u64 {
+            let v = break_cymbal_variant(s, 3, 4);
+            assert_eq!(v.iter().filter(|(_, p, _)| *p == 49).count(), 1);
+        }
+    }
+
+    /// RIFF : plusieurs VARIANTES de motif, tirées par mesure/seed.
+    #[test]
+    fn riff_variantes_par_seed() {
+        use std::collections::HashSet;
+        let mut seen: HashSet<&'static [usize]> = HashSet::new();
+        for s in 0..16u64 {
+            seen.insert(riff_cell(s, 3, 8));
+        }
+        assert!(seen.len() >= 4, "le riff doit varier (motifs distincts), obtenu {}", seen.len());
+        // Tous les motifs sont non vides et commencent par 0 ou 1 ou 2.
+        for c in &seen {
+            assert!(!c.is_empty());
+            assert!(c.iter().all(|&i| i < 4));
+        }
+    }
+
+    /// Chaque STYLE a SA rythmique de lead (demande Eric 13/09) : le skank
+    /// reggae (contretemps) ne doit plus être joué par rock/pop/bossa/onedrop.
+    #[test]
+    fn lead_rythme_par_style() {
+        let notes = vec![vec![48u8, 60, 64, 67]];
+        let beats = vec![4.0];
+        let lead_offsets = |pat: &str, g: &str| -> Vec<i64> {
+            let mut cfg = cfg_tt();
+            cfg.pattern = pat.into();
+            cfg.groove = g.into();
+            let n = generate_notes(&notes, &beats, &cfg);
+            let mut v: Vec<i64> = n.iter().filter(|x| x.channel == CH_LEAD)
+                .map(|x| ((x.start_time % 1.0) * 12.0).round() as i64).collect();
+            v.sort(); v.dedup(); v
+        };
+        // REGGAE binaire : skank sur le contretemps (6/12) — pas sur le temps.
+        assert_eq!(lead_offsets("reggae", "binaire"), vec![6]);
+        // ROCK binaire : temps (0) + contretemps (6) — guitare rythmique.
+        let rock = lead_offsets("rock", "binaire");
+        assert!(rock.contains(&0) && rock.contains(&6), "rock : croches (0 et 6/12), obtenu {rock:?}");
+        // POP : plaqué sur le temps uniquement.
+        assert_eq!(lead_offsets("pop", "binaire"), vec![0]);
+        // ONEDROP : skank sur le temps.
+        assert_eq!(lead_offsets("onedrop", "binaire"), vec![0]);
+        // JAZZ : lead vierge.
+        assert!(lead_offsets("jazz", "binaire").is_empty());
+    }
+
+    /// BREAK CYMBAL (`** BREAK2` / `** BREAK CYMBAL` / `** PÊCHE`) : caisse
+    /// claire + crash sur 2 temps, puis la mesure SUIVANTE reprend sans
+    /// AUCUNE cymbale (ni « pêche »).
+    #[test]
+    fn break_cymbal_snare_crash_puis_sans_cymbales() {
+        let mut cfg = cfg_tt();
+        cfg.pattern = "reggae".into();
+        cfg.structure = vec![StructEv { beat: 4.0, mark: Some("BREAK2".into()), tag: None, ..Default::default() }];
+        let notes = vec![vec![48u8, 60, 64, 67]; 3];
+        let beats = vec![4.0; 3];
+        let out = generate_notes(&notes, &beats, &cfg);
+        // Mesure 1 (le break) : UN SEUL crash + caisse claire, aux temps.
+        let m1: Vec<u8> = out.iter()
+            .filter(|n| n.channel == CH_DRUMS && n.start_time >= 4.0 && n.start_time < 8.0)
+            .map(|n| n.pitch).collect();
+        assert!(m1.iter().all(|&p| p == 38 || p == 49), "que snare + crash, obtenu {m1:?}");
+        assert_eq!(m1.iter().filter(|&&p| p == 49).count(), 1, "UN SEUL coup de cymbale, obtenu {m1:?}");
+        assert!(m1.iter().filter(|&&p| p == 38).count() >= 1, "caisse claire attendue, obtenu {m1:?}");
+        // Mesure 2 (la reprise) : AUCUNE cymbale.
+        const CYMBALS: [u8; 10] = [42, 44, 46, 49, 51, 52, 53, 55, 57, 59];
+        let has_cymbal = out.iter().any(|n| n.channel == CH_DRUMS
+            && n.start_time >= 8.0 && n.start_time < 12.0 && CYMBALS.contains(&n.pitch));
+        assert!(!has_cymbal, "la reprise doit être sans cymbales");
+    }
+
+    /// Variantes reconnues du break cymbales (+ le BREAK simple reste Break).
+    #[test]
+    fn break_cymbal_variantes_reconnues() {
+        assert_eq!(annot_kind("BREAK2"), AnnotKind::BreakCymbal);
+        assert_eq!(annot_kind("break cymbal"), AnnotKind::BreakCymbal);
+        assert_eq!(annot_kind("CYMBAL BREAK"), AnnotKind::BreakCymbal);
+        assert_eq!(annot_kind("PÊCHE"), AnnotKind::BreakCymbal); // accents MAJUSCULES
+        assert_eq!(annot_kind("break toms"), AnnotKind::Break);
+        assert_eq!(annot_kind("BREAK"), AnnotKind::Break);
+    }
+
+    /// Drapeaux : break_cymbal sur SA mesure, no_cymbals sur la SUIVANTE.
+    #[test]
+    fn struct_flags_break_cymbal_et_depouille() {
+        let mut cfg = cfg_tt();
+        cfg.structure = vec![StructEv { beat: 4.0, mark: Some("BREAK2".into()), tag: None, ..Default::default() }];
+        let f1 = cfg.struct_flags(1, 4.0);
+        assert!(f1.break_cymbal && !f1.no_cymbals);
+        let f2 = cfg.struct_flags(2, 4.0);
+        assert!(f2.no_cymbals && !f2.break_cymbal);
+        assert_eq!(cfg.struct_flags(0, 4.0), StructFlags::default());
+        assert_eq!(cfg.struct_flags(3, 4.0), StructFlags::default());
     }
 }
