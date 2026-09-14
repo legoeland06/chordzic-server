@@ -108,6 +108,16 @@ Le bouton **🕸️** ouvre le graphe d'accords :
 Les pads déclenchent accords et boucles. Un **groupe** de pads démarre
 vraiment simultanément (pratique pour les nappes et les gros murs de son).
 
+## 8 bis. 🥁 Le kit de batterie perso
+
+Le bouton **🥁 Kit** ouvre un éditeur où vous importez **vos propres
+échantillons** (wav, mp3, ogg, flac, m4a, aiff) et les mappez sur les pads
+MIDI (grosse caisse, caisse claire, charley, cymbales, toms, percussions).
+Chaque pad se règle (gain, pan, accordage, boucle, choke, sensibilité à la
+vélocité, départ, reverse). Pendant la lecture, la batterie est jouée par le
+navigateur (le kit suit le morceau et respecte le mixeur) et il est mixé aux
+exports. Sauvegardez un kit pour qu'il **branche la piste Drums**.
+
 ## 9. Exporter
 
 - **PDF** : une partition/grille propre et colorée (rubriques par section,

@@ -151,10 +151,11 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | Index | Canal | Label | Program par défaut |
 |-------|-------|-------|--------------------|
 | 0 | 0 | Lead | 51 (Synth Strings) |
-| 1 | 2 | Bass | 33 (Acoustic Bass) |
-| 2 | 3 | Nappes | 48 (String Ensemble) |
-| 3 | 9 | Drums | 1 (Standard Kit) |
+| 1 | 1 | Percus | 0 (kit drums, piste **générée** — canal non 9 → redirigé vers 9) |
+| 2 | 2 | Bass | 33 (Acoustic Bass) |
+| 3 | 3 | Nappes | 48 (String Ensemble) |
 | 4 | 4 | Accent | 2 (Bright Acoustic Piano) |
+| 5 | 9 | Drums | 1 (Standard Kit) |
 
 ## Modules sources
 
@@ -176,6 +177,13 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `render.rs` — rendu WAV hors-ligne (hound + synthèse)
 - `external_render.rs` — rendu externe (périphérique MIDI)
 - `samples.rs` — échantillons, recadrage sur la grille
+- `kits.rs` — **kits de batterie perso** : upload des échantillons, mapping
+  note MIDI → fichier, stockage `~/samples/drums/kits/<kit>/` (routes `/kits`,
+  `/kit/<nom>`, `/kit/<nom>/sample`, `/kit-file/<kit>/<fichier>`) ; les
+  échantillons sont **mixés aux rendus** WAV
+- `reggae.rs` — **variabilités reggae** paramétrables (`ReggaeVars` : taux de
+  fill/breath, variétés de charley, taux d'ornements, variété de basse) — expo
+  `GET /reggae-vars` (défauts + presets sobre/historique/varié/max)
 - `click.rs` — métronome
 - `dsp.rs` — traitement audio
 - `grilles.rs` — persistance des grilles (fichiers JSON dans `~/ChordZIC/grilles/`, liste légère + chargement complet, suppression)
@@ -196,7 +204,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-201 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+259 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
@@ -212,6 +220,25 @@ Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
 normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **v2.12.0 (14/09/2026)** — 🥁 **Kit de batterie perso** : les échantillons
+  importés côté frontend sont **MIXÉS aux rendus** WAV (section, bounce) + 🔎
+  diagnostic du sampler. · 🎹 **Annotation `** GIMIC`** : figure de piano calée
+  sur l'accord contextuel (plusieurs figures, octaves variées). · 🎸 **Groove
+  ternaire/binaire étendu à TOUS les styles** (rock/pop/bossa/onedrop : pompe
+  lead + charley swingué) et **rythmes lead/accent PAR STYLE**. · 🎼 **Annotations
+  de structure réellement transmises** à la génération (le frontend construisait
+  une grille sans `structure`). · 🎛️ **Variabilités reggae** paramétrables
+  (`reggae.rs` + `GET /reggae-vars`). · 🔁 **La boucle couvre R** (silence de fin
+  si R dépasse la dernière note). *(v2.10.0 et v2.11.0 étaient essentiellement
+  frontend : capsules, vue unique.)*
+
+- **v2.9.3 (01/09/2026)** — 🐛 Fix « Load charge … dans le champ texte » : la
+  liste légère n'expose plus le champ `input` (renommé `inputPreview`, tronqué
+  à 120 chars + « … ») — le frontend charge TOUJOURS le document complet via
+  `GET /grilles/:name` au clic (entrée légère détectée par `isLightEntry`).
+  🧪 Tests lecture audio : toutes les pistes jouent (render-notes + rendu WAV
+  complet, canal drums ≠ 9 redirigé vers 9 dans les SMF custom et fmt0).
 
 - **v2.8.10 (27/08/2026)** — 🎹 **Pompe Lead REGGAE transposée une octave
   plus bas** (binaire ET ternaire, demande Eric) : le skank descend dans le
@@ -346,12 +373,6 @@ début de grille, sans les pianoNotes/tracks) + nouveau `GET /grilles/:name`
 de la liste. Nettoyage : suppression du code mort (`set_preset`/`Cmd::SetPreset`,
 `LiveSource::from_str` hors tests, `Engine::label`), modules de test `render.rs`
 mis sous `#[cfg(test)]`, 0 warning de compilation.
-- **v2.9.3 (01/09/2026)** — 🐛 Fix « Load charge … dans le champ texte » : la
-  liste légère n'expose plus le champ `input` (renommé `inputPreview`, tronqué
-  à 120 chars + « … ») — le frontend charge TOUJOURS le document complet via
-  `GET /grilles/:name` au clic (entrée légère détectée par `isLightEntry`).
-  🧪 Tests lecture audio : toutes les pistes jouent (render-notes + rendu WAV
-  complet, canal drums ≠ 9 redirigé vers 9 dans les SMF custom et fmt0).
 - **v2.7.5 (23/08/2026)** — 🐛 Repeat [L, R[ : le thread de lecture MIDI serveur
   bouclait déjà l'intervalle correctement (tests réels start_at avec L/R) —
   le correctif de cohérence (1er passage tronqué à R) était côté lecture Audio.
