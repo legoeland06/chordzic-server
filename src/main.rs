@@ -36,6 +36,7 @@ mod live_input;
 mod midi;
 mod mpe;
 mod pads;
+mod kits;
 mod patterns;
 mod reggae;
 mod render;
@@ -47,7 +48,7 @@ use axum::{
     extract::State,
     http::{header, StatusCode},
     response::{IntoResponse, Json},
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 #[cfg(not(feature = "standalone"))]
@@ -3410,6 +3411,89 @@ async fn pad_stop(State(s): State<AppState>) -> impl IntoResponse {
     StatusCode::OK.into_response()
 }
 
+// ─── Kits de batterie personnels (🥁 sampler maison — v1) ──────────────
+
+/// GET /kits — liste des kits (nom + nombre d'échantillons).
+async fn kits_list() -> impl IntoResponse {
+    axum::Json(serde_json::json!(kits::list()))
+}
+
+/// GET /kit/<name> — mapping du kit (objet JSON `kit.json`).
+async fn kit_load(axum::extract::Path(name): axum::extract::Path<String>) -> impl IntoResponse {
+    match kits::load(&name) {
+        Some(v) => (StatusCode::OK, axum::Json(v)).into_response(),
+        None => (StatusCode::NOT_FOUND, "kit introuvable").into_response(),
+    }
+}
+
+/// POST /kit/<name> — enregistre le mapping du kit (objet JSON).
+async fn kit_save(
+    axum::extract::Path(name): axum::extract::Path<String>,
+    axum::Json(v): axum::Json<serde_json::Value>,
+) -> impl IntoResponse {
+    match kits::save(&name, &v) {
+        Ok(()) => (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /kit/<name> — supprime le kit entier (mapping + échantillons).
+async fn kit_delete(axum::extract::Path(name): axum::extract::Path<String>) -> impl IntoResponse {
+    match kits::delete(&name) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// POST /kit/<name>/sample — import d'un échantillon du kit : body BRUT
+/// (les octets du fichier), nom d'origine dans le header `x-filename`
+/// (sert à valider l'extension : wav/mp3/ogg/flac/m4a/aiff).
+async fn kit_upload(
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let fname = headers
+        .get("x-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("sample.wav")
+        .to_string();
+    match kits::save_sample(&name, &fname, &body) {
+        Ok(stored) => (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({ "ok": true, "file": stored })),
+        )
+            .into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// DELETE /kit/<name>/sample/<file> — retire un échantillon du kit.
+async fn kit_delete_sample(
+    axum::extract::Path((name, file)): axum::extract::Path<(String, String)>,
+) -> impl IntoResponse {
+    match kits::delete_sample(&name, &file) {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// GET /kit-file/<kit>/<file> — sert un échantillon de kit (audio/*).
+async fn kit_file(
+    axum::extract::Path((kit, file)): axum::extract::Path<(String, String)>,
+) -> impl IntoResponse {
+    let Some(p) = kits::sample_path(&kit, &file) else {
+        return (StatusCode::NOT_FOUND, "échantillon introuvable").into_response();
+    };
+    match std::fs::read(&p) {
+        Ok(data) => {
+            let ct = kits::content_type(&kits::ext_of(&file));
+            (StatusCode::OK, [(header::CONTENT_TYPE, ct)], data).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "échantillon introuvable").into_response(),
+    }
+}
+
 // ─── Audio — pistes enregistrées (🎙️ mode PostProd) ────────────────────
 
 /// POST /audio-upload — enregistre une piste audio enregistrée dans le
@@ -3549,6 +3633,14 @@ fn build_app(state: AppState) -> Router {
         .route("/pad-sample", post(pad_upload).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/pad-samples", get(pad_samples))
         .route("/pad-sample/:name", get(pad_sample))
+        .route("/kits", get(kits_list))
+        .route("/kit/:name", get(kit_load).post(kit_save).delete(kit_delete))
+        .route(
+            "/kit/:name/sample",
+            post(kit_upload).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)),
+        )
+        .route("/kit/:name/sample/:file", delete(kit_delete_sample))
+        .route("/kit-file/:kit/:file", get(kit_file))
         .route("/pad-trigger", post(pad_trigger))
         .route("/pad-stop", post(pad_stop))
         .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
@@ -4651,6 +4743,92 @@ mod tests {
         assert_eq!(s, StatusCode::BAD_REQUEST, "préfixe pad_ exigé");
         let (s, _) = req(&app, "POST", "/pad-trigger", Some(serde_json::json!({ "file": "pad_absent_xyz.wav" }))).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "fichier absent → 404");
+    }
+
+    /// KITS_DIR est une variable d'env GLOBALE — comme PADS_DIR/AUDIO_DIR, le
+    /// cycle de vie des kits fige le dossier vers un répertoire de test.
+    static KITS_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Kit perso (🥁 sampler) : cycle complet — mapping (POST/GET), upload
+    /// flac/wav, service audio, liste, suppression échantillon + kit,
+    /// sécurité (extensions refusées, traversée bloquée).
+    #[tokio::test]
+    async fn api_kits_cycle_de_vie() {
+        let _g = KITS_DIR_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!("chordj_kits_test_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::create_dir_all(&dir);
+        std::env::set_var("KITS_DIR", &dir);
+        let app = build_app(test_state());
+
+        // Mapping : POST puis GET (le nom est ré-injecté dans le JSON)
+        let (s, _) = req(&app, "POST", "/kit/MonKit", Some(serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_x.wav"}]
+        })))
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, body) = req(&app, "GET", "/kit/MonKit", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["name"], "MonKit");
+        assert_eq!(v["samples"][0]["note"], 36);
+
+        // Upload d'un FLAC (octets arbitraires — le serveur ne décode pas)
+        let rb = axum::http::Request::builder()
+            .method("POST")
+            .uri("/kit/MonKit/sample")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", "cloche.flac");
+        let resp = app
+            .clone()
+            .oneshot(rb.body(axum::body::Body::from(vec![0u8; 128])).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let file = v["file"].as_str().unwrap().to_string();
+        assert!(file.starts_with("smp_") && file.ends_with(".flac"), "{file}");
+
+        // Servi avec le bon content-type
+        let (s, body) = req(&app, "GET", &format!("/kit-file/MonKit/{file}"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body.len(), 128);
+
+        // Liste : 1 kit, 1 échantillon
+        let (s, body) = req(&app, "GET", "/kits", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let list: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(list[0]["name"], "MonKit");
+        assert_eq!(list[0]["samples"], 1);
+
+        // Extension refusée → 400
+        let rb = axum::http::Request::builder()
+            .method("POST")
+            .uri("/kit/MonKit/sample")
+            .header("content-type", "application/octet-stream")
+            .header("x-filename", "malware.exe");
+        let resp = app
+            .clone()
+            .oneshot(rb.body(axum::body::Body::from(vec![0u8; 8])).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "exe refusé");
+
+        // Nom de kit invalide → 400
+        let (s, _) = req(&app, "POST", "/kit/bad%2Fname", Some(serde_json::json!({}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        // Suppression échantillon puis kit
+        let (s, _) = req(&app, "DELETE", &format!("/kit/MonKit/sample/{file}"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = req(&app, "DELETE", "/kit/MonKit", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = req(&app, "GET", "/kit/MonKit", None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "kit supprimé");
+
+        std::env::remove_var("KITS_DIR");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// AUDIO_DIR est une variable d'env GLOBALE — les tests d'intégration
