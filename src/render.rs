@@ -2171,12 +2171,14 @@ pub fn render_wav_mixed(
     for i in 0..ml.len() {
         pic = pic.max(ml[i].abs()).max(mr[i].abs());
     }
-    // ⚠️ Plus de normalisation « au pic » systématique : elle ANNULAIT tout
-    // réglage de volume de piste (baisser le fader baissait le pic, donc la
-    // normalisation remontait d'autant → niveau final identique).
-    // Gain FIXE (0,5 = marge de mixage) × master volume → fader LINÉAIRE ;
-    // un limiteur DOUX n'intervient qu'au-delà de 0,95 (anti-saturation).
-    let gain = 0.5 * (master_vol as f32) / 127.0;
+    // ⚠️ NORMALISATION AU PIC (0,5 = -6 dBFS) : INDISPENSABLE pour l'ÉQUILIBRE.
+    // Le rendu « par piste » (FluidSynth par piste) est ~6× plus faible que le
+    // rendu direct (SMF multi-canaux) : sans cette normalisation, dès qu'un kit
+    // ou des FX forcent ce chemin, TOUTES les pistes deviennent quasi inaudibles.
+    // La normalisation est un scalaire GLOBAL : elle ne change pas les rapports
+    // entre pistes → les FADERS restent respectés (relativement).
+    let norm = if pic > 1e-6 { 0.5 / pic } else { 1.0 };
+    let gain = norm * (master_vol as f32) / 127.0;
 
     let spec = WavSpec {
         channels: 2, sample_rate: 44100,
