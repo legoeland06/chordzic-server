@@ -20,7 +20,7 @@ export audio.
 
 En mode **standalone**, le serveur embarque le frontend complet :
 
-![Grille d'accords en vue 🎼 Live](screenshots/grille_accords_texte_modeLive.png)
+![Grille d'accords en vue 🎼 Live](screenshots/grille_accords_texte_vueLive.png)
 *Grille d'accords en saisie texte (vue 🎼 Live)*
 
 ---
