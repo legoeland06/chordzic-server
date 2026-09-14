@@ -1639,6 +1639,25 @@ pub fn generate_notes(
                     });
                 }
             }
+            // ── ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae
+            // BINAIRE uniquement : la « richesse » des lignes relevées (ex.
+            // sansTitreder.json mes. 1). Grille 16es → division par 4.0
+            // (indépendante du `sub` 8es des hits principaux).
+            if cfg.pattern == "reggae" && binaire {
+                for &(pt, pp, pv, pd) in
+                    &crate::patterns::reggae_hh16_ornaments(seed, host_seed, mes_abs, &cfg.reggae)
+                {
+                    let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+                    let start = (mes_debut + pt as f64 / 4.0 + td).max(abs_beats);
+                    if start < abs_beats + bc {
+                        out.push(CustomNote {
+                            channel: CH_DRUMS, start_time: start, pitch: pp,
+                            duration: pd as f64 / 4.0,
+                            velocity: sc(dv, pv.saturating_add_signed(vd)),
+                        });
+                    }
+                }
+            }
         }
 
         // ── PERCUS — piste percussion (drums sur un canal ≠ 9, ex.
@@ -3995,8 +4014,17 @@ mod tests_courtes {
             assert!(drums.iter().any(|n| n.pitch == 36 && (n.start_time - t).abs() < 0.1),
                 "kick drop mes {}", m + 1);
         }
-        assert!(drums.iter().all(|n| sur_grille_8e(n.start_time)),
-            "drums binaires sur la grille 8ème uniquement");
+        // Batterie : grille 8ème + ORNEMENTS de charley en DOUBLES-CROCHES
+        // (16es) → on tolère les positions {0, 0.25, 0.5, 0.75} (jamais 1/3).
+        let sur_grille_16e = |t: f64| -> bool {
+            let p = t % 1.0;
+            [0.0, 0.25, 0.5, 0.75].iter().any(|&g| {
+                let x = (p - g).abs() % 1.0;
+                x.min(1.0 - x) < 0.03
+            })
+        };
+        assert!(drums.iter().all(|n| sur_grille_16e(n.start_time)),
+            "drums binaires sur la grille 16ème (8es + ornements 16es)");
 
         // Basse : positions sur la grille 8ème (jamais 1/3 ni 2/3).
         let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();

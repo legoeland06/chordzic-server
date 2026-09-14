@@ -28,6 +28,10 @@ pub struct ReggaeVars {
     /// Nombre de variantes de charley actives (1..=5). Défaut 5 (toutes).
     /// 1 = toujours la même (vA), 5 = tirage complet vA..vE.
     pub hat_variety: u32,
+    /// ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae BINAIRE :
+    /// probabilité (%) de semer 1-2 ghosts de charley sur les 16es (richesse
+    /// du jeu, cf. grilles relevées). Défaut 35. (FILL → 3 garantis.)
+    pub hh16_rate: u32,
 
     // ── Ornements de drums (probabilités %) ──────────────────────────────
     /// Hi-hat pédale (44) avec le drop. Défaut 40.
@@ -79,6 +83,7 @@ impl Default for ReggaeVars {
             fill_rate: 25,
             breath_rate: 50,
             hat_variety: 5,
+            hh16_rate: 35,
             pedal_drop_rate: 40,
             pedal_t1_rate: 15,
             pedal_t4_rate: 12,
@@ -105,6 +110,7 @@ pub const HISTORICAL: ReggaeVars = ReggaeVars {
     fill_rate: 25,
     breath_rate: 50,
     hat_variety: 5,
+    hh16_rate: 35,
     pedal_drop_rate: 40,
     pedal_t1_rate: 15,
     pedal_t4_rate: 12,
@@ -128,7 +134,7 @@ pub const HISTORICAL: ReggaeVars = ReggaeVars {
 /// des FRÉQUENCES en % (plus grand = plus de coups).
 pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
     ("sobre", "Sobre", ReggaeVars {
-        fill_rate: 10, breath_rate: 25, hat_variety: 2,
+        fill_rate: 10, breath_rate: 25, hat_variety: 2, hh16_rate: 15,
         pedal_drop_rate: 20, pedal_t1_rate: 5, pedal_t4_rate: 4,
         open_end_rate: 8, open_t1_rate: 5,
         ghost_rate_a: 10, ghost_rate_b: 20, kick_ghost_rate: 30,
@@ -138,7 +144,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
     }),
     ("historique", "Historique", HISTORICAL),
     ("varie", "Varié", ReggaeVars {
-        fill_rate: 45, breath_rate: 65, hat_variety: 5,
+        fill_rate: 45, breath_rate: 65, hat_variety: 5, hh16_rate: 55,
         pedal_drop_rate: 60, pedal_t1_rate: 30, pedal_t4_rate: 25,
         open_end_rate: 40, open_t1_rate: 30,
         ghost_rate_a: 50, ghost_rate_b: 80, kick_ghost_rate: 88,
@@ -147,7 +153,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         gimic_variety: 3,
     }),
     ("max", "Max", ReggaeVars {
-        fill_rate: 70, breath_rate: 85, hat_variety: 5,
+        fill_rate: 70, breath_rate: 85, hat_variety: 5, hh16_rate: 75,
         pedal_drop_rate: 85, pedal_t1_rate: 50, pedal_t4_rate: 45,
         open_end_rate: 70, open_t1_rate: 55,
         ghost_rate_a: 80, ghost_rate_b: 100, kick_ghost_rate: 100,

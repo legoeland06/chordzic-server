@@ -539,9 +539,12 @@ fn reggae_hits_ternaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::r
 /// Coups de drums REGGAE BINAIRES (croches, 8 positions/mesure) pour UNE
 /// mesure — la décomposition « skank » (toggle Binaire/Ternaire). Même
 /// logique que la version ternaire : socle one-drop FIXE (kick+rim+HH au
-/// temps 3 = position 4), charley en CROCHES (temps + contretemps ghost),
-/// 5 variantes adaptées, percussions discrètes sur les contretemps
-/// impairs {1,3,5,7}, coordonné par le générateur-hôte (fills/breath).
+/// temps 3 = position 4), charley en CROCHES avec un CONTOUR DYNAMIQUE
+/// (accents temps 2 et 4, ghosts sur les contretemps — cf. les grilles
+/// relevées waitInVain.json / sansTitreder.json), 5 variantes adaptées,
+/// percussions discrètes sur les contretemps impairs {1,3,5,7}, coordonné
+/// par le générateur-hôte (fills/breath). Les ornements en DOUBLES-CROCHES
+/// (16es) sont ajoutés à part par `reggae_hh16_ornaments`.
 /// Format retour : (pos_croches 0-7, pitch, vel, durée en demis-temps).
 fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> Vec<(u8, u8, u8, u8)> {
     let m = (mes_abs % 8) as u8;
@@ -555,10 +558,12 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::re
     // ── SOCLE one-drop : kick + rim + HH au temps 3 (pos 4) ──
     out.push((4, 36, 120, 1));
     out.push((4, 37, 90, 1));
-    out.push((4, 42, 65, 1));
+    out.push((4, 42, 72, 1));
 
     // ── Charley (42) en croches : variante par seed — « breath » force
     // l'allégée, FILL force la dense. Positions 0..7 = t1 et1 t2 et2 t3 et3 t4 et4.
+    // DYNAMIQUE enrichie (grilles relevées) : ACCENTS sur les temps 2 et 4,
+    // ghosts très doux sur les contretemps, le temps 3 = le drop (médium).
     let v = if ev.breath {
         70 // allégée
     } else if ev.fill {
@@ -568,50 +573,50 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::re
     };
     match v {
         0..=49 => {
-            // vA base : temps + contretemps ghost (croches régulières)
-            out.push((0, 42, 60, 1));
-            out.push((1, 42, 24, 1));
-            out.push((2, 42, 60, 1));
-            out.push((3, 42, 24, 1));
-            out.push((5, 42, 24, 1));
-            out.push((6, 42, 60, 1));
-            out.push((7, 42, 24, 1));
+            // vA base : croches, accent t2/t4 — jeu dynamique relevé
+            out.push((0, 42, 34, 1));
+            out.push((1, 42, 20, 1));
+            out.push((2, 42, 92, 1)); // ACCENT t2
+            out.push((3, 42, 30, 1));
+            out.push((5, 42, 28, 1));
+            out.push((6, 42, 88, 1)); // ACCENT t4
+            out.push((7, 42, 42, 1));
         }
         50..=64 => {
-            // vB : contretemps du t1 FORT (72), t4 plus doux (38)
-            out.push((0, 42, 60, 1));
-            out.push((1, 42, 72, 1));
-            out.push((2, 42, 60, 1));
-            out.push((3, 42, 24, 1));
-            out.push((5, 42, 24, 1));
-            out.push((6, 42, 60, 1));
-            out.push((7, 42, 38, 1));
+            // vB : et1 FORT (74), accents légèrement adoucis
+            out.push((0, 42, 40, 1));
+            out.push((1, 42, 74, 1));
+            out.push((2, 42, 90, 1));
+            out.push((3, 42, 30, 1));
+            out.push((5, 42, 26, 1));
+            out.push((6, 42, 86, 1));
+            out.push((7, 42, 44, 1));
         }
         65..=79 => {
             // vC allégée : pas de t1 (respiration)
-            out.push((2, 42, 60, 1));
-            out.push((3, 42, 24, 1));
+            out.push((2, 42, 92, 1));
+            out.push((3, 42, 28, 1));
             out.push((5, 42, 24, 1));
-            out.push((6, 42, 60, 1));
+            out.push((6, 42, 84, 1));
             out.push((7, 42, 38, 1));
         }
         80..=89 => {
-            // vD dense : ghost et1 et et2, pas de t4
-            out.push((0, 42, 60, 1));
-            out.push((1, 42, 24, 1));
-            out.push((2, 42, 60, 1));
-            out.push((3, 42, 24, 1));
-            out.push((5, 42, 24, 1));
+            // vD dense : ghosts et1/et2, pas de t4
+            out.push((0, 42, 36, 1));
+            out.push((1, 42, 22, 1));
+            out.push((2, 42, 94, 1));
+            out.push((3, 42, 30, 1));
+            out.push((5, 42, 26, 1));
         }
         _ => {
-            // vE : ghost t1 (9) + contretemps t1 fort (72)
-            out.push((0, 42, 9, 1));
-            out.push((1, 42, 72, 1));
-            out.push((2, 42, 24, 1));
-            out.push((3, 42, 24, 1));
+            // vE : t1 très doux (12) + et1 FORT (76) — jeu très dynamique
+            out.push((0, 42, 12, 1));
+            out.push((1, 42, 76, 1));
+            out.push((2, 42, 30, 1));
+            out.push((3, 42, 26, 1));
             out.push((5, 42, 24, 1));
-            out.push((6, 42, 63, 1));
-            out.push((7, 42, 38, 1));
+            out.push((6, 42, 86, 1));
+            out.push((7, 42, 40, 1));
         }
     }
 
@@ -684,6 +689,48 @@ fn reggae_hits_binaire(seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::re
         out.push((0, 49, 60, 1));
     }
 
+    out.sort_by_key(|&(p, _, _, _)| p);
+    out
+}
+
+/// ORNEMENTS de charley en DOUBLES-CROCHES (16es) pour UNE mesure de reggae
+/// BINAIRE — la « RICHESSE » des lignes relevées à la main (ex.
+/// sansTitreder.json mes. 1 : des ghosts de charley 42 semés sur les 16es
+/// avec des vélocités variées 10-45). Ils COMPLÈTENT les croches du socle et
+/// des variantes SANS les remplacer : la variabilité reste intacte.
+/// Tirage par seed (0-2 ornements), densifié sur FILL (3), retiré sur breath.
+/// Format : (pos_16es 0-15, pitch, vel, durée en 16es). Le rendu divise par
+/// 4.0 (grille 16es) — indépendant du `sub` 8es des hits principaux.
+pub fn reggae_hh16_ornaments(
+    seed: u64, host_seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars,
+) -> Vec<(u8, u8, u8, u8)> {
+    let ev = crate::host::host_events_v(host_seed, mes_abs, vars);
+    if ev.breath {
+        return Vec::new(); // respiration : pas d'ornement
+    }
+    let h = mes_hash(seed, mes_abs);
+    let r = (h >> 24) & 0xFF;
+    let n = if ev.fill {
+        3usize // fill : densifie
+    } else if r % 100 < vars.hh16_rate as u64 {
+        1 + ((r >> 8) % 2) as usize
+    } else {
+        0
+    };
+    // 16es « faibles » (contretemps de croche) : 1,3,5,7,9,11,13,15.
+    const CAND: [u8; 8] = [1, 3, 5, 7, 9, 11, 13, 15];
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+    for k in 0..n {
+        let vh = crate::render::mix64(
+            h.wrapping_add((k as u64 + 11).wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+        );
+        let pos = CAND[(vh % 8) as usize];
+        if out.iter().any(|&(p, _, _, _)| p == pos) {
+            continue; // pas de doublon sur la même 16e
+        }
+        let vel = 10 + ((vh >> 8) % 36) as u8; // 10..=45 — ghost
+        out.push((pos, 42, vel, 1));
+    }
     out.sort_by_key(|&(p, _, _, _)| p);
     out
 }
