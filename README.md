@@ -20,8 +20,8 @@ export audio.
 
 En mode **standalone**, le serveur embarque le frontend complet :
 
-![Grille d'accords en mode Live](screenshots/grille_accords_texte_modeLive.png)
-*Grille d'accords en saisie texte (mode Live)*
+![Grille d'accords en vue 🎼 Live](screenshots/grille_accords_texte_modeLive.png)
+*Grille d'accords en saisie texte (vue 🎼 Live)*
 
 ---
 
@@ -44,7 +44,7 @@ En mode **standalone**, le serveur embarque le frontend complet :
   rendu** (ligne de walking, noires visées par les ghost, positions/durées du
   comping varient d'une écoute à l'autre — champ `seed` de la requête pour un
   rendu déterministe)
-- **🎹 Reconnaissance d'accords (mode Live)** : `GET /live-input` relaie les notes
+- **🎹 Reconnaissance d'accords (vue 🎼 Live)** : `GET /live-input` relaie les notes
   tenues sur le clavier du pianiste (Roland) — ordre d'arrivée **conservé** (l'ordre
   d'appui du pianiste est transmis tel quel, la reco trie elle-même ses classes)
 - **🎸 Moteur live multi-source** : `GET/POST /live-instrument` — ce que le pianiste
@@ -58,16 +58,16 @@ En mode **standalone**, le serveur embarque le frontend complet :
   `GET /soundfonts-list` (.sf2/.sf3 système + `~/soundfonts`) — assignables **par
   piste** dans `/render-wav` ({engine: sfz|vst3|sf2, path}) ; un preset Surge .fxp
   est chargé via Surge XT + son state XML (chemins normalisés : `~/`, relatifs)
-- **🎛 Écho MIDI / son de la piste (mode Navig)** : `POST /live-echo` — avec une piste
+- **🎛 Écho MIDI / son de la piste (vue 🎹 Piano)** : `POST /live-echo` — avec une piste
   sélectionnée, le serveur envoie au périphérique le **program change** de la piste
   (banque + PC, canal drums natif) et renvoie les notes du pianiste sur son canal
   (il sonne avec l'instrument de la piste) ; **pédale de sustain (CC64)** relayée et
   état mémorisé (relancé à l'activation)
-- **🔴 Rec MIDI (mode Navig)** : `POST /rec-midi` / `GET /rec-midi-state` — enregistrement
+- **🔴 Rec MIDI (vue DAW)** : `POST /rec-midi` / `GET /rec-midi-state` — enregistrement
   du clavier du pianiste en événements **horodatés** (ordre d'appui conservé, repiquage
   ignoré), restitués au frontend pour insertion dans le piano roll
 - **🗣 Synthèse vocale** : `POST /tts` — proxy vers le serveur **Piper** local
-  (env `PIPER_URL`, défaut `http://127.0.0.1:5001/synthesize`) pour la lecture des
+  (env `PIPER_URL`, défaut `http://127.0.0.1:5000/synthesize`) pour la lecture des
   rubriques d'aide à voix haute (WAV renvoyé, même origine → pas de CORS)
 - **Rendu WAV hors-ligne** : morceau complet (`/render-wav`, grille **et/ou** notes
   personnalisées — une grille vide avec des notes se lit), par pistes, notes isolées,
@@ -113,7 +113,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | Méthode | Route | Description |
 |---------|-------|-------------|
 | GET | `/` | Page (frontend embarqué en standalone, sinon `static/index.html`) |
-| POST | `/play` | Lance la lecture d'une séquence d'accords — `seq`/`sequence` (ChordEv) → `generate_notes` (moteur Navig complet : toute l'instrumentation + style contextuel). Sert aussi la **pré-écoute GraphChord** (survol > 4 s) : `seq` d'UNE ronde (4 temps) + `loop_enabled: true` = boucle ; `/stop` l'arrête |
+| POST | `/play` | Lance la lecture d'une séquence d'accords — `seq`/`sequence` (ChordEv) → `generate_notes` (moteur complet : toute l'instrumentation + style contextuel). Sert aussi la **pré-écoute GraphChord** (survol > 4 s) : `seq` d'UNE ronde (4 temps) + `loop_enabled: true` = boucle ; `/stop` l'arrête |
 | POST | `/config` | Paramètres en temps réel |
 | POST | `/stop` | Arrête la lecture |
 | POST | `/note` | Note MIDI immédiate (canal, note, vélocité, durée) |
@@ -129,7 +129,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | GET | `/vst3-presets` | 637 presets Surge XT (catégorie + best-of ⭐) |
 | GET | `/soundfonts-list` | SoundFonts .sf2/.sf3 disponibles |
 | POST | `/piano-note` | LivePiano cliquable : note-on/off vers le Roland (canal piste cible, sinon écho/1) |
-| POST | `/rec-midi` · GET `/rec-midi-state` | Enregistrement MIDI horodaté (mode Navig) |
+| POST | `/rec-midi` · GET `/rec-midi-state` | Enregistrement MIDI horodaté (vue DAW) |
 | POST | `/tts` | Synthèse vocale Piper (proxy, renvoie un WAV) |
 | GET | `/samples-list` · `/sample-file/:name` | Échantillons |
 | GET | `/rendered/:file` | Fichier de rendu généré |

@@ -12,8 +12,8 @@ automatique et l'aide intégrée à l'application couvrent le reste.
 
 - Un PC **Windows 10 ou 11** (64 bits).
 - **Recommandé** : un clavier MIDI (clavier numérique avec prise MIDI/USB,
-  ex. Roland) pour les modes Live et Navig. L'application fonctionne aussi à la
-  souris et au clavier d'ordinateur.
+  ex. Roland) pour jouer, insérer des accords et enregistrer. L'application
+  fonctionne aussi à la souris et au clavier d'ordinateur.
 - Le pack chordZIC (fourni) contient **tout** : l'application, le moteur de
   synthèse (FluidSynth) et la banque de sons (SoundFont). Aucune installation
   supplémentaire n'est nécessaire.
@@ -33,24 +33,31 @@ automatique et l'aide intégrée à l'application couvrent le reste.
 
 ## 3. Premier contact avec l'écran
 
-- **Le piano** (en bas ou au centre selon le mode) : 88 touches, cliquables.
-  En mode Live, les touches s'illuminent en direct quand vous jouez.
+- **Le piano** (dans le panneau supérieur) : 88 touches, cliquables.
+  En vue 🎼 Live comme en 🎹 Piano, les touches s'illuminent en direct quand vous jouez.
 - **La grille d'accords** : zone de texte où s'écrit la chanson (accords +
   structure).
 - **La barre de contrôle** : lecture, tempo, signature, style, export.
 
-## 4. Les deux modes
+## 4. Une seule application, trois vues
 
-### 🎹 Mode Live — saisir une grille au clavier
+Le panneau supérieur propose **trois vues** (le reste de l'écran — grille,
+pistes, transport — est commun) :
+
+### 🎼 Vue Live — saisir une grille au clavier
 1. Jouez un accord sur votre clavier MIDI (ou cliquez sur le piano) :
    **l'accord est reconnu et affiché en grand**.
 2. Cliquez sur l'accord affiché (ou validez) pour l'**insérer dans la grille**.
 3. Enchaînez : la grille se construit mesure après mesure.
 
-### 🎸 Mode Navig — répéter et naviguer dans un morceau
+### 🎹 Vue Piano — insérer dans une piste
+- L'accord reconnu est inséré en **notes** dans la piste sélectionnée.
 - Le piano suit la piste jouée : les notes s'illuminent au fur et à mesure.
 - Idéal pour répéter un arrangement, travailler une partie, ou jouer par-dessus
   l'accompagnement (le clavier fait sonner l'instrument de la piste).
+
+### 🎚 Vue Mixer
+- Réglage des pistes : nom, instrument, volume, MUTE, effets.
 
 ## 5. Écrire une grille : la notation
 
@@ -88,7 +95,7 @@ Chaque écoute peut être **différente** (humanisation, variations) : c'est un
 arrangeur, pas un métronome. Le champ « seed » permet de retrouver une écoute
 précise.
 
-## 7. GraphChord — composer au clic (mode Live)
+## 7. GraphChord — composer au clic (vues 🎼 Live et 🎹 Piano)
 
 Le bouton **🕸️** ouvre le graphe d'accords :
 - Molette **↑** sur un accord = zoom + variantes (Cm → Cm7, Cm6, Cm9, Cm11…).
