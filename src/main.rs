@@ -468,6 +468,10 @@ struct PlayReq {
     structure: Vec<StructEvReq>,      // Structure (balises + annotations) — transitions du générateur
     #[serde(default)]
     reggae: crate::reggae::ReggaeVars, // Variabilité du style reggae (frontend 14/09)
+    /// KIT DE BATTERIE PERSO (🥁) : nom du kit — la piste canal 9 est alors
+    /// rendue avec les ÉCHANTILLONS du kit (v1.1) au lieu de FluidSynth.
+    #[serde(default)]
+    kit: Option<String>,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -852,6 +856,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         seed: b.seed,
         structure,
         reggae: b.reggae,
+        kit: b.kit.clone(),
         tracks: tracks_cfg,
     };
 
@@ -1090,7 +1095,12 @@ async fn render_wav(
     // (`engine`: "fluidsynth" défaut | "sfz" | "vst3` ; `instruments`:
     // canal → chemin .sfz ou .vst3 — les canaux absents tombent en FluidSynth).
     let mode = b.engine.as_deref().unwrap_or("fluidsynth");
-    let has_fx = rcfg.tracks.iter().any(|t| !t.fx.is_off());
+    // Un KIT DE BATTERIE perso (🥁) impose le chemin « par piste + mixage »
+    // (c'est là que la piste canal 9 est rendue depuis les échantillons).
+    // ⚠️ Seulement si `all_notes` porte des notes : sinon le chemin mixé
+    // n'aurait aucune piste à rendre (repli sur le rendu SMF classique).
+    let has_fx = rcfg.tracks.iter().any(|t| !t.fx.is_off())
+        || (rcfg.kit.is_some() && !all_notes.is_empty());
     let render_result = if mode == "fluidsynth" {
         if has_fx {
             render::render_wav_mixed(&all_notes, &rcfg, sf_path, duration_sec, b.master_vol)
@@ -2370,7 +2380,12 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
 
     let sf_path = s.soundfont.as_deref().unwrap_or("/usr/share/sounds/sf3/MuseScore_General_Full.sf3");
     let duration_sec = total_beats * tempo_us_of(b.tempo) / 1e6;
-    let has_fx = rcfg.tracks.iter().any(|t| !t.fx.is_off());
+    // Un KIT DE BATTERIE perso (🥁) impose le chemin « par piste + mixage »
+    // (c'est là que la piste canal 9 est rendue depuis les échantillons).
+    // ⚠️ Seulement si `all_notes` porte des notes : sinon le chemin mixé
+    // n'aurait aucune piste à rendre (repli sur le rendu SMF classique).
+    let has_fx = rcfg.tracks.iter().any(|t| !t.fx.is_off())
+        || (rcfg.kit.is_some() && !all_notes.is_empty());
     let main_wav = if has_fx {
         render::render_wav_mixed(&all_notes, &rcfg, sf_path, duration_sec, b.master_vol)
     } else {

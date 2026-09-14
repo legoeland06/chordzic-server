@@ -249,6 +249,207 @@ pub fn delete(name: &str) -> Result<(), String> {
     delete_in(Path::new(&kits_dir()), name)
 }
 
+// ─── RENDU AUDIO du kit (v1.1) : mixer les échantillons dans un WAV ───────
+
+fn one() -> f32 {
+    1.0
+}
+
+/// Un pad du kit, tel que sérialisé par le frontend (`kit.json`).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct KitPad {
+    pub note: u8,
+    pub file: String,
+    #[serde(default = "one")]
+    pub gain: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub tune: f32,
+    #[serde(default, rename = "loop")]
+    pub looping: bool,
+    #[serde(default)]
+    pub choke: Option<String>,
+}
+
+/// Note de percussion à rendre (sous-ensemble de `render::CustomNote`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KitNote {
+    pub start_time: f64,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
+/// Mapping typé d'un kit (`kit.json` → pads). `None` si le kit n'existe pas.
+pub fn load_pads_in(root: &Path, name: &str) -> Option<Vec<KitPad>> {
+    let v = load_in(root, name)?;
+    let arr = v.get("samples")?.as_array()?.clone();
+    let mut pads: Vec<KitPad> = arr
+        .iter()
+        .filter_map(|x| serde_json::from_value::<KitPad>(x.clone()).ok())
+        .filter(|p| !p.file.is_empty())
+        .collect();
+    pads.sort_by_key(|p| p.note);
+    pads.dedup_by_key(|p| p.note);
+    Some(pads)
+}
+
+/// Décode un échantillon en PCM f32 stéréo (`sr`), avec l'accordage (tune)
+/// appliqué par ré-échantillonnage (`asetrate`) — gère TOUS les formats
+/// acceptés (wav/mp3/ogg/flac/m4a/aiff) via ffmpeg.
+pub fn decode_sample(path: &Path, tune: f32, sr: u32) -> Result<Vec<f32>, String> {
+    let ratio = 2f32.powf(tune / 12.0);
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.arg("-v").arg("error").arg("-i").arg(path);
+    if (ratio - 1.0).abs() > 1e-4 {
+        cmd.arg("-af")
+            .arg(format!("asetrate={}*{},aresample={}", sr, ratio, sr));
+    }
+    cmd.arg("-f")
+        .arg("f32le")
+        .arg("-acodec")
+        .arg("pcm_f32le")
+        .arg("-ar")
+        .arg(sr.to_string())
+        .arg("-ac")
+        .arg("2")
+        .arg("-");
+    let out = cmd
+        .output()
+        .map_err(|e| format!("ffmpeg introuvable : {e}"))?;
+    if !out.status.success() || out.stdout.len() < 8 {
+        return Err(format!(
+            "décodage impossible : {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(out
+        .stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect())
+}
+
+/// Rend la piste BATTERIE d'un kit perso : mixe les échantillons aux instants
+/// des notes (`notes`), avec gain/pan/velocity, accordage, boucle et CHOKES
+/// (un pad d'un groupe coupe le précédent du même groupe).
+///
+/// Retourne un WAV stéréo 16 bits à `sr` (comme `render_wav_raw`) → il passe
+/// ensuite dans la chaîne d'effets/mixage habituelle. Les pads dont
+/// l'échantillon ne se décode pas sont ignorés (pas d'échec global).
+pub fn render_kit_track(
+    root: &Path,
+    kit: &str,
+    notes: &[KitNote],
+    duration_sec: f64,
+    sr: u32,
+) -> Result<Vec<u8>, String> {
+    use hound::{SampleFormat, WavSpec, WavWriter};
+
+    let pads = load_pads_in(root, kit).ok_or_else(|| "kit introuvable".to_string())?;
+    if pads.is_empty() {
+        return Err("kit vide".into());
+    }
+    let frames = ((duration_sec.max(0.0)) * sr as f64).ceil().max(1.0) as usize;
+    let mut buf = vec![0f32; frames * 2]; // stéréo entrelacé
+
+    // Notes triées par instant ; index → (fin naturelle, groupe de choke).
+    let mut ns: Vec<KitNote> = notes.to_vec();
+    ns.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap_or(std::cmp::Ordering::Equal));
+
+    // Cache des échantillons décodés (par note).
+    let mut cache: std::collections::HashMap<u8, Vec<f32>> = std::collections::HashMap::new();
+
+    for (i, n) in ns.iter().enumerate() {
+        let Some(pad) = pads.iter().find(|p| p.note == n.pitch) else { continue };
+        let Some(path) = sample_path_in(root, kit, &pad.file) else { continue };
+        if !cache.contains_key(&n.pitch) {
+            match decode_sample(&path, pad.tune, sr) {
+                Ok(pcm) => {
+                    cache.insert(n.pitch, pcm);
+                }
+                Err(_) => continue,
+            }
+        }
+        let pcm = &cache[&n.pitch];
+        if pcm.is_empty() {
+            continue;
+        }
+        let start = (n.start_time.max(0.0) * sr as f64).round() as usize;
+        if start >= frames {
+            continue;
+        }
+        // CHOKE : le prochain pad du MÊME groupe coupe ce sample.
+        let end_limit = pad.choke.as_ref().and_then(|g| {
+            ns.iter()
+                .skip(i + 1)
+                .find(|m| {
+                    pads.iter()
+                        .find(|p| p.note == m.pitch)
+                        .map(|p2| p2.choke.as_deref() == Some(g.as_str()))
+                        .unwrap_or(false)
+                })
+                .map(|m| m.start_time)
+        });
+        let lim_frames = end_limit
+            .map(|t| (t.max(0.0) * sr as f64).round() as usize)
+            .unwrap_or(usize::MAX);
+
+        let gain = n.velocity as f32 / 127.0 * pad.gain.max(0.0);
+        // Pan équilibré (loi constante) : gain_l/gain_r.
+        let pan = pad.pan.clamp(-1.0, 1.0);
+        let gl = gain * (1.0 - pan).max(0.0).sqrt();
+        let gr = gain * (1.0 + pan).max(0.0).sqrt();
+        let n_frames = pcm.len() / 2;
+        if n_frames == 0 {
+            continue;
+        }
+        let max_pos = frames.min(lim_frames);
+        let total = if pad.looping {
+            max_pos.saturating_sub(start)
+        } else {
+            n_frames.min(max_pos.saturating_sub(start))
+        };
+        // Extinction douce sur 5 ms (anti-clic) en fin de sample tronqué.
+        let fade = ((0.005 * sr as f32) as usize).max(1);
+        for k in 0..total {
+            let pos = start + k;
+            if pos >= max_pos {
+                break;
+            }
+            let si = if pad.looping { k % n_frames } else { k };
+            let l = pcm[si * 2];
+            let r = pcm[si * 2 + 1];
+            let ramp = if pos + fade >= max_pos {
+                (max_pos.saturating_sub(pos) as f32 / fade as f32).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            buf[pos * 2] += l * gl * ramp;
+            buf[pos * 2 + 1] += r * gr * ramp;
+        }
+    }
+
+    let spec = WavSpec {
+        channels: 2,
+        sample_rate: sr,
+        bits_per_sample: 16,
+        sample_format: SampleFormat::Int,
+    };
+    let mut out = Vec::new();
+    {
+        let mut w = WavWriter::new(std::io::Cursor::new(&mut out), spec).map_err(|e| e.to_string())?;
+        for i in 0..frames {
+            let l = (buf[i * 2].clamp(-1.0, 1.0) * 32767.0) as i16;
+            let r = (buf[i * 2 + 1].clamp(-1.0, 1.0) * 32767.0) as i16;
+            w.write_sample(l).map_err(|e| e.to_string())?;
+            w.write_sample(r).map_err(|e| e.to_string())?;
+        }
+        let _ = w.finalize();
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +459,18 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Mini WAV mono/44100 (carré 1 kHZ, 100 ms) — vrai fichier décodable.
+    fn mini_wav_file(path: &Path) {
+        use hound::{SampleFormat, WavSpec, WavWriter};
+        let spec = WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let mut w = WavWriter::create(path, spec).unwrap();
+        for i in 0..4410 {
+            let s = if (i / 22) % 2 == 0 { 8000i16 } else { -8000i16 };
+            w.write_sample(s).unwrap();
+        }
+        w.finalize().unwrap();
     }
 
     #[test]
@@ -341,5 +554,129 @@ mod tests {
         assert_eq!(content_type("wav"), "audio/wav");
         assert_eq!(content_type("FLAC"), "audio/flac");
         assert_eq!(content_type("xyz"), "application/octet-stream");
+    }
+
+    #[test]
+    fn load_pads_decodes_mapping_et_defauts() {
+        let root = tmp("pads");
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [
+                {"note": 36, "file": "smp_1.wav"},
+                {"note": 42, "file": "smp_2.wav", "gain": 0.5, "pan": -0.5, "tune": 2, "loop": true, "choke": "hh"},
+                {"note": 38, "file": ""},
+            ]
+        }))
+        .unwrap();
+        let pads = load_pads_in(&root, "K").unwrap();
+        assert_eq!(pads.len(), 2, "pad sans fichier ignoré");
+        assert_eq!(pads[0].note, 36);
+        assert_eq!(pads[0].gain, 1.0, "gain par défaut");
+        assert!(!pads[0].looping);
+        assert_eq!(pads[1].note, 42);
+        assert_eq!(pads[1].gain, 0.5);
+        assert!(pads[1].looping);
+        assert_eq!(pads[1].choke.as_deref(), Some("hh"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Rendu du kit : l'échantillon du pad apparaît bien DANS le WAV, au bon
+    /// endroit ; un kick absent ne produit rien ; le choke coupe le précédent.
+    #[test]
+    fn render_kit_track_place_les_samples() {
+        let root = tmp("render");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        let fname = "smp_kick.wav";
+        mini_wav_file(&dir.join(fname));
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": fname, "gain": 1.0, "pan": 0.0}]
+        }))
+        .unwrap();
+
+        // Note à 0,2 s (pad 36) + une note SANS pad (49) → seule la 1re sonne.
+        let notes = [
+            KitNote { start_time: 0.2, pitch: 36, velocity: 127 },
+            KitNote { start_time: 0.5, pitch: 49, velocity: 127 },
+        ];
+        let wav = render_kit_track(&root, "K", &notes, 1.0, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let spec = rd.spec();
+        assert_eq!(spec.channels, 2);
+        assert_eq!(spec.sample_rate, 44100);
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        assert_eq!(s.len(), 44100 * 2, "1 seconde stéréo");
+        let peak = |from_s: f64, to_s: f64| {
+            let a = (from_s * 44100.0) as usize * 2;
+            let b = ((to_s * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert!(peak(0.0, 0.19) == 0, "silence avant la note");
+        assert!(peak(0.2, 0.3) > 1000, "le sample sonne à 0,2 s");
+        assert!(peak(0.5, 0.6) == 0, "pad non mappé → silence");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn render_kit_track_choke_coupe_le_precedent() {
+        let root = tmp("choke");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        mini_wav_file(&dir.join("smp_open.wav"));
+        mini_wav_file(&dir.join("smp_closed.wav"));
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [
+                {"note": 46, "file": "smp_open.wav", "choke": "hh"},
+                {"note": 42, "file": "smp_closed.wav", "choke": "hh"},
+            ]
+        }))
+        .unwrap();
+        // Open à 0,0 s ; Closed à 0,2 s → l'open doit être COUPÉ à 0,2 s.
+        let notes = [
+            KitNote { start_time: 0.0, pitch: 46, velocity: 127 },
+            KitNote { start_time: 0.2, pitch: 42, velocity: 127 },
+        ];
+        let wav = render_kit_track(&root, "K", &notes, 1.0, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        let peak = |from_s: f64, to_s: f64| {
+            let a = (from_s * 44100.0) as usize * 2;
+            let b = ((to_s * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert!(peak(0.0, 0.15) > 1000, "l'ouvert sonne au début");
+        // Après 0,25 s : seul le closed (100 ms) sonne, l'ouvert est coupé.
+        assert!(peak(0.35, 0.5) == 0, "l'ouvert a été coupé par le fermé");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn render_kit_track_boucle_repete_le_sample() {
+        let root = tmp("loop");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        mini_wav_file(&dir.join("smp_loop.wav")); // 100 ms
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 36, "file": "smp_loop.wav", "loop": true}]
+        }))
+        .unwrap();
+        let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 127 }];
+        let wav = render_kit_track(&root, "K", &notes, 0.5, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        let peak = |from_s: f64, to_s: f64| {
+            let a = (from_s * 44100.0) as usize * 2;
+            let b = ((to_s * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert!(peak(0.0, 0.05) > 1000, "début sonore");
+        assert!(peak(0.35, 0.45) > 1000, "le sample BOUCLE encore à 0,4 s (pad loop)");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn render_kit_track_refuse_kit_absent_ou_vide() {
+        let root = tmp("empty");
+        let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 100 }];
+        assert!(render_kit_track(&root, "Inconnu", &notes, 1.0, 44100).is_err());
+        save_in(&root, "Vide", &serde_json::json!({"samples": []})).unwrap();
+        assert!(render_kit_track(&root, "Vide", &notes, 1.0, 44100).is_err());
+        std::fs::remove_dir_all(&root).ok();
     }
 }
