@@ -2159,8 +2159,17 @@ pub fn render_wav_mixed(
     for i in 0..ml.len() {
         pic = pic.max(ml[i].abs()).max(mr[i].abs());
     }
-    let norm = if pic > 1e-6 { 0.5 / pic } else { 1.0 };
-    let gain = norm * (master_vol as f32) / 127.0;
+    // ⚠️ Plus de normalisation « au pic » systématique : elle ANNULAIT tout
+    // réglage de volume de piste (baisser le fader baissait le pic, donc la
+    // normalisation remontait d'autant → niveau final identique). Le mix est
+    // désormais simplement sommé puis atténué par le master ; une
+    // normalisation n'intervient QUE si le pic dépasse 1,0 (anti-saturation).
+    let norm = if pic > 1.0 { 0.95 / pic } else { 1.0 };
+    // Gain de mixage FIXE (×2.5) : compense la disparition de la
+    // normalisation automatique (les pistes FluidSynth sont rendues à plein
+    // niveau, le mix demande un peu de marge) — constant, donc le fader
+    // reste LINÉAIRE. L'atténuation n'intervient qu'au-delà de 1,0.
+    let gain = 2.5 * norm * (master_vol as f32) / 127.0;
 
     let spec = WavSpec {
         channels: 2, sample_rate: 44100,
