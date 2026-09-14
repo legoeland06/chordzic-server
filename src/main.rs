@@ -1085,10 +1085,20 @@ async fn render_wav(
     // la même que le meta event du SMF → la durée est un multiple exact de la
     // mesure réelle (sinon la fin du morceau et le wrap décrochent du sample).
     let tempo_us = tempo_us_of(b.tempo);
-    let end_beats = b
+    let mut end_beats = b
         .section_end
         .map(|e| e.min(total_beats).max(0.0))
         .unwrap_or(total_beats);
+    // 🥁 BOUCLE [L, R[ : le buffer de lecture doit COUVRIR R — sinon, quand R
+    // tombe après la dernière note (locator droit en fin de grille), la boucle
+    // se coupe 1 temps (ou 1/2) avant la fin. Le silence manquant est ajouté
+    // par `trim_to_duration`. Borné à 4 mesures au-delà du morceau (garde-fou
+    // mémoire).
+    if b.loop_enabled.unwrap_or(false) {
+        if let Some(le) = b.loop_end {
+            end_beats = end_beats.max(le.min(total_beats + 16.0));
+        }
+    }
     let duration_sec = end_beats * tempo_us / 1e6;
 
     // ── Rendu : moteur FluidSynth (historique) ou instruments libres ──

@@ -1887,6 +1887,10 @@ pub(crate) fn fade_out_wav(wav: &[u8], fade_ms: u64) -> Vec<u8> {
 /// musicale à cause de la résonance de la SoundFont.  Cette fonction
 /// coupe le surplus pour que le fichier corresponde exactement à la
 /// durée calculée (total_beats * 60 / BPM).
+/// Tronque/complète un WAV à la durée EXACTE demandée (silence en fin si la
+/// durée dépasse le contenu rendu). Nécessaire pour que la boucle [L, R[ soit
+/// COMPLÈTE : le buffer de lecture doit couvrir R, même si R tombe après la
+/// dernière note (sinon la boucle se coupe 1 temps ou 1/2 temps avant la fin).
 fn trim_to_duration(wav: &[u8], expected_sec: f64) -> Vec<u8> {
     use hound::WavReader;
     let Ok(mut reader) = WavReader::new(std::io::Cursor::new(wav)) else {
@@ -1901,10 +1905,12 @@ fn trim_to_duration(wav: &[u8], expected_sec: f64) -> Vec<u8> {
         * spec.channels as usize;
     let end = expected_samples.min(samples.len());
 
-    // Ré-écrire le WAV tronqué
+    // Ré-écriture : contenu disponible (tronqué à `end`) puis SILENCE si la
+    // durée demandée dépasse ce que le synthé a produit.
     let mut out = Vec::new();
     if let Ok(mut w) = hound::WavWriter::new(std::io::Cursor::new(&mut out), spec) {
         for &s in &samples[..end] { let _ = w.write_sample(s); }
+        for _ in samples.len()..expected_samples { let _ = w.write_sample(0i16); }
         let _ = w.finalize();
     }
     if out.is_empty() { wav.to_vec() } else { out }
@@ -2410,6 +2416,35 @@ mod tests {
         let peak = s.iter().map(|&v| (v as f32).abs()).fold(0.0f32, f32::max);
         // pic cible = 0.5 × 32767 ≈ 16383 (±1 arrondi)
         assert!((peak - 16383.0).abs() <= 2.0, "peak {peak} != ~16383");
+    }
+
+    /// trim_to_duration complète avec du SILENCE quand la durée demandée dépasse
+    /// le contenu rendu — indispensable pour que la boucle [L, R[ couvre R
+    /// (locator droit en fin de grille : sinon la boucle coupe avant la fin).
+    #[test]
+    fn trim_to_duration_complete_avec_du_silence() {
+        let spec = hound::WavSpec {
+            channels: 1, sample_rate: 1000, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buf = Vec::new();
+        {
+            let mut w = hound::WavWriter::new(std::io::Cursor::new(&mut buf), spec).unwrap();
+            for _ in 0..500 { w.write_sample(5000i16).unwrap(); } // 0,5 s de contenu
+            w.finalize().unwrap();
+        }
+        let out = trim_to_duration(&buf, 1.0); // 1 s demandé
+        let mut r = hound::WavReader::new(std::io::Cursor::new(&out)).unwrap();
+        let s: Vec<i16> = r.samples::<i16>().filter_map(|x| x.ok()).collect();
+        assert_eq!(s.len(), 1000, "1 s à 1000 Hz");
+        assert_eq!(s[100], 5000, "contenu conservé");
+        assert_eq!(s[999], 0, "fin complétée par du silence");
+
+        // Troncature (cas inverse) toujours correcte.
+        let out2 = trim_to_duration(&buf, 0.25);
+        let mut r2 = hound::WavReader::new(std::io::Cursor::new(&out2)).unwrap();
+        let s2: Vec<i16> = r2.samples::<i16>().filter_map(|x| x.ok()).collect();
+        assert_eq!(s2.len(), 250);
     }
 
     /// render_tracks_list ajoute une piste drums par défaut quand des notes
