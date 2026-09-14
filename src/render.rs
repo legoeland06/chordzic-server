@@ -881,20 +881,45 @@ fn lead_rhythm(style: &str, binaire: bool) -> &'static [(f64, f64)] {
 /// (décalage en temps DANS la mesure, pitch) — fonction PURE (testable),
 /// aucune dépendance au seed : la figure est un CHOIX musical assumé, seule
 /// la transposition suit l'accord contextuel.
-pub fn gimic_figure(bass: u8, chord: &[u8], bar_beats: f64) -> Vec<(f64, u8)> {
+pub fn gimic_figure(bass: u8, chord: &[u8], bar_beats: f64, variant: u8) -> Vec<(f64, u8)> {
     // Accord d'une seule note : on réutilise la fondamentale (dégénère bien).
     let t1 = chord.first().copied().unwrap_or(bass);
     let t2 = chord.get(1).copied().unwrap_or(t1);
-    let up = |p: u8| p.saturating_add(12);
+    // Décalage d'octave borné (jamais hors plage MIDI).
+    let oct = |p: u8, n: i32| -> u8 {
+        let v = p as i32 + 12 * n;
+        v.clamp(0, 127) as u8
+    };
+    // Les 4 figures partagent la MÊME cellule rythmique (1/4, 3/8, 5/8, 3/4
+    // de la mesure) : seule la conduite des voix change — dont l'OCTAVE.
+    let (a, b, c, d): ((u8, u8), (u8, u8), (u8, u8), u8) = match variant % 4 {
+        // 0 — référence (mesure 59) : 3ce/5te puis fondamentale/3ce +8.
+        0 => ((t1, t2), (oct(bass, 1), oct(t1, 1)), (oct(bass, 1), oct(t1, 1)), t2),
+        // 1 — une octave PLUS HAUT (3ce/5te +8, fondamentale/3ce +24, 5te +12).
+        1 => ((oct(t1, 1), oct(t2, 1)), (oct(bass, 2), oct(t1, 2)), (oct(bass, 2), oct(t1, 2)), oct(t2, 1)),
+        // 2 — miroir DESCENDANT : commence en haut, retombe sur l'accord.
+        2 => ((oct(bass, 1), oct(t1, 1)), (t1, t2), (t1, t2), oct(bass, 1)),
+        // 3 — octaves CROISSANTES : +8, puis +24, fin sur la 5te +12.
+        3 => ((t1, t2), (oct(bass, 1), oct(t1, 1)), (oct(bass, 2), oct(t2, 2)), oct(t2, 1)),
+        _ => unreachable!(),
+    };
     vec![
-        (0.250 * bar_beats, t1),
-        (0.250 * bar_beats, t2),
-        (0.375 * bar_beats, up(bass)),
-        (0.375 * bar_beats, up(t1)),
-        (0.625 * bar_beats, up(bass)),
-        (0.625 * bar_beats, up(t1)),
-        (0.750 * bar_beats, t2),
+        (0.250 * bar_beats, a.0),
+        (0.250 * bar_beats, a.1),
+        (0.375 * bar_beats, b.0),
+        (0.375 * bar_beats, b.1),
+        (0.625 * bar_beats, c.0),
+        (0.625 * bar_beats, c.1),
+        (0.750 * bar_beats, d),
     ]
+}
+
+/// Variante de GIMIC tirée PAR MESURE (comme `riff_cell`) : le morceau
+/// voyage d'une figure à l'autre au fil des mesures. `variety` = nombre de
+/// variantes actives (1 = toujours la figure de référence).
+pub fn gimic_cell(seed: u64, mes_abs: u32, variety: u32) -> u8 {
+    let n = variety.clamp(1, 4) as u64;
+    (mix64(seed ^ (mes_abs as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)) % n) as u8
 }
 
 /// Motifs de RIFF — indices dans les notes de l'accord, joués en croches
@@ -1187,7 +1212,8 @@ pub fn generate_notes(
         if !pian_mute && sf.gimic && !sf.melodic_muted() {
             let pv = sc(pian_vol, 127);
             let bar = bc.min(beats_per_bar as f64).max(1.0);
-            for (off, pitch) in gimic_figure(bass_note, &chord, bar) {
+            let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
+            for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant) {
                 out.push(CustomNote {
                     channel: CH_PIANO, start_time: abs_beats + off,
                     pitch, duration: 0.0625, velocity: pv,
@@ -3586,25 +3612,49 @@ mod tests_courtes {
     /// sansTitreTest.json : Dm → F3/A3, D4/F4, D4/F4, A3).
     #[test]
     fn gimic_figure_adapte_a_l_accord() {
-        let fig = gimic_figure(50, &[53, 57], 4.0); // Dm : basse D3 + F3 A3
+        let fig = gimic_figure(50, &[53, 57], 4.0, 0); // Dm : basse D3 + F3 A3
         assert_eq!(
             fig,
             vec![(1.0, 53), (1.0, 57), (1.5, 62), (1.5, 65), (2.5, 62), (2.5, 65), (3.0, 57)],
             "la figure doit reproduire l'exemple de la mesure 59 (Dm)"
         );
         // Autre accord → mêmes POSITIONS, hauteurs transposées (adaptation).
-        let fig2 = gimic_figure(45, &[48, 52], 4.0); // Am : basse A2 + C3 E3
+        let fig2 = gimic_figure(45, &[48, 52], 4.0, 0); // Am : basse A2 + C3 E3
         assert_eq!(fig2.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
                    fig.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
                    "positions identiques quel que soit l'accord");
         assert_eq!(fig2.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
                    vec![48, 52, 57, 60, 57, 60, 52]);
         // Signature 3/4 : positions en fractions de mesure → 3/4 des valeurs.
-        let fig3 = gimic_figure(50, &[53, 57], 3.0);
+        let fig3 = gimic_figure(50, &[53, 57], 3.0, 0);
         assert_eq!(fig3[0].0, 0.75);
         // Accord d'UNE note (basse seule) : la figure dégénère sans panique.
-        let fig4 = gimic_figure(50, &[], 4.0);
+        let fig4 = gimic_figure(50, &[], 4.0, 0);
         assert_eq!(fig4.len(), 7);
+        // PLUSIEURS figures (demande Eric) : rythme identique, conduite des
+        // voix et OCTAVES différentes.
+        let positions: Vec<f64> = fig.iter().map(|&(p, _)| p).collect();
+        let mut figures: Vec<Vec<(f64, u8)>> = Vec::new();
+        for v in 0..4u8 {
+            let f = gimic_figure(50, &[53, 57], 4.0, v);
+            assert_eq!(f.iter().map(|&(p, _)| p).collect::<Vec<_>>(), positions,
+                       "variante {v} : même cellule rythmique");
+            if v > 0 {
+                assert_ne!(f.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
+                           fig.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
+                           "variante {v} : hauteurs différentes de la référence");
+            }
+            figures.push(f);
+        }
+        // L'octave VARIE d'une figure à l'autre (registre médian plus haut).
+        let mid = |f: &Vec<(f64, u8)>| f.iter().map(|&(_, n)| n as i32).sum::<i32>() / f.len() as i32;
+        assert!(mid(&figures[1]) > mid(&figures[0]), "la variante 1 doit monter d'une octave");
+        assert!(mid(&figures[2]) < mid(&figures[0]), "la variante 2 doit être plus basse");
+        // Tirage par mesure : `variety` = 1 → toujours la référence ; 4 → variété.
+        assert!(gimic_cell(7, 12, 1) == 0, "variety=1 : figure de référence");
+        let seen: std::collections::HashSet<u8> =
+            (0..16).map(|m| gimic_cell(7, m, 4)).collect();
+        assert!(seen.len() >= 3, "plusieurs figures attendues au fil des mesures : {seen:?}");
     }
 
     /// GIMIC — le vocabulaire d'annotations est reconnu (mots entiers, casse).
@@ -3624,6 +3674,7 @@ mod tests_courtes {
         let notes_arrays = vec![vec![50, 53, 57]; 2]; // 2 mesures de Dm
         let beats = vec![4.0; 2];
         let mut cfg = cfg_test();
+        cfg.reggae.gimic_variety = 1; // figure de référence (attendu exact)
         cfg.tracks.push(TrackCfg {
             channel: CH_PIANO, program: 0, volume: 100, mute: false, drums: false,
             bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -3643,6 +3694,19 @@ mod tests_courtes {
                    "gimic attendu sur la mesure annotée (transposé de +1 mesure)");
         assert!(out.iter().filter(|n| n.channel == CH_PIANO).all(|n| n.duration <= 0.25),
                 "figure staccato");
+        // PLUSIEURS figures : même cellule rythmique, hauteurs (et octaves)
+        // différentes selon la mesure.
+        cfg.tracks.last_mut().unwrap().mute = false;
+        cfg.reggae.gimic_variety = 4;
+        let out4 = generate_notes(&notes_arrays, &beats, &cfg);
+        let mut gim4: Vec<(f64, u8)> = out4.iter().filter(|n| n.channel == CH_PIANO)
+            .map(|n| (n.start_time, n.pitch)).collect();
+        gim4.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(gim4.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
+                   vec![5.0, 5.0, 5.5, 5.5, 6.5, 6.5, 7.0], "mêmes positions rythmiques");
+        assert_ne!(gim4.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
+                   gim.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
+                   "les hauteurs varient d'une figure à l'autre");
         // Piste muette : plus rien.
         cfg.tracks.last_mut().unwrap().mute = true;
         let out = generate_notes(&notes_arrays, &beats, &cfg);

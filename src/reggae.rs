@@ -67,6 +67,10 @@ pub struct ReggaeVars {
     pub break_variety: u32,
     /// Nombre de variantes de BREAK CYMBAL actives (1..=4). Défaut 4.
     pub break2_variety: u32,
+    /// Nombre de variantes de GIMIC actives (1..=4). Défaut 4 (toutes) :
+    /// plusieurs figures de piano (rythme identique, voicings et OCTAVES
+    /// variés), tirées par mesure. 1 = uniquement la figure de référence.
+    pub gimic_variety: u32,
 }
 
 impl Default for ReggaeVars {
@@ -91,6 +95,7 @@ impl Default for ReggaeVars {
             riff_variety: 8,
             break_variety: 5,
             break2_variety: 4,
+            gimic_variety: 4,
         }
     }
 }
@@ -116,6 +121,7 @@ pub const HISTORICAL: ReggaeVars = ReggaeVars {
     riff_variety: 8,
     break_variety: 5,
     break2_variety: 4,
+    gimic_variety: 4,
 };
 
 /// Presets proposés au frontend : (clé, libellé, valeurs). Tous les taux sont
@@ -128,6 +134,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         ghost_rate_a: 10, ghost_rate_b: 20, kick_ghost_rate: 30,
         ride_bell_rate: 4, china_rate: 2, splash_rate: 3, bass_variety: 50,
         fill_variety: 1, riff_variety: 1, break_variety: 1, break2_variety: 1,
+        gimic_variety: 1,
     }),
     ("historique", "Historique", HISTORICAL),
     ("varie", "Varié", ReggaeVars {
@@ -137,6 +144,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         ghost_rate_a: 50, ghost_rate_b: 80, kick_ghost_rate: 88,
         ride_bell_rate: 25, china_rate: 20, splash_rate: 25, bass_variety: 150,
         fill_variety: 4, riff_variety: 6, break_variety: 4, break2_variety: 3,
+        gimic_variety: 3,
     }),
     ("max", "Max", ReggaeVars {
         fill_rate: 70, breath_rate: 85, hat_variety: 5,
@@ -145,6 +153,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         ghost_rate_a: 80, ghost_rate_b: 100, kick_ghost_rate: 100,
         ride_bell_rate: 50, china_rate: 45, splash_rate: 50, bass_variety: 220,
         fill_variety: 5, riff_variety: 8, break_variety: 5, break2_variety: 4,
+        gimic_variety: 4,
     }),
 ];
 
