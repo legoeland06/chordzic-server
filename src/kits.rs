@@ -671,6 +671,32 @@ mod tests {
     }
 
     #[test]
+    fn render_kit_track_rend_aussi_les_notes_de_percus() {
+        // La piste Percus du générateur joue des notes hors "batterie"
+        // (bongos 60/61, cabasa 69, vibraslap 58…) : le kit doit les rendre
+        // aussi (bug « assignations MIDI pas bonnes »).
+        let root = tmp("percus");
+        let dir = kit_dir_in(&root, "K", true).unwrap();
+        mini_wav_file(&dir.join("smp_bongo.wav"));
+        save_in(&root, "K", &serde_json::json!({
+            "samples": [{"note": 60, "file": "smp_bongo.wav"}]
+        }))
+        .unwrap();
+        let notes = [KitNote { start_time: 0.1, pitch: 60, velocity: 100 }];
+        let wav = render_kit_track(&root, "K", &notes, 0.5, 44100).unwrap();
+        let mut rd = hound::WavReader::new(std::io::Cursor::new(&wav)).unwrap();
+        let s: Vec<i16> = rd.samples::<i16>().map(|x| x.unwrap()).collect();
+        let peak = |from_s: f64, to_s: f64| {
+            let a = (from_s * 44100.0) as usize * 2;
+            let b = ((to_s * 44100.0) as usize * 2).min(s.len());
+            s[a..b].iter().map(|v| v.unsigned_abs()).max().unwrap_or(0)
+        };
+        assert_eq!(peak(0.0, 0.09), 0);
+        assert!(peak(0.1, 0.2) > 1000, "le pad bongo (60) sonne");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn render_kit_track_refuse_kit_absent_ou_vide() {
         let root = tmp("empty");
         let notes = [KitNote { start_time: 0.0, pitch: 36, velocity: 100 }];

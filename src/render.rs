@@ -2069,11 +2069,13 @@ pub fn render_tracks_individual(
 
         // SMF de la piste seule (program change + notes du canal)
         let smf = generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo);
-        // 🥁 Kit de batterie PERSO : la piste batterie est MIXÉE depuis les
-        // échantillons du kit (v1.1) au lieu d'être synthétisée par
-        // FluidSynth. En cas d'échec (kit absent/vide/indécodable), on
+        // 🥁 Kit de batterie PERSO : TOUTE piste de percussion (canal 9 ET
+        // pistes `drums: true`, ex. la piste Percus du canal 1) est MIXÉE
+        // depuis les échantillons du kit (v1.1) au lieu d'être synthétisée
+        // par FluidSynth. En cas d'échec (kit absent/vide/indécodable), on
         // retombe sur le rendu FluidSynth habituel.
-        let wav = match (cfg.kit.as_deref(), t.channel == CH_DRUMS) {
+        let is_drums = t.channel == CH_DRUMS || t.drums;
+        let wav = match (cfg.kit.as_deref(), is_drums) {
             (Some(kit), true) => {
                 let kn: Vec<crate::kits::KitNote> = notes
                     .iter()
