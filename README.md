@@ -145,6 +145,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | GET | `/navig-last-wav` | Dernier WAV du mode séparé (main + clic mélangé) — extraction audio navigateur |
 | POST | `/navig-play-midi` / `/navig-stop-midi` | Lecture MIDI de toutes les pistes (`exclude_channel` = play-along REC, `rec_after_beats` = décompte intégré avant l'enregistrement) |
 | POST | `/save` · GET `/grilles` · GET/DELETE `/grilles/:name` | Persistance des grilles — `/grilles` = liste LÉGÈRE (métadonnées, sans le contenu) ; `/grilles/:name` = document complet (chargé au clic par le frontend) |
+| GET | `/presets` · GET/POST/DELETE `/presets/:name` | **PRESETS DE SESSION** (kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX) — fichiers JSON dans `~/ChordZIC/presets/` ; liste légère (badges) puis document complet |
 
 ## Tracks MIDI par défaut
 
@@ -187,6 +188,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `click.rs` — métronome
 - `dsp.rs` — traitement audio
 - `grilles.rs` — persistance des grilles (fichiers JSON dans `~/ChordZIC/grilles/`, liste légère + chargement complet, suppression)
+- `presets.rs` — **presets de session** (fichiers JSON dans `~/ChordZIC/presets/` : kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX — liste légère avec badges `pattern`/`groove`/`tracks`/`kits`, sauvegarde, chargement, suppression)
 
 ## Dépendances principales
 
@@ -221,6 +223,14 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.14.0 (15/09/2026)** — 🎛 **PRESETS DE SESSION** : nouveau module
+  `presets.rs` + routes `GET /presets` (liste LÉGÈRE : nom, date, badges
+  `pattern`/`groove`/`tracks`/`kits`), `GET/POST/DELETE /presets/<nom>` — fichiers
+  JSON dans `~/ChordZIC/presets/` (nom sanitisé, aucun path traversal ; même
+  logique que `grilles.rs`/`kits.rs`). Un preset mémorise la SESSION (kit de
+  batterie PAR PISTE, instruments, pattern, groove, walking, signature,
+  variabilité reggae, FX, volume) — le contenu du morceau (grille, notes) reste
+  au projet. Tests : +5 (266 au total).
 - **v2.13.0 (15/09/2026)** — 🥁 **KITS MULTIPLES par piste** : `RenderCfg`/`PlayReq`
   acceptent `kits` (canal → nom) ; `render-tracks` rend CHAQUE piste de percussion
   avec SON kit (sinon le kit global `kit`, historique). · 📑 Route

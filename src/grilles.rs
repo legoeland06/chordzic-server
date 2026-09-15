@@ -253,7 +253,7 @@ pub async fn delete_grille(Path(name): Path<String>) -> impl IntoResponse {
 }
 
 /// Horodatage ISO-8601 local (approximatif : UTC + offset non géré ici).
-fn iso_now() -> String {
+pub(crate) fn iso_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

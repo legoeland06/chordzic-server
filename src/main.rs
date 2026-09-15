@@ -38,6 +38,7 @@ mod mpe;
 mod pads;
 mod kits;
 mod patterns;
+mod presets;
 mod reggae;
 mod render;
 mod samples;
@@ -3729,6 +3730,9 @@ fn build_app(state: AppState) -> Router {
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
+        // PRESETS DE SESSION (kit + instruments + pattern + groove + variabilité)
+        .route("/presets", get(presets::list_presets))
+        .route("/presets/:name", get(presets::get_preset).post(presets::save_preset).delete(presets::delete_preset))
         .layer(CorsLayer::permissive())
         .with_state(state);
 

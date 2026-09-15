@@ -141,6 +141,19 @@ exports.
 - **Load** : recharge une grille sauvegardée.
 - **Import/Export** : échange de fichiers.
 
+### 🎛 Presets de session
+
+Le bouton **🎛** (à côté de Load) mémorise la **session** : **kit de batterie de
+chaque piste**, **instruments**, **pattern**, **groove**, **walking**,
+**variabilité reggae**, **FX** et **volumes** — tout sauf le morceau lui-même.
+
+- Choisissez un preset d'usine (**Reggae Cool**, **Jazz Trio**, **Rock**) ou un
+  des vôtres, puis cliquez **Appliquer** : les pistes sont régénérées dans ce
+  style. Votre grille et vos notes restent intactes, et les pistes absentes du
+  preset sont conservées.
+- « Enregistrer la session courante » crée votre propre preset (« Reggae
+  Cool », « Jazz Trio »…), réutilisable sur n'importe quel projet.
+
 ## 11. 🎙️ Pistes audio — enregistrer un instrument
 
 Les pistes audio enregistrent ce que vous jouez sur le clavier branché (ex.
