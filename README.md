@@ -226,7 +226,10 @@ normalisation anti-saturation, cycle de vie des grilles.
   avec SON kit (sinon le kit global `kit`, historique). · 📑 Route
   **`POST /kit/<nom>/duplicate`** (copie RÉELLE du dossier : mapping + échantillons,
   refuse d'écraser). · 🥁 **Drums reggae binaire enrichis** : contour dynamique
-  (accents temps 2 & 4) + ornements de charley en **16es** (`ReggaeVars.hh16_rate`).
+  (accents temps 2 & 4) + ornements de charley en **16es** (`ReggaeVars.hh16_rate`). · 🎸
+  **Annotation `** WB` / `<WB>…</WB>`** : **walking bass LOCALISÉ** (`AnnotKind::Wb` →
+  `StructFlags.wb`) — la ligne de walking est activée sur la (les) mesure(s)
+  concernée(s) même si le walking global est OFF (décision prise PAR RUN d'accords).
 
 - **v2.12.0 (14/09/2026)** — 🥁 **Kit de batterie perso** : les échantillons
   importés côté frontend sont **MIXÉS aux rendus** WAV (section, bounce) + 🔎

@@ -159,6 +159,10 @@ pub struct StructFlags {
     /// Reprise DÉPOUILLÉE (mesure SUIVANT un BREAK CYMBAL) : pas de cymbales
     /// (« pêches » incluses : crash, splash, ride, charley).
     pub no_cymbals: bool,
+    /// WB / WALKING BASS : walking bass LOCALISÉ sur cette mesure (annotation
+    /// `** WB` ou plage `<WB>…</WB>`) — active la ligne de walking même si le
+    /// walking global du morceau est désactivé.
+    pub wb: bool,
 }
 
 impl StructFlags {
@@ -274,6 +278,10 @@ pub enum AnnotKind {
     Riff,
     /// GIMIC : figure de piano (motif à deux voix) calée sur l'accord.
     Gimic,
+    /// WB / WALKING BASS : ligne de walking LOCALISÉE (annotation `** WB` ou
+    /// plage `<WB>…</WB>`) — active la ligne de walking sur la/les mesure(s)
+    /// même si le walking global du morceau est désactivé.
+    Wb,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -377,6 +385,8 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         AnnotKind::Riff
     } else if has_words(mark, &["GIMIC"]) || has_words(mark, &["GIMMICK"]) {
         AnnotKind::Gimic
+    } else if has_words(mark, &["WB"]) || has_words(mark, &["WALKING"]) {
+        AnnotKind::Wb
     } else {
         AnnotKind::None
     }
@@ -409,6 +419,7 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
         AnnotKind::Stab => { clear_role(f); f.stab = true; }
         AnnotKind::Riff => { clear_role(f); f.riff = true; }
         AnnotKind::Gimic => { clear_role(f); f.gimic = true; }
+        AnnotKind::Wb => f.wb = true,
         AnnotKind::None => {}
     }
 }
@@ -1249,6 +1260,19 @@ pub fn generate_notes(
         }
         let is_run_start = ci == 0 || notes_arrays[ci] != notes_arrays[ci - 1];
 
+        // WALKING BASS activé pour ce RUN : le walking GLOBAL, ou une
+        // annotation `** WB` / plage `<WB>…</WB>` sur N'IMPORTE LAQUELLE de
+        // ses mesures (l'annotation est LOCALE, mais un run d'accords
+        // identiques est généré d'un bloc au 1er accord).
+        let run_walking = cfg.walking || {
+            let bpb = beats_per_bar as f64;
+            let total: f64 = (ci..ci + run)
+                .map(|k| beats.get(k).copied().unwrap_or(4.0))
+                .sum();
+            let last_m = (((abs_beats + total) - 1e-9) / bpb).floor() as u32;
+            (mes_cour..=last_m.max(mes_cour)).any(|m| cfg.struct_flags(m, bpb).wb)
+        };
+
         // ── Basse — walking bass ou note tenue ──
         // NB : on ne filtre PAS ici sur les annotations (break / drums only…)
         // — la basse d'un RUN d'accords identiques est générée au-delà de la
@@ -1256,7 +1280,7 @@ pub fn generate_notes(
         // applique les coupures.
         if !bass_mute {
             let bv = sc(bass_vol, 127);
-            if cfg.walking && chord.len() >= 1 && !short_chord {
+            if run_walking && chord.len() >= 1 && !short_chord {
                 // ── Walking bass (mesures complètes) ──
                 // Durée identique au SMF historique : off 1 tick avant la
                 // note suivante (legato brisé). Dernière note du run :
@@ -3695,6 +3719,41 @@ mod tests_courtes {
         assert_eq!(annot_kind("Gimmick piano"), AnnotKind::Gimic);
         assert_eq!(annot_kind("STAB"), AnnotKind::Stab, "pas de confusion entre annotations");
         assert_eq!(annot_kind("Bébé je t'aime"), AnnotKind::None, "paroles = ignoré");
+        // WB / WALKING BASS.
+        assert_eq!(annot_kind("WB"), AnnotKind::Wb);
+        assert_eq!(annot_kind("WALKING"), AnnotKind::Wb);
+        assert_eq!(annot_kind("WALKING BASS"), AnnotKind::Wb);
+        assert_eq!(annot_kind("Wannabee"), AnnotKind::None, "mot entier seulement");
+    }
+
+    /// WB / WALKING BASS — l'annotation LOCALE (`** WB`) active la ligne de
+    /// walking sur SA mesure même si le walking global est OFF.
+    #[test]
+    fn generate_notes_wb_localise() {
+        // 4 accords DIFFÉRENTS (run = 1 par mesure) → localité nette.
+        let notes_arrays = vec![
+            vec![48, 60, 64], vec![53, 65, 69], vec![55, 67, 71], vec![45, 57, 60],
+        ];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.walking = false;
+        cfg.structure = vec![StructEv {
+            beat: 8.0, tag: None, mark: Some("WB".into()), end_beat: None, depth: 0,
+        }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let b = |m: usize| -> usize {
+            out.iter()
+                .filter(|n| {
+                    n.channel == CH_BASS
+                        && n.start_time >= m as f64 * 4.0
+                        && n.start_time < (m as f64 + 1.0) * 4.0
+                })
+                .count()
+        };
+        assert_eq!(b(0), 1, "mes 1 : note tenue (walking OFF)");
+        assert_eq!(b(1), 1, "mes 2 : note tenue");
+        assert!(b(2) >= 4, "mes 3 : ligne de walking (WB) — {}", b(2));
+        assert_eq!(b(3), 1, "mes 4 : note tenue");
     }
 
     /// GIMIC — la figure est écrite sur la piste PIANO (canal 5), seulement
