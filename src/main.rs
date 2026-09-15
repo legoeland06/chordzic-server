@@ -425,6 +425,15 @@ struct CustomNote {
 }
 
 #[derive(Deserialize)]
+struct TonalityReq {
+    /// Classe de hauteur de la tonique (0 = C).
+    tonic: u8,
+    /// Mode mineur (défaut : majeur).
+    #[serde(default)]
+    minor: bool,
+}
+
+#[derive(Deserialize)]
 struct PlayReq {
     notes: Option<Vec<String>>,     // Notes à jouer immédiatement (pas de séquence)
     #[serde(default)]
@@ -490,6 +499,11 @@ struct PlayReq {
     /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
     #[serde(default)]
     filename: Option<String>,
+    /// TONALITÉ détectée par l'ASSISTANT D'HARMONIE (frontend) — `{ tonic:
+    /// 0-11, minor: bool }`. Le générateur s'en sert pour les figures
+    /// diatoniques (motif de RIFF, approche de BREAK). Eric 15/09/2026.
+    #[serde(default)]
+    tonality: Option<TonalityReq>,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -877,6 +891,10 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         kit: b.kit.clone(),
         kits: b.kits.clone(),
         tracks: tracks_cfg,
+        tonality: b.tonality.as_ref().map(|t| render::Tonality {
+            tonic: t.tonic % 12,
+            minor: t.minor,
+        }),
     };
 
     (notes_arrays, beats, rcfg)

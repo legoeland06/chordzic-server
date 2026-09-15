@@ -147,6 +147,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | POST | `/save` · GET `/grilles` · GET/DELETE `/grilles/:name` | Persistance des grilles — `/grilles` = liste LÉGÈRE (métadonnées, sans le contenu) ; `/grilles/:name` = document complet (chargé au clic par le frontend) |
 | GET | `/presets` · GET/POST/DELETE `/presets/:name` | **PRESETS DE SESSION** (kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX) — fichiers JSON dans `~/ChordZIC/presets/` ; liste légère (badges) puis document complet |
 | POST | `/export-midi` | **EXPORT MIDI** de l'arrangement (même body que `/render-wav`) → fichier `.mid` : **SMF format 1** multi-pistes (une piste nommée par piste du projet, tempo + signature en piste conducteur) ; `midi_channel` = export d'UNE piste (format 0), `include_muted` = inclure les pistes muettes, `filename` = nom du morceau |
+| (champ) | `tonality: { tonic, minor }` | **TONALITÉ** (assistant d'harmonie, frontend) sur `/play`, `/render-wav`, `/render-notes`, `/export-midi`… : figures diatoniques (**RIFF** puisant dans la gamme, **approche de BREAK**) |
 
 ## Tracks MIDI par défaut
 
@@ -225,6 +226,15 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.16.0 (15/09/2026)** — 🎼 **TONALITÉ → GÉNÉRATEUR** (assistant d'harmonie,
+  Eric 15/09/2026) : nouveau champ `tonality` (`{ tonic: 0-11, minor }`) dans
+  `PlayReq` → `RenderCfg.tonality` (`None` = comportement historique, aucune
+  régression). Le générateur en tire des figures DIATONIQUES : le **motif de
+  RIFF** puise dans les **degrés de la gamme** (`riff_pool` + deux jeux de
+  cellules majeures/mineures), et chaque mesure de **BREAK** reçoit une
+  **approche diatonique** sur le dernier demi-temps (`Tonality::step_below`),
+  menant à l'accord qui suit — ajoutée APRÈS le filtre final des mélodiques
+  (le BREAK coupe les mélodiques). Tests : +4 (281 au total).
 - **v2.15.0 (15/09/2026)** — 🎼 **EXPORT MIDI** : nouveau module `midi_export.rs` +
   route `POST /export-midi` (même body que `/render-wav`) → fichier `.mid`.
   **SMF format 1** multi-pistes : une MTrk PAR PISTE DU PROJET, **nommée**

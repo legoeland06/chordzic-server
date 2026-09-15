@@ -215,6 +215,54 @@ pub struct RenderCfg {
     /// `kit` (kit global historique). Plusieurs pistes de percussion peuvent
     /// ainsi jouer des kits DIFFÉRENTS (Eric 15/09/2026).
     pub kits: std::collections::HashMap<u8, String>,
+    /// TONALITÉ détectée par l'ASSISTANT D'HARMONIE (frontend) — `None` =
+    /// inconnue. Sert aux FIGURES qui gagnent à être diatoniques : le motif du
+    /// RIFF puise dans les degrés de la gamme, et la mesure de BREAK reçoit une
+    /// APPROCHE diatonique qui relance (Eric 15/09/2026).
+    pub tonality: Option<Tonality>,
+}
+
+/// Tonalité du morceau : `tonic` = classe de hauteur (0 = C), `minor` = mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tonality {
+    pub tonic: u8,
+    pub minor: bool,
+}
+
+/// Intervalles de la gamme MAJEURE (demi-tons depuis la tonique).
+const SCALE_MAJOR: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+/// Intervalles de la gamme MINEURE naturelle (éolien).
+const SCALE_MINOR: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
+
+impl Tonality {
+    /// Classes de hauteur de la gamme (7 notes).
+    pub fn scale_pcs(&self) -> [u8; 7] {
+        let base = if self.minor { SCALE_MINOR } else { SCALE_MAJOR };
+        let mut out = [0u8; 7];
+        for i in 0..7 {
+            out[i] = (self.tonic + base[i]) % 12;
+        }
+        out
+    }
+
+    /// La note (pitch MIDI) appartient-elle à la gamme ?
+    pub fn contains(&self, pitch: u8) -> bool {
+        self.scale_pcs().contains(&(pitch % 12))
+    }
+
+    /// Note de la gamme immédiatement SOUS `pitch` (1-2 demi-tons) — sert
+    /// d'approche diatonique. `None` si aucune (gamme exotique).
+    pub fn step_below(&self, pitch: u8) -> Option<u8> {
+        for d in 1..=2u8 {
+            if pitch >= d + 24 {
+                let cand = pitch - d;
+                if self.contains(cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Configuration d'une piste pour le render.
@@ -243,6 +291,7 @@ impl Default for RenderCfg {
             reggae: crate::reggae::ReggaeVars::default(),
             kit: None,
             kits: Default::default(),
+            tonality: None,
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -961,6 +1010,67 @@ fn riff_cell(seed: u64, mes_abs: u32, variety: u32) -> &'static [usize] {
     CELLS[(h % v) as usize]
 }
 
+/// Motifs de RIFF selon la TONALITÉ (majeure / mineure) — les index ≥ 4
+/// puisent dans les DEGRÉS DE LA GAMME ajoutés à la réserve de notes
+/// (`riff_pool`) : le riff chante, il ne se limite plus aux notes de l'accord.
+/// `None` = réserve = notes de l'accord → table historique (aucune régression).
+fn riff_cell_ton(seed: u64, mes_abs: u32, variety: u32, ton: Option<Tonality>) -> &'static [usize] {
+    const MAJOR: [&[usize]; 8] = [
+        &[0, 1, 2, 1], // référence (notes de l'accord)
+        &[0, 2, 4, 2], // ajoute un degré de la gamme
+        &[0, 4, 5, 4], // mélodique, reste dans la gamme
+        &[2, 3, 4, 2],
+        &[0, 1, 2, 3],
+        &[3, 2, 1, 0],
+        &[0, 4, 2, 1],
+        &[4, 5, 4, 2],
+    ];
+    const MINOR: [&[usize]; 8] = [
+        &[0, 1, 2, 1],
+        &[0, 1, 3, 2], // tierce mineure → quinte
+        &[0, 5, 4, 2], // retombe dans la gamme
+        &[0, 2, 1, 0],
+        &[2, 1, 0, 1],
+        &[4, 3, 2, 1],
+        &[0, 1, 2, 4],
+        &[5, 4, 2, 0],
+    ];
+    let cells: &[&[usize]; 8] = match ton {
+        Some(t) if t.minor => &MINOR,
+        Some(_) => &MAJOR,
+        None => return riff_cell(seed, mes_abs, variety),
+    };
+    let n = cells.len() as u64;
+    let v = (variety.clamp(1, n as u32)) as u64;
+    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
+    cells[(h % v) as usize]
+}
+
+/// Réserve de notes du RIFF : les notes de l'ACCORD, plus — tonalité connue —
+/// les DEGRÉS DE LA GAMME dans le registre de l'accord (octave et octave
+/// supérieure), triés du grave à l'aigu. Le motif peut donc sortir des notes
+/// de l'accord sans jamais quitter la tonalité.
+pub fn riff_pool(chord: &[u8], ton: Option<Tonality>) -> Vec<u8> {
+    let mut pool: Vec<u8> = chord.to_vec();
+    pool.sort_unstable();
+    pool.dedup();
+    if let Some(t) = ton {
+        let lo = pool.first().copied().unwrap_or(60);
+        let base_oct = (lo / 12) * 12;
+        for oct in 0..=1u8 {
+            for pc in t.scale_pcs() {
+                let p = base_oct + oct * 12 + pc;
+                if p > 24 && p < 108 {
+                    pool.push(p);
+                }
+            }
+        }
+        pool.sort_unstable();
+        pool.dedup();
+    }
+    pool
+}
+
 /// Variantes de BREAK : motif de batterie AJOUTÉ sur la mesure (offsets en
 /// TEMPS, pitch, vélocité). Tiré par MESURE (seed) — comme les variantes de
 /// RIFF. `&[]` = aucun ajout (les mélodiques se taisent, la batterie garde
@@ -1210,20 +1320,29 @@ pub fn generate_notes(
         // montée/descente, pédale, ascendant, descendant…). Remplace la pompe.
         if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord {
             let lv = sc(lead_vol, 127);
-            let cell = riff_cell(host_seed, mes_cour, cfg.reggae.riff_variety);
+            let cell = riff_cell_ton(host_seed, mes_cour, cfg.reggae.riff_variety, cfg.tonality);
+            // Réserve de notes : accord seul, ou accord + degrés de la gamme
+            // quand l'assistant d'harmonie a fourni la tonalité.
+            let pool = riff_pool(&chord, cfg.tonality);
             for b in 0..nq {
                 for k in 0..2 {
                     let step = (b as usize) * 2 + k;
-                    let idx = cell[step % cell.len()] % chord.len();
+                    let idx = cell[step % cell.len()] % pool.len();
                     out.push(CustomNote {
                         channel: CH_LEAD,
                         start_time: abs_beats + b as f64 + k as f64 * 0.5,
-                        pitch: chord[idx], duration: 0.25, velocity: lv,
+                        pitch: pool[idx], duration: 0.25, velocity: lv,
                     });
                 }
             }
         }
 
+        // ── PICKUP de BREAK (tonalité connue) — le BREAK se tait, puis une
+        // APPROCHE DIATONIQUE relance sur la fin de la mesure (demi-temps
+        // final) vers la note la plus grave de l'accord SUIVANT. Demande Eric
+        // 15/09/2026 : la tonalité de l'assistant d'harmonie sert au
+        // générateur de breaks. Sans tonalité → aucun ajout (comportement
+        // historique du BREAK, qui reste muet).
         // ── GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5)
         // ADAPTÉE à l'accord contextuel : les notes suivent l'harmonie de la
         // mesure (voir `gimic_figure`). Piste absente ou muette = rien.
@@ -1945,6 +2064,56 @@ pub fn generate_notes(
         });
     }
 
+    // ── PICKUP de BREAK (tonalité connue) — ajouté APRÈS le filtre final : le
+    // BREAK coupe les mélodiques, l'approche doit donc être posée ensuite.
+    // Une approche DIATONIQUE sur le dernier demi-temps de chaque mesure de
+    // BREAK, menant à la note la plus grave de l'accord qui SUIT (figure de
+    // relance). Demande Eric 15/09/2026 : la tonalité de l'assistant d'harmonie
+    // sert au générateur de breaks. Sans tonalité → BREAK muet (historique).
+    if let Some(t) = cfg.tonality {
+        if !cfg.structure.is_empty() {
+            let lead_muted = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map_or(true, |t| t.mute);
+            let lead_vol_v = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map(|t| t.volume).unwrap_or(70);
+            if !lead_muted {
+                let bpb = beats_per_bar as f64;
+                // Début (en beats) de chaque accord + fin du morceau.
+                let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
+                let mut acc = 0.0;
+                for b in beats {
+                    starts.push(acc);
+                    acc += *b;
+                }
+                let total = acc;
+                let nb_mes = (total / bpb).ceil() as u32;
+                for m in 0..nb_mes {
+                    if !cfg.struct_flags(m, bpb).brk {
+                        continue;
+                    }
+                    let m_start = m as f64 * bpb;
+                    let m_end = (m_start + bpb).min(total);
+                    // Accord qui SUIT la mesure (celui vers lequel on relance).
+                    let next_chord = starts
+                        .iter()
+                        .position(|&s| s >= m_end - 1e-9)
+                        .and_then(|i| notes_arrays.get(i))
+                        .and_then(|n| n.iter().copied().min())
+                        .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
+                    if let Some(target) = next_chord {
+                        if let Some(p) = t.step_below(target) {
+                            let start = m_end - 0.5;
+                            if start + 1e-9 >= m_start {
+                                out.push(CustomNote {
+                                    channel: CH_LEAD, start_time: start,
+                                    pitch: p, duration: 0.5, velocity: sc(lead_vol_v, 127),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     out
 }
 
@@ -2600,7 +2769,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -2622,7 +2791,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -2814,7 +2983,7 @@ mod tests {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2939,7 +3108,7 @@ mod tests {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -2971,7 +3140,7 @@ mod tests_courtes {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0), // déterministe pour les tests
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -4265,6 +4434,112 @@ mod tests_courtes {
             "le lead ne doit pas déborder de l'accord (3:)");
         assert!(out.iter().any(|n| n.channel == CH_DRUMS), "drums doivent jouer");
     }
+
+    // ─── TONALITÉ (assistant d'harmonie → générateur de figures) ───
+
+    /// Gammes de la tonalité + appartenance + approche diatonique.
+    #[test]
+    fn tonality_gammes_et_approche() {
+        let c_maj = Tonality { tonic: 0, minor: false };
+        assert_eq!(c_maj.scale_pcs(), [0, 2, 4, 5, 7, 9, 11]);
+        let a_min = Tonality { tonic: 9, minor: true };
+        assert_eq!(a_min.scale_pcs(), [9, 11, 0, 2, 4, 5, 7]);
+        assert!(c_maj.contains(64), "E est dans C majeur");
+        assert!(!c_maj.contains(66), "F# n'y est pas");
+        // Approche : la note de la gamme juste SOUS la cible.
+        assert_eq!(c_maj.step_below(65), Some(64), "F → E");
+        assert_eq!(c_maj.step_below(62), Some(60), "D → C");
+        assert_eq!(c_maj.step_below(24), None, "trop grave pour approcher");
+    }
+
+    /// Réserve de notes du RIFF : accord seul sans tonalité, accord + degrés de
+    /// la gamme avec tonalité (triés, sans doublon, dans le registre).
+    #[test]
+    fn riff_pool_accord_puis_gamme() {
+        let chord = [60u8, 64, 67];
+        assert_eq!(riff_pool(&chord, None), vec![60, 64, 67]);
+        let pool = riff_pool(&chord, Some(Tonality { tonic: 0, minor: false }));
+        assert!(pool.len() > chord.len(), "la gamme enrichit la réserve : {pool:?}");
+        assert!(pool.contains(&62), "D (degré de C majeur) disponible");
+        let mut sorted = pool.clone();
+        sorted.sort_unstable();
+        assert_eq!(pool, sorted, "réserve triée du grave à l'aigu");
+    }
+
+    /// RIFF : sans tonalité, uniquement les notes de l'accord ; avec, il puise
+    /// aussi dans la gamme — sans jamais en sortir.
+    #[test]
+    fn riff_diatonique_avec_tonalite() {
+        let grid = vec![vec![60u8, 64, 67]];
+        let beats = vec![4.0];
+        let mk = |ton: Option<Tonality>| RenderCfg {
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false,
+            sig: "4/4".into(), lead_inst: 51, seed: Some(7), structure: vec![StructEv {
+                beat: 0.0, mark: Some("RIFF".into()), ..Default::default()
+            }],
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
+            tracks: vec![
+                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            ],
+        };
+        let pcs = |ns: &[CustomNote]| {
+            let mut v: Vec<u8> = ns.iter().filter(|n| n.channel == CH_LEAD).map(|n| n.pitch % 12).collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+
+        let sans = generate_notes(&grid, &beats, &mk(None));
+        assert!(
+            sans.iter().all(|n| n.channel != CH_LEAD || [0u8, 4, 7].contains(&(n.pitch % 12))),
+            "sans tonalité : notes de l'accord seulement → {:?}",
+            sans.iter().filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect::<Vec<_>>()
+        );
+        assert_eq!(sans.iter().filter(|n| n.channel == CH_LEAD).count(), 8);
+
+        let avec = generate_notes(&grid, &beats, &mk(Some(Tonality { tonic: 0, minor: false })));
+        let p = pcs(&avec);
+        assert!(p.len() > 3, "la gamme ouvre la réserve : {p:?}");
+        let scale = Tonality { tonic: 0, minor: false };
+        assert!(avec.iter().all(|n| n.channel != CH_LEAD || scale.contains(n.pitch)),
+            "le riff reste DANS la tonalité");
+        // Le riff joue toujours 2 croches par temps.
+        assert_eq!(avec.iter().filter(|n| n.channel == CH_LEAD).count(), 8);
+    }
+
+    /// BREAK + tonalité : approche diatonique sur le dernier demi-temps vers
+    /// l'accord suivant. Sans tonalité : BREAK muet (comportement historique).
+    #[test]
+    fn break_avec_tonalite_ajoute_une_approche() {
+        let grid = vec![vec![60u8, 64, 67], vec![65, 69, 72]];
+        let beats = vec![4.0, 4.0];
+        let mk = |ton: Option<Tonality>| RenderCfg {
+            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false,
+            sig: "4/4".into(), lead_inst: 51, seed: Some(3), structure: vec![StructEv {
+                beat: 0.0, mark: Some("BREAK".into()), ..Default::default()
+            }],
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
+            tracks: vec![
+                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            ],
+        };
+        // Sans tonalité : aucune note sur la mesure de BREAK (mais la mesure
+        // SUIVANTE joue normalement → on ne regarde que [0, 4[).
+        let sans = generate_notes(&grid, &beats, &mk(None));
+        assert_eq!(
+            sans.iter().filter(|n| n.channel == CH_LEAD && n.start_time < 4.0).count(), 0,
+            "BREAK muet sans tonalité"
+        );
+
+        let avec = generate_notes(&grid, &beats, &mk(Some(Tonality { tonic: 0, minor: false })));
+        let pickups: Vec<&CustomNote> = avec.iter()
+            .filter(|n| n.channel == CH_LEAD && (n.start_time - 3.5).abs() < 1e-9)
+            .collect();
+        assert_eq!(pickups.len(), 1, "une approche sur le dernier demi-temps : {:?}",
+            avec.iter().filter(|n| n.channel == CH_LEAD && n.start_time < 4.0).map(|n| n.start_time).collect::<Vec<_>>());
+        assert_eq!(pickups[0].pitch, 64, "F (accord suivant) → E, note de C majeur");
+        assert!(pickups[0].duration >= 0.5 - 1e-9);
+    }
 }
 
 #[cfg(test)]
@@ -4276,7 +4551,7 @@ mod tests_triolets {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(),
+            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
