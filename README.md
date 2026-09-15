@@ -221,6 +221,13 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.13.0 (15/09/2026)** — 🥁 **KITS MULTIPLES par piste** : `RenderCfg`/`PlayReq`
+  acceptent `kits` (canal → nom) ; `render-tracks` rend CHAQUE piste de percussion
+  avec SON kit (sinon le kit global `kit`, historique). · 📑 Route
+  **`POST /kit/<nom>/duplicate`** (copie RÉELLE du dossier : mapping + échantillons,
+  refuse d'écraser). · 🥁 **Drums reggae binaire enrichis** : contour dynamique
+  (accents temps 2 & 4) + ornements de charley en **16es** (`ReggaeVars.hh16_rate`).
+
 - **v2.12.0 (14/09/2026)** — 🥁 **Kit de batterie perso** : les échantillons
   importés côté frontend sont **MIXÉS aux rendus** WAV (section, bounce) + 🔎
   diagnostic du sampler. · 🎹 **Annotation `** GIMIC`** : figure de piano calée

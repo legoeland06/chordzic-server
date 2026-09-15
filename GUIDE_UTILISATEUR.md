@@ -116,7 +116,14 @@ MIDI (grosse caisse, caisse claire, charley, cymbales, toms, percussions).
 Chaque pad se règle (gain, pan, accordage, boucle, choke, sensibilité à la
 vélocité, départ, reverse). Pendant la lecture, la batterie est jouée par le
 navigateur (le kit suit le morceau et respecte le mixeur) et il est mixé aux
-exports. Sauvegardez un kit pour qu'il **branche la piste Drums**.
+exports.
+
+- **➕ Nouveau kit** : repart d'un kit **vierge**. **📑 Dupliquer** : copie le kit
+  courant (mapping **et** échantillons) sous un nouveau nom.
+- **Un kit PAR piste** : dans le **Mixer**, chaque piste de percussion (Drums,
+  Percus…) a son **sélecteur de kit** et un bouton **🥁** qui ouvre l'éditeur
+  **pour cette piste**. Vos anciennes grilles sont migrées (leur kit s'applique
+  à toutes leurs pistes de percussion).
 
 ## 9. Exporter
 
