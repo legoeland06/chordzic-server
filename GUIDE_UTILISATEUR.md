@@ -131,8 +131,10 @@ exports.
   accords assortis), prête à imprimer ou à partager.
 - **WAV** : votre arrangement rendu en fichier audio (pour l'écoute hors-ligne,
   la démo, l'enregistrement).
-- **MIDI (SMF)** : l'arrangement en fichier MIDI standard, ouvrable dans tout
-  séquenceur ou clavier arrangeur.
+- **MIDI (SMF)** : l'arrangement en fichier `.mid` — bouton **🎼** de la barre
+  d'outils. **Multi-pistes** (une piste par piste du projet, nommée) ou **piste
+  par piste** ; le fichier reprend le tempo, la signature, les programmes et les
+  niveaux, prêt à rouvrir dans un séquenceur.
 
 ## 10. Sauvegarder ses grilles
 

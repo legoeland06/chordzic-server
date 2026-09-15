@@ -146,6 +146,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | POST | `/navig-play-midi` / `/navig-stop-midi` | Lecture MIDI de toutes les pistes (`exclude_channel` = play-along REC, `rec_after_beats` = décompte intégré avant l'enregistrement) |
 | POST | `/save` · GET `/grilles` · GET/DELETE `/grilles/:name` | Persistance des grilles — `/grilles` = liste LÉGÈRE (métadonnées, sans le contenu) ; `/grilles/:name` = document complet (chargé au clic par le frontend) |
 | GET | `/presets` · GET/POST/DELETE `/presets/:name` | **PRESETS DE SESSION** (kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX) — fichiers JSON dans `~/ChordZIC/presets/` ; liste légère (badges) puis document complet |
+| POST | `/export-midi` | **EXPORT MIDI** de l'arrangement (même body que `/render-wav`) → fichier `.mid` : **SMF format 1** multi-pistes (une piste nommée par piste du projet, tempo + signature en piste conducteur) ; `midi_channel` = export d'UNE piste (format 0), `include_muted` = inclure les pistes muettes, `filename` = nom du morceau |
 
 ## Tracks MIDI par défaut
 
@@ -188,6 +189,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `click.rs` — métronome
 - `dsp.rs` — traitement audio
 - `grilles.rs` — persistance des grilles (fichiers JSON dans `~/ChordZIC/grilles/`, liste légère + chargement complet, suppression)
+- `midi_export.rs` — **export MIDI** : regroupement des notes par PISTE DU PROJET (jamais par canal : Drums et Percus restent deux pistes), écriture **SMF format 1** (piste conducteur tempo/signature + une MTrk nommée par piste, meta 0x03), export d'une piste en format 0, nommage de fichier sûr
 - `presets.rs` — **presets de session** (fichiers JSON dans `~/ChordZIC/presets/` : kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX — liste légère avec badges `pattern`/`groove`/`tracks`/`kits`, sauvegarde, chargement, suppression)
 
 ## Dépendances principales
@@ -223,6 +225,16 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.15.0 (15/09/2026)** — 🎼 **EXPORT MIDI** : nouveau module `midi_export.rs` +
+  route `POST /export-midi` (même body que `/render-wav`) → fichier `.mid`.
+  **SMF format 1** multi-pistes : une MTrk PAR PISTE DU PROJET, **nommée**
+  (meta 0x03, libellés transmis par le frontend), tempo + signature dans une
+  piste conducteur, programme (hors canal 9) et CC7 volume par piste — les
+  percussions sont écrites sur le **canal 9**. `midi_channel` → export d'UNE
+  piste (format 0) ; `include_muted` → inclure les pistes muettes. Le seed de
+  session est réutilisé : le MIDI exporté = la lecture courante. Le libellé de
+  piste (`label`) est désormais accepté dans `MidiTrackCfg`. Tests : +10
+  (276 au total).
 - **v2.14.0 (15/09/2026)** — 🎛 **PRESETS DE SESSION** : nouveau module
   `presets.rs` + routes `GET /presets` (liste LÉGÈRE : nom, date, badges
   `pattern`/`groove`/`tracks`/`kits`), `GET/POST/DELETE /presets/<nom>` — fichiers

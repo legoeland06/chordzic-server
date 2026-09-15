@@ -33,6 +33,7 @@ mod external_render;
 mod grilles;
 mod host;
 mod live_input;
+mod midi_export;
 mod midi;
 mod mpe;
 mod pads;
@@ -477,6 +478,18 @@ struct PlayReq {
     /// percussion (Eric 15/09/2026).
     #[serde(default)]
     kits: std::collections::HashMap<u8, String>,
+    /// EXPORT MIDI — canal SOURCE d'UNE SEULE piste (boutons « par piste »).
+    /// Absent = export MULTI-PISTES (SMF format 1, une piste par piste du
+    /// projet). Eric 15/09/2026.
+    #[serde(default)]
+    midi_channel: Option<u8>,
+    /// EXPORT MIDI — inclure aussi les pistes MUETTES (le mute ne concerne
+    /// que la lecture ; défaut = false : on exporte ce qu'on entend).
+    #[serde(default)]
+    include_muted: bool,
+    /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
+    #[serde(default)]
+    filename: Option<String>,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -910,6 +923,104 @@ async fn render_notes(
     // l'affichage.
     let seed_eff = rcfg.seed.unwrap_or(0);
     axum::Json(serde_json::json!({ "notes": notes, "seed": seed_eff }))
+}
+
+/// POST /export-midi — EXPORT MIDI de l'arrangement (Eric 15/09/2026).
+///
+/// Body = même `PlayReq` que `/render-wav` ; réponse = fichier `.mid`
+/// (`Content-Disposition`). Deux modes :
+///  - `midi_channel` ABSENT → **SMF format 1** : une piste par piste du projet
+///    (nommée d'après son libellé), tempo + signature dans une piste
+///    conducteur ;
+///  - `midi_channel: n` → **SMF format 0** d'UNE seule piste (export « par
+///    piste ») ; l'export explicite d'une piste ignore son mute.
+///
+/// `include_muted` : exporter aussi les pistes muettes (défaut = non, on
+/// exporte ce qu'on entend). Le seed de session est réutilisé : le MIDI
+/// exporté correspond exactement à la lecture courante.
+async fn export_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoResponse {
+    let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    apply_session_seed(&s, &mut rcfg, false);
+    // ⚠️ Le GÉNÉRATEUR saute les pistes MUETTES : pour exporter tout le projet
+    // (option « inclure les pistes muettes » ou export explicite d'une piste),
+    // on lève le mute PENDANT la génération, puis on restaure les mutes
+    // d'origine pour le filtrage des pistes (un export par défaut = ce qu'on
+    // entend).
+    let orig_mute: Vec<bool> = rcfg.tracks.iter().map(|t| t.mute).collect();
+    let want_all = b.include_muted || b.midi_channel.is_some();
+    if want_all {
+        for t in rcfg.tracks.iter_mut() {
+            t.mute = false;
+        }
+    }
+    let notes = build_all_notes(&b, &notes_arrays, &beats, &rcfg);
+    if want_all {
+        for (t, m) in rcfg.tracks.iter_mut().zip(orig_mute.iter()) {
+            t.mute = *m;
+        }
+    }
+    let raw_song = b
+        .filename
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "morceau".to_string());
+    // Le NOM AFFICHÉ (piste conducteur) reste lisible ; seul le nom de
+    // fichier est assaini (« Test MIDI » → « Test_MIDI.mid »).
+    let song = midi_export::safe_file_stem(&raw_song);
+    // Libellés des pistes (« Lead », « Drums »…) — ils NOMMENT les MTrk du
+    // fichier, donc le DAW retrouve les pistes du projet.
+    let labels: std::collections::HashMap<u8, String> = b
+        .tracks
+        .as_ref()
+        .map(|v| {
+            v.iter()
+                .filter_map(|tc| tc.label.as_ref().map(|l| (tc.channel, l.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let (data, file_stem) = match b.midi_channel {
+        Some(ch) => {
+            let all = midi_export::build_export_tracks(&notes, &rcfg.tracks, true, &labels);
+            match all.iter().find(|t| t.src_channel == ch) {
+                Some(t) => {
+                    let stem = format!("{}_{}", song, midi_export::safe_file_stem(&t.name));
+                    (midi_export::smf_single(t, rcfg.tempo, &rcfg.sig, &raw_song), stem)
+                }
+                None => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        axum::Json(serde_json::json!({
+                            "ok": false,
+                            "error": "cette piste n'a aucune note à exporter"
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        None => {
+            let all = midi_export::build_export_tracks(&notes, &rcfg.tracks, b.include_muted, &labels);
+            if all.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(serde_json::json!({"ok": false, "error": "rien à exporter"})),
+                )
+                    .into_response();
+            }
+            (midi_export::smf_format1(&all, rcfg.tempo, &rcfg.sig, &raw_song), song)
+        }
+    };
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("audio/midi"),
+    );
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("attachment; filename=\"{file_stem}.mid\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, v);
+    }
+    (headers, data).into_response()
 }
 
 /// POST /note — audition d'une note en direct (preview PianoRoll).
@@ -3678,6 +3789,7 @@ fn build_app(state: AppState) -> Router {
         .route("/render-external", post(render_external))
         .route("/render-tracks", post(render_tracks))
         .route("/render-notes", post(render_notes))
+        .route("/export-midi", post(export_midi))
         .route("/note", post(note))
         .route("/piano-note", post(piano_note))
         .route("/samples-list", get(samples_list))
@@ -5102,6 +5214,146 @@ mod tests {
         cfg.seed = None;
         let s4 = apply_session_seed(&st, &mut cfg, true);
         assert_ne!(s4, 123, "le pré-remplissage relance la variété");
+    }
+
+    /// POST /export-midi — SMF FORMAT 1 multi-pistes : une piste nommée par
+    /// piste du projet (Drums ET Percus séparés, tous deux sur le canal 9),
+    /// tempo + signature en piste conducteur ; export d'UNE piste en format 0
+    /// et 404 quand elle n'a aucune note.
+    #[tokio::test]
+    async fn api_export_midi_format1_et_par_piste() {
+        let app = build_app(test_state());
+        let base = serde_json::json!({
+            "sequence": [
+                {"notes": ["C4", "E4", "G4"], "beats": 4.0},
+                {"notes": ["F3", "A3", "C4"], "beats": 4.0}
+            ],
+            "tempo": 120,
+            "pattern": "reggae",
+            "groove": "binaire",
+            "walking": true,
+            "sig": "4/4",
+            "master_vol": 127,
+            "seed": 4242,
+            "filename": "Test MIDI",
+            "tracks": [
+                {"channel": 0, "program": 51, "volume": 60, "mute": false, "drums": false, "label": "Lead"},
+                {"channel": 2, "program": 33, "volume": 70, "mute": false, "drums": false, "label": "Bass"},
+                {"channel": 9, "program": 1, "volume": 90, "mute": false, "drums": false, "label": "Drums"},
+                {"channel": 1, "program": 0, "volume": 80, "mute": false, "drums": true, "label": "Percus"},
+                {"channel": 3, "program": 48, "volume": 60, "mute": true, "drums": false, "label": "Nappes"}
+            ]
+        });
+
+        // Helper : post + octets + en-tête Content-Disposition.
+        async fn post_midi(
+            app: &axum::Router,
+            body: &serde_json::Value,
+        ) -> (StatusCode, Vec<u8>, String) {
+            let rb = axum::http::Request::builder()
+                .method("POST")
+                .uri("/export-midi")
+                .header("content-type", "application/json");
+            let resp = app
+                .clone()
+                .oneshot(rb.body(axum::body::Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let cd = resp
+                .headers()
+                .get(axum::http::header::CONTENT_DISPOSITION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+            (status, bytes, cd)
+        }
+
+        /// (format, ntrks, noms des pistes) d'un SMF.
+        fn smf_info(smf: &[u8]) -> (u16, u16, Vec<String>) {
+            assert_eq!(&smf[0..4], b"MThd", "en-tête MThd attendu");
+            let format = u16::from_be_bytes([smf[8], smf[9]]);
+            let ntrks = u16::from_be_bytes([smf[10], smf[11]]);
+            let mut i = 14usize;
+            let mut names = Vec::new();
+            while i + 8 <= smf.len() {
+                assert_eq!(&smf[i..i + 4], b"MTrk");
+                let len = u32::from_be_bytes([smf[i + 4], smf[i + 5], smf[i + 6], smf[i + 7]]) as usize;
+                let d = &smf[i + 8..i + 8 + len];
+                let mut name = String::new();
+                for k in 0..d.len().saturating_sub(2) {
+                    if d[k] == 0xFF && d[k + 1] == 0x03 {
+                        let n = d[k + 2] as usize;
+                        name = String::from_utf8_lossy(&d[k + 3..k + 3 + n]).to_string();
+                        break;
+                    }
+                }
+                names.push(name);
+                i += 8 + len;
+            }
+            (format, ntrks, names)
+        }
+
+        // 1) Multi-pistes : format 1, piste conducteur + pistes NOMMÉES.
+        let (st, bytes, cd) = post_midi(&app, &base).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(cd.contains("Test_MIDI.mid"), "Content-Disposition : {cd}");
+        let (format, ntrks, names) = smf_info(&bytes);
+        assert_eq!(format, 1, "SMF format 1 attendu");
+        assert_eq!(names[0], "Test MIDI", "piste conducteur nommée");
+        assert!(names.contains(&"Lead".to_string()));
+        assert!(names.contains(&"Bass".to_string()));
+        assert!(names.contains(&"Drums".to_string()));
+        assert!(
+            names.contains(&"Percus".to_string()),
+            "Percus (canal 1, drums) doit être une piste À PART : {names:?}"
+        );
+        assert_eq!(ntrks as usize, names.len());
+
+        // 2) Piste MUETTE : exclue par défaut, INCLUSE avec include_muted
+        //    (le générateur saute les pistes muettes : on lève le mute pour
+        //    la génération, puis on filtre selon l'option).
+        let mut muted = base.clone();
+        muted["tracks"][1]["mute"] = serde_json::json!(true); // Bass muette
+        let (st, bytes, _) = post_midi(&app, &muted).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, names) = smf_info(&bytes);
+        assert!(!names.contains(&"Bass".to_string()), "Bass muette exclue par défaut : {names:?}");
+
+        let mut with_muted = muted.clone();
+        with_muted["include_muted"] = serde_json::json!(true);
+        let (st, bytes, _) = post_midi(&app, &with_muted).await;
+        assert_eq!(st, StatusCode::OK);
+        let (_, _, names) = smf_info(&bytes);
+        assert!(names.contains(&"Bass".to_string()), "Bass incluse : {names:?}");
+
+        // 2 bis) Export EXPLICITE d'une piste muette : le mute n'empêche pas
+        //    l'export (on veut pouvoir retravailler cette partie).
+        let mut muted_one = muted.clone();
+        muted_one["midi_channel"] = serde_json::json!(2);
+        let (st, bytes, cd) = post_midi(&app, &muted_one).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(cd.contains("Test_MIDI_Bass.mid"), "Content-Disposition : {cd}");
+        assert_eq!(smf_info(&bytes).0, 0);
+
+        // 3) Une piste seule → format 0, un seul MTrk, nom de fichier suffixé.
+        let mut one = base.clone();
+        one["midi_channel"] = serde_json::json!(2);
+        let (st, bytes, cd) = post_midi(&app, &one).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(cd.contains("Test_MIDI_Bass.mid"), "Content-Disposition : {cd}");
+        let (format, ntrks, _) = smf_info(&bytes);
+        assert_eq!(format, 0);
+        assert_eq!(ntrks, 1);
+
+        // 4) Une piste SANS note → 404 explicite.
+        let mut none = base.clone();
+        none["midi_channel"] = serde_json::json!(7);
+        let (st, bytes, _) = post_midi(&app, &none).await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        let txt = String::from_utf8_lossy(&bytes);
+        assert!(txt.contains("aucune note"), "message attendu : {txt}");
     }
 
     /// POST /render-wav avec une séquence valide : rendu WAV réel (via

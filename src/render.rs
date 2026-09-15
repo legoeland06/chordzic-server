@@ -26,6 +26,8 @@ use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as 
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
 /// triolets). 288 = 2^5 × 3^2, divisible par 18 et 24.
 const TICKS_PER_BEAT: u32 = 288;
+/// Ticks par noire — partagé avec l'export MIDI (`midi_export.rs`).
+pub(crate) const TICKS: u32 = TICKS_PER_BEAT;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 static RENDER_TAG: AtomicU64 = AtomicU64::new(0);
