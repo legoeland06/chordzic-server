@@ -2680,6 +2680,14 @@ async fn samples_list() -> impl IntoResponse {
     (StatusCode::OK, axum::Json(data))
 }
 
+/// GET /annotations — CATALOGUE des annotations du générateur (source unique
+/// de vérité, définie dans `render::annotations_catalog`) : mots reconnus,
+/// effet sur la génération, catégorie et exemple. Le panneau « Annotations »
+/// du champ d'édition s'en sert → toujours à jour des futures implémentations.
+async fn annotations() -> impl IntoResponse {
+    axum::Json(render::annotations_catalog())
+}
+
 /// GET /live-input — état de l'entrée MIDI live : le clavier écouté et les
 /// notes actuellement tenues (pitchs MIDI). Le frontend fait la
 /// reconnaissance d'accords avec son harmonie (QUALITY_INTERVALS).
@@ -3811,6 +3819,7 @@ fn build_app(state: AppState) -> Router {
         .route("/note", post(note))
         .route("/piano-note", post(piano_note))
         .route("/samples-list", get(samples_list))
+        .route("/annotations", get(annotations))
         .route("/sample-file/:name", get(sample_file))
         .route("/pad-sample", post(pad_upload).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/pad-samples", get(pad_samples))

@@ -443,6 +443,200 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     }
 }
 
+/// Clé stable d'un type d'annotation (route `/annotations`, tests de
+/// complétude du catalogue).
+impl AnnotKind {
+    pub fn key(&self) -> &'static str {
+        match self {
+            AnnotKind::None => "NONE",
+            AnnotKind::Fill => "FILL",
+            AnnotKind::Break => "BREAK",
+            AnnotKind::BreakCymbal => "BREAK_CYMBAL",
+            AnnotKind::DrumsOnly => "DRUMS_ONLY",
+            AnnotKind::NoDrums => "NO_DRUMS",
+            AnnotKind::Build => "BUILD",
+            AnnotKind::Drop => "DROP",
+            AnnotKind::Shot => "SHOT",
+            AnnotKind::Solo => "SOLO",
+            AnnotKind::Vamp => "VAMP",
+            AnnotKind::Stab => "STAB",
+            AnnotKind::Riff => "RIFF",
+            AnnotKind::Gimic => "GIMIC",
+            AnnotKind::Wb => "WB",
+        }
+    }
+}
+
+/// TOUS les types d'annotation reconnus (hors `None`).
+///
+/// ⚠️ Un NOUVEAU type d'annotation doit être ajouté ICI **et** dans
+/// `annotations_catalog()` : le test `annotations_catalog_couvre_tous_les_types`
+/// échoue sinon. C'est la garantie que le panneau « Annotations » du champ
+/// d'édition (frontend) reste SYSTÉMATIQUEMENT à jour des futures
+/// implémentations.
+pub const ANNOT_KINDS: [AnnotKind; 14] = [
+    AnnotKind::Fill,
+    AnnotKind::Break,
+    AnnotKind::BreakCymbal,
+    AnnotKind::DrumsOnly,
+    AnnotKind::NoDrums,
+    AnnotKind::Build,
+    AnnotKind::Drop,
+    AnnotKind::Shot,
+    AnnotKind::Solo,
+    AnnotKind::Vamp,
+    AnnotKind::Stab,
+    AnnotKind::Riff,
+    AnnotKind::Gimic,
+    AnnotKind::Wb,
+];
+
+/// Fiche d'une annotation — sert le panneau « Annotations » du champ
+/// d'édition (route `GET /annotations`) : mots reconnus, effet sur la
+/// génération, catégorie et exemple d'écriture.
+#[derive(Serialize)]
+pub struct AnnotInfo {
+    /// Clé du type (`AnnotKind::key`).
+    pub kind: &'static str,
+    /// Mot-clé canonique employé comme balise (`<FILL> … </FILL>`).
+    pub label: &'static str,
+    /// Catégorie d'affichage (regroupement du panneau).
+    pub category: &'static str,
+    /// Tous les mots reconnus (alias compris).
+    pub words: &'static [&'static str],
+    /// Effet sur la génération.
+    pub effect: &'static str,
+    /// Exemple d'écriture dans le champ d'édition.
+    pub example: &'static str,
+}
+
+/// CATALOGUE des annotations du générateur — SOURCE UNIQUE DE VÉRITÉ.
+/// Le frontend ne duplique PAS cette liste : il la récupère via
+/// `GET /annotations` et affiche le panneau « Annotations » du champ
+/// d'édition, où chaque entrée s'insère au curseur sous forme de paire de
+/// balises (`<FILL> … </FILL>`).
+pub fn annotations_catalog() -> Vec<AnnotInfo> {
+    vec![
+        AnnotInfo {
+            kind: "FILL",
+            label: "FILL",
+            category: "Fills & montées",
+            words: &["FILL", "ROLL", "TOM FILL"],
+            effect: "Fill de batterie sur la mesure : roulement (toms + caisse claire) ; la basse se pose \
+                     (fondamentale tenue, ghost notes coupées) et le piano respire.",
+            example: "<FILL>4:Cm7 4:F</FILL>  ou  ** FILL",
+        },
+        AnnotInfo {
+            kind: "BUILD",
+            label: "BUILD",
+            category: "Fills & montées",
+            words: &["BUILD", "BUILD-UP", "MONTE", "MONTEE", "CRESCENDO"],
+            effect: "Montée : densification rythmique de la batterie (crescendo) sur la mesure ou la plage.",
+            example: "<BUILD>4:Am 4:F</BUILD>  ou  ** Montée",
+        },
+        AnnotInfo {
+            kind: "BREAK",
+            label: "BREAK",
+            category: "Coupures",
+            words: &["BREAK", "STOP", "TACET", "SILENCE"],
+            effect: "Coupure mélodique : tous les instruments SAUF la batterie se taisent (le rythme continue).",
+            example: "<BREAK>4:Dm7 4:G7</BREAK>  ou  ** TACET",
+        },
+        AnnotInfo {
+            kind: "BREAK_CYMBAL",
+            label: "BREAK CYMBAL",
+            category: "Coupures",
+            words: &["BREAK2", "BREAK CYMBAL", "CYMBAL BREAK", "PECHE"],
+            effect: "Coup de cymbale (variante reggae) : caisse claire + crash sur 2 temps, puis la mesure \
+                     suivante reprend SANS cymbales.",
+            example: "<BREAK CYMBAL>4:Gm 4:F</BREAK CYMBAL>  ou  ** Pêche",
+        },
+        AnnotInfo {
+            kind: "DRUMS_ONLY",
+            label: "DRUMS ONLY",
+            category: "Coupures",
+            words: &["DRUMS ONLY", "BATTERIE SEULE", "PERCUS ONLY"],
+            effect: "Seuls la batterie et les perçus jouent : l'harmonie, la basse, le lead et les nappes se taisent.",
+            example: "<DRUMS ONLY>4:Cm 4:Ab</DRUMS ONLY>",
+        },
+        AnnotInfo {
+            kind: "NO_DRUMS",
+            label: "NO DRUMS",
+            category: "Coupures",
+            words: &["NO DRUMS", "SANS BATT", "SANS BATTERIE"],
+            effect: "Batterie et perçus muets : l'harmonie, la basse et le lead continuent (break de rythme).",
+            example: "<NO DRUMS>4:F 4:Bb</NO DRUMS>",
+        },
+        AnnotInfo {
+            kind: "SHOT",
+            label: "SHOT",
+            category: "Coupures",
+            words: &["SHOT"],
+            effect: "Coup d'arrêt net : crash au temps 1 puis TOUT se tait (silence dramatique jusqu'à la mesure suivante).",
+            example: "<SHOT>4:Cm7</SHOT>  ou  ** SHOT",
+        },
+        AnnotInfo {
+            kind: "DROP",
+            label: "DROP",
+            category: "Coupures",
+            words: &["DROP"],
+            effect: "Retour PLEIN : annule toute réduction de la mesure (fin de break / no drums / shot) + crash. Le DROP \
+                     l'emporte sur SHOT et NO DRUMS.",
+            example: "<DROP>4:Eb 4:Cm</DROP>  ou  ** DROP",
+        },
+        AnnotInfo {
+            kind: "SOLO",
+            label: "SOLO",
+            category: "Jeu & rôles",
+            words: &["SOLO"],
+            effect: "Le lead passe DEVANT : l'accompagnement s'allège (plus de comping de piano ni de nappes).",
+            example: "<SOLO>4:Dm7 4:G7</SOLO>  ou  ** SOLO",
+        },
+        AnnotInfo {
+            kind: "VAMP",
+            label: "VAMP",
+            category: "Jeu & rôles",
+            words: &["VAMP"],
+            effect: "Comping SEUL : le lead se tait, l'harmonie tourne (le pianiste accompagne).",
+            example: "<VAMP>4:Cm7 4:F7</VAMP>  ou  ** VAMP",
+        },
+        AnnotInfo {
+            kind: "STAB",
+            label: "STAB",
+            category: "Jeu & rôles",
+            words: &["STAB"],
+            effect: "Un UNIQUE accord court et accentué sur le temps 1 de la mesure (le lead est coupé).",
+            example: "<STAB>2:Cm</STAB>  ou  ** STAB",
+        },
+        AnnotInfo {
+            kind: "RIFF",
+            label: "RIFF",
+            category: "Jeu & rôles",
+            words: &["RIFF"],
+            effect: "Motif RÉPÉTÉ au lead (notes de l'accord en croches) ; la mélodie des degrés suit la tonalité \
+                     détectée quand elle est connue.",
+            example: "<RIFF>4:Cm7 4:F7</RIFF>  ou  ** RIFF",
+        },
+        AnnotInfo {
+            kind: "GIMIC",
+            label: "GIMIC",
+            category: "Jeu & rôles",
+            words: &["GIMIC", "GIMMICK"],
+            effect: "Figure de PIANO adaptée à l'accord du moment (motif à deux voix, canal des nappes/piano).",
+            example: "<GIMIC>4:Bb 4:Eb</GIMIC>  ou  ** Gimmick",
+        },
+        AnnotInfo {
+            kind: "WB",
+            label: "WB",
+            category: "Basse",
+            words: &["WB", "WALKING"],
+            effect: "Active la ligne de walking bass sur la mesure/plage, MÊME si le walking global du morceau est \
+                     désactivé (walking localisé).",
+            example: "<WB>4:Dm7 4:G7</WB>  ou  ** WB",
+        },
+    ]
+}
+
 /// Applique une annotation aux flags de la mesure — en ÉCRASANT les flags
 /// CONCURRENTS de la même catégorie (coupure / rôle). Utilisé dans l'ordre
 /// externe → interne : la balise la plus interne gagne.
@@ -2820,6 +3014,63 @@ mod tests {
         assert_ne!(b, c);
         // Le tag contient le PID et un numéro → fichiers distincts
         assert!(a.starts_with("chordj_render_"));
+    }
+
+    // ─── CATALOGUE DES ANNOTATIONS (panneau du champ d'édition) ───
+
+    /// Le catalogue des annotations (route GET /annotations) doit couvrir
+    /// TOUS les types reconnus par `annot_kind` : c'est la garantie que le
+    /// panneau « Annotations » du frontend reste à jour quand une nouvelle
+    /// annotation est implémentée (le test échoue si on l'oublie).
+    #[test]
+    fn annotations_catalog_couvre_tous_les_types() {
+        let cat = annotations_catalog();
+        for k in ANNOT_KINDS.iter() {
+            let key = k.key();
+            assert!(
+                cat.iter().any(|i| i.kind == key),
+                "annotation absente du catalogue : {key}"
+            );
+        }
+        // Aucune fiche en double
+        let mut keys: Vec<&str> = cat.iter().map(|i| i.kind).collect();
+        let n = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), n, "clés dupliquées dans le catalogue");
+    }
+
+    /// Chaque mot du catalogue est réellement reconnu par `annot_kind` et
+    /// classé dans le type annoncé (accents/casse/mots entiers).
+    #[test]
+    fn annotations_catalog_mots_reconnus_et_bien_classes() {
+        for info in annotations_catalog() {
+            assert!(!info.words.is_empty(), "{} sans mot-clé", info.kind);
+            assert!(!info.effect.trim().is_empty(), "{} sans effet", info.kind);
+            assert!(!info.category.trim().is_empty(), "{} sans catégorie", info.kind);
+            for w in info.words {
+                assert_eq!(
+                    annot_kind(w).key(),
+                    info.kind,
+                    "le mot « {w} » n'est pas reconnu comme {}",
+                    info.kind
+                );
+                // Écriture réelle dans le champ (préfixée) : « ** Montée »
+                // doit déclencher BUILD.
+                assert_eq!(annot_kind(&format!("** {w}")).key(), info.kind);
+            }
+        }
+    }
+
+    /// Les balises du catalogue écrites en paires (`<FILL> … </FILL>`) sont
+    /// bien des ANNOTATIONS côté générateur — mots multi-mots compris
+    /// (« DRUMS ONLY »).
+    #[test]
+    fn annotations_catalog_balises_paires_reconnues() {
+        for info in annotations_catalog() {
+            let k = annot_kind(&format!("<{}>", info.label));
+            assert_eq!(k.key(), info.kind, "balise <{}> mal reconnue", info.label);
+        }
     }
 
     /// slice_wav_from retire le début d'un WAV (offset en secondes) —
