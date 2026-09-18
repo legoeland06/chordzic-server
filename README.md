@@ -226,6 +226,18 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.18.6 (18/09/2026)** — 🎸 **HUMANISATION DU RIFF** (demande Eric : « ça manque
+  d'humanisation ») : `ReggaeVars.riff_human` (0..=100, défaut 70 — curseur
+  côté frontend) appliqué par `riff::expand` : feel de phrase (±5 % de temps),
+  jitter temporel par note (≈ ±25 ms à 120 BPM), nuance de phrase
+  (crescendo/decrescendo/vague) + jitter de vélocité (±14), articulation
+  (durées ×0,7-1,3, bornées à l'attaque suivante : aucun chevauchement),
+  respiration (un pas non accentué peut être allégé, jamais le premier) et
+  ornements (appoggiature du degré inférieur avant un pas accentué). Tout est
+  dérivé de `hseed` (mix du seed d'hôte et de l'index de phrase) → STABLE :
+  le Live rejoue exactement le rendu du Navig. `human = 0` = grille exacte.
+  Tests : +2 (309 au total).
+
 - **v2.18.5 (18/09/2026)** — 🎼 **PHRASES DE RIFF ENRICHIES** (demande Eric : les 5
   axes) — nouveau module **`riff.rs`** : banque de **24 phrases catégorisées**
   (arpège, pédale, syncope, question-réponse, montée, allégée, doubles-croches,

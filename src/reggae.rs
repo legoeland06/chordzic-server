@@ -67,6 +67,13 @@ pub struct ReggaeVars {
     pub fill_variety: u32,
     /// Nombre de variantes de RIFF actives (1..=8). Défaut 8 (toutes).
     pub riff_variety: u32,
+    /// HUMANISATION du RIFF (0..=100) — demande Eric 18/09/2026 « ça manque
+    /// d'humanisation » : micro-timing (la phrase est posée légèrement
+    /// en arrière/en avant, chaque note dérive), dynamique (nuance de phrase
+    /// + jitter de vélocité), articulation (durées variables), respiration
+    /// (un pas non accentué peut être allégé) et ornements (appoggiature
+    /// avant un pas accentué). 0 = grille exacte (banque brute). Défaut 70.
+    pub riff_human: u32,
     /// Nombre de variantes de BREAK actives (1..=5). Défaut 5 (toutes).
     pub break_variety: u32,
     /// Nombre de variantes de BREAK CYMBAL actives (1..=4). Défaut 4.
@@ -98,6 +105,7 @@ impl Default for ReggaeVars {
             bass_variety: 100,
             fill_variety: 5,
             riff_variety: 8,
+            riff_human: 70,
             break_variety: 5,
             break2_variety: 4,
             gimic_variety: 4,
@@ -125,6 +133,7 @@ pub const HISTORICAL: ReggaeVars = ReggaeVars {
     bass_variety: 100,
     fill_variety: 5,
     riff_variety: 8,
+    riff_human: 70,
     break_variety: 5,
     break2_variety: 4,
     gimic_variety: 4,
@@ -139,7 +148,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 8, open_t1_rate: 5,
         ghost_rate_a: 10, ghost_rate_b: 20, kick_ghost_rate: 30,
         ride_bell_rate: 4, china_rate: 2, splash_rate: 3, bass_variety: 50,
-        fill_variety: 1, riff_variety: 1, break_variety: 1, break2_variety: 1,
+        fill_variety: 1, riff_variety: 1, riff_human: 25, break_variety: 1, break2_variety: 1,
         gimic_variety: 1,
     }),
     ("historique", "Historique", HISTORICAL),
@@ -149,7 +158,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 40, open_t1_rate: 30,
         ghost_rate_a: 50, ghost_rate_b: 80, kick_ghost_rate: 88,
         ride_bell_rate: 25, china_rate: 20, splash_rate: 25, bass_variety: 150,
-        fill_variety: 4, riff_variety: 6, break_variety: 4, break2_variety: 3,
+        fill_variety: 4, riff_variety: 6, riff_human: 85, break_variety: 4, break2_variety: 3,
         gimic_variety: 3,
     }),
     ("max", "Max", ReggaeVars {
@@ -158,7 +167,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 70, open_t1_rate: 55,
         ghost_rate_a: 80, ghost_rate_b: 100, kick_ghost_rate: 100,
         ride_bell_rate: 50, china_rate: 45, splash_rate: 50, bass_variety: 220,
-        fill_variety: 5, riff_variety: 8, break_variety: 5, break2_variety: 4,
+        fill_variety: 5, riff_variety: 8, riff_human: 100, break_variety: 5, break2_variety: 4,
         gimic_variety: 4,
     }),
 ];

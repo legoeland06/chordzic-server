@@ -1836,15 +1836,18 @@ pub fn generate_notes(
                 .map(|k| beats.get(ci + k).copied().unwrap_or(0.0))
                 .sum();
             let lv = sc(lead_vol, 127);
+            // Seed d'HUMANISATION de la phrase (stable : la lecture Live rejoue
+            // exactement le même jeu que le Navig).
+            let hseed = mix64(host_seed ^ ((base_ctx.phrase_idx as u64).wrapping_mul(0x517C_C1B7_2722_0A95)));
             // Les pas sont répartis sur les mesures : chacun puise dans la
             // réserve de SA mesure (la phrase se transpose sur les accords).
             let mut last_off = -1.0f64;
             for (mes_k, pool) in pools.iter().enumerate() {
                 let m0 = mes_k as f64 * beats_per_bar as f64;
                 let m1 = m0 + beats.get(ci + mes_k).copied().unwrap_or(beats_per_bar as f64);
-                for (off, pitch, vel, dur) in
-                    crate::riff::expand(phrase, pool, oct, lv, binaire, span_beats)
-                {
+                for (off, pitch, vel, dur) in crate::riff::expand(
+                    phrase, pool, oct, lv, binaire, span_beats, cfg.reggae.riff_human, hseed,
+                ) {
                     if off < m0 - 1e-9 || off >= m1 - 1e-9 {
                         continue; // pas hors de CETTE mesure (autre réserve)
                     }
@@ -4630,6 +4633,9 @@ mod tests_courtes {
         let mk = |groove: &str, mark: &str| {
             let mut cfg = cfg_test();
             cfg.reggae.gimic_variety = 1;
+            // Humanisation OFF : ce test vérifie la GRILLE du groove (positions
+            // exactes) — l'humanisation décale exprès les attaques.
+            cfg.reggae.riff_human = 0;
             cfg.groove = groove.into();
             cfg.tracks.push(TrackCfg {
                 channel: CH_PIANO, program: 0, volume: 100, mute: false,

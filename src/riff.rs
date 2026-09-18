@@ -346,7 +346,7 @@ pub fn pick(ctx: &RiffCtx) -> (&'static RiffPhrase, i8) {
 }
 
 /// ÉTAPES absolues d'une phrase : `(offset en temps depuis le DÉBUT de la
-/// phrase, pitch, vélocité)`.
+/// phrase, pitch, vélocité, durée)`.
 ///
 /// - **Groove** : en ternaire, les croches de contretemps (x,5) passent sur le
 ///   3e triolet (x + 2/3) — même convention que la pompe lead et les ghost
@@ -356,6 +356,19 @@ pub fn pick(ctx: &RiffCtx) -> (&'static RiffPhrase, i8) {
 ///   registre jouable.
 /// - **Durées** : bornées à l'espace libre avant le pas suivant.
 /// - **Vélocités** : `velocity + accent` (borné 1..=127).
+/// - **HUMANISATION** (`human` 0..=100, demande Eric 18/09/2026 « ça manque
+///   d'humanisation ») : un musicien ne plaque jamais deux fois la même chose
+///   pile sur la grille à la même intensité. Pilotée par `seed` (STABLE : la
+///   lecture Live rejoue exactement le même rendu) :
+///   ① **micro-timing** — la phrase est posée un peu avant/après le temps
+///   (feel) et chaque note dérive légèrement (±25 ms à 120 BPM) ;
+///   ② **dynamique** — nuance de phrase (crescendo / decrescendo / vague) +
+///   jitter de vélocité par note ;
+///   ③ **articulation** — durées variables (staccato ↔ tenuto ±30 %) ;
+///   ④ **respiration** — un pas NON accentué peut être allégé (le lead
+///   respire au lieu de remplir chaque croche) ;
+///   ⑤ **ornement** — appoggiature courte avant un pas accentué (flam).
+#[allow(clippy::too_many_arguments)]
 pub fn expand(
     phrase: &RiffPhrase,
     pool: &[u8],
@@ -363,32 +376,85 @@ pub fn expand(
     velocity: u8,
     binaire: bool,
     span_beats: f64,
+    human: u32,
+    seed: u64,
 ) -> Vec<(f64, u8, u8, f64)> {
     if pool.is_empty() {
         return Vec::new();
     }
+    // Positions (groove) d'abord : elles servent aux écarts entre les pas.
+    let pos: Vec<f64> = phrase.steps.iter()
+        .map(|&(o, _, _)| groove_pos(o, binaire))
+        .collect();
+    let h = (human.min(100) as f64) / 100.0;
+    // ── Humanisation de PHRASE (stable : la même phrase → le même jeu) ──
+    let hs = mix64(seed ^ 0xA5A5_5A5A_1234_5678);
+    let u01 = |n: u64| (n % 10_000) as f64 / 10_000.0;
+    // Feel : la phrase est posée légèrement en arrière (laid-back) ou en
+    // avant — ±5 % de temps au maximum (≈ 25 ms à 120 BPM).
+    let feel = (u01(hs) - 0.5) * 2.0 * 0.05 * h;
+    // Nuance de phrase : 0 plateau, 1 crescendo, 2 decrescendo, 3 vague.
+    let shape = (hs >> 20) % 4;
+    let n_max = phrase.steps.len().saturating_sub(1).max(1) as f64;
+    let pitch_of = |i: usize| -> u8 {
+        let i = i.min(pool.len() - 1);
+        (pool[i] as i32 + 12 * oct as i32).clamp(24, 108) as u8
+    };
     let mut out: Vec<(f64, u8, u8, f64)> = Vec::new();
-    for (k, &(off, idx, acc)) in phrase.steps.iter().enumerate() {
-        let pos = groove_pos(off, binaire);
+    for (k, &(_, idx, acc)) in phrase.steps.iter().enumerate() {
+        let p = pos[k];
         // Pas hors de la plage disponible (signature courte, accord plus
         // court que la phrase) : ignoré — la phrase est TRONQUÉE, jamais
         // débordante.
-        if pos >= span_beats - 1e-9 {
+        if p >= span_beats - 1e-9 {
             continue;
         }
         // Espace libre avant le pas suivant (dans la phrase) ou la fin.
-        let next = phrase.steps[k + 1..]
+        let next = pos[k + 1..]
             .iter()
-            .map(|&(o, _, _)| groove_pos(o, binaire))
-            .find(|&o| o > pos + 1e-9)
+            .copied()
+            .find(|&o| o > p + 1e-9)
             .unwrap_or(span_beats)
             .min(span_beats);
-        let gap = (next - pos).max(0.03125);
-        let dur = phrase.dur.clamp(0.03125, gap);
-        let i = idx.min(pool.len() - 1); // garde-fou (réserve minuscule)
-        let pitch = (pool[i] as i32 + 12 * oct as i32).clamp(24, 108) as u8;
-        let vel = (velocity as i16 + acc as i16).clamp(1, 127) as u8;
-        out.push((pos, pitch, vel, dur));
+        // Jitter STABLE par note (propre à la phrase).
+        let hk = mix64(hs ^ (k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let jt = (u01(hk) - 0.5) * 2.0 * 0.05 * h;
+        let jv = (u01(hk >> 16) - 0.5) * 2.0 * 14.0 * h;
+        let jd = 1.0 + (u01(hk >> 32) - 0.5) * 2.0 * 0.30 * h;
+        // ④ RESPIRATION : un pas NON accentué peut être allégé (jamais le
+        // premier, qui porte l'attaque de la phrase).
+        if k > 0 && acc <= 0 && u01(hk >> 48) < 0.15 * h {
+            continue;
+        }
+        let start = (p + feel + jt).clamp(0.0, (span_beats - 0.03).max(0.0));
+        // ② Dynamique : nuance de phrase + jitter, sur l'accent du pas.
+        let t = k as f64 / n_max;
+        let dv = match shape {
+            1 => 10.0 * (t - 0.5) * h,                       // crescendo
+            2 => -10.0 * (t - 0.5) * h,                      // decrescendo
+            3 => 8.0 * (1.0 - (2.0 * t - 1.0).abs()) * h,    // vague
+            _ => 0.0,
+        };
+        let vel = (velocity as f64 + acc as f64 + jv + dv).round().clamp(1.0, 127.0) as u8;
+        // ⑤ ORNEMENT : appoggiature courte (degré inférieur) avant un pas
+        // accentué — le geste du lead. Place libre exigée.
+        if acc >= 4 && k > 0 && start - 0.1 >= 0.0 && u01(hk >> 8) < 0.10 * h {
+            let g = pitch_of(idx.saturating_sub(1));
+            out.push((start - 0.1, g, vel.saturating_sub(18).max(1), 0.08));
+        }
+        // ③ Articulation : durée variable, bornée à l'espace libre.
+        let gap = (next - start).max(0.03125);
+        let dur = (phrase.dur * jd).clamp(0.03125, gap);
+        out.push((start, pitch_of(idx), vel, dur));
+    }
+    // Le jitter peut rapprocher deux notes : on borne chaque durée à l'attaque
+    // SUIVANTE (aucun chevauchement — le legato reste borné à l'espace réel).
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    for i in 0..out.len().saturating_sub(1) {
+        let gap = (out[i + 1].0 - out[i].0).max(0.03125);
+        if out[i].3 > gap {
+            out[i].3 = gap;
+        }
     }
     out
 }
@@ -507,7 +573,7 @@ mod tests {
         nul.pool_lo = 60;
         nul.pool_hi = 60;
         let (p, oct) = pick(&nul);
-        let steps = expand(p, &[60], oct, 90, false, 4.0);
+        let steps = expand(p, &[60], oct, 90, false, 4.0, 0, 1);
         assert!(!steps.is_empty());
         let attendu = (60i32 + 12 * oct as i32).clamp(24, 108) as u8;
         assert!(steps.iter().all(|&(_, pitch, _, _)| pitch == attendu));
@@ -534,8 +600,8 @@ mod tests {
     fn expand_groove_accents_durees() {
         let pool: Vec<u8> = vec![60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84];
         let p = &PHRASES[0]; // montée 1-3-5-7 (croches)
-        let b = expand(p, &pool, 0, 100, true, 4.0);
-        let t = expand(p, &pool, 0, 100, false, 4.0);
+        let b = expand(p, &pool, 0, 100, true, 4.0, 0, 1);
+        let t = expand(p, &pool, 0, 100, false, 4.0, 0, 1);
         assert_eq!(b.len(), p.steps.len());
         assert_eq!(t.len(), p.steps.len());
         // Positions : croches droites en binaire, 3e triolet en ternaire.
@@ -558,12 +624,80 @@ mod tests {
     fn expand_octave_bornee() {
         let pool: Vec<u8> = vec![55, 57, 59, 60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79];
         for oct in [-1i8, 0, 1] {
-            let steps = expand(&PHRASES[0], &pool, oct, 100, false, 4.0);
+            let steps = expand(&PHRASES[0], &pool, oct, 100, false, 4.0, 0, 1);
             assert!(steps.iter().all(|&(_, p, _, _)| (31..=108).contains(&p)));
         }
         // Phrase TRONQUÉE quand la plage est plus courte (ex. 3/4 = 3 temps).
-        let court = expand(&PHRASES[0], &pool, 0, 100, true, 3.0);
+        let court = expand(&PHRASES[0], &pool, 0, 100, true, 3.0, 0, 1);
         assert!(court.iter().all(|&(pos, _, _, _)| pos < 3.0));
         assert!(court.len() < PHRASES[0].steps.len(), "phrase tronquée attendue");
+    }
+
+    /// HUMANISATION (demande Eric 18/09/2026) : à 0 le riff est EXACTEMENT
+    /// sur la grille (banque brute) ; à 100 il est joué au micro-timing, avec
+    /// dynamique, articulation, respiration et ornements — mais toujours
+    /// STABLE (même seed → même jeu) et dans les bornes.
+    #[test]
+    fn humanisation_varie_stable_et_bornee() {
+        let pool: Vec<u8> = (0..16u8).map(|i| 60 + i * 2).collect();
+        let p = &PHRASES[0]; // montée 1-3-5-7 puis retour
+        // ── human = 0 : grille et accents de la banque, à l'identique.
+        let sec = expand(p, &pool, 0, 100, true, 4.0, 0, 42);
+        assert_eq!(sec.len(), p.steps.len(), "human=0 : aucun pas allégé");
+        for (got, want) in sec.iter().zip(p.steps) {
+            assert!((got.0 - want.0).abs() < 1e-9, "human=0 : grille exacte ({got:?})");
+            assert_eq!(got.2, (100i16 + want.2 as i16) as u8, "human=0 : vélocité de la banque");
+        }
+        // ── human = 100 : instabilité MAIS déterminisme.
+        let hum = expand(p, &pool, 0, 100, true, 4.0, 100, 42);
+        let hum2 = expand(p, &pool, 0, 100, true, 4.0, 100, 42);
+        assert_eq!(hum, hum2, "l'humanisation est STABLE (live = navig)");
+        let hors_grille = hum.iter()
+            .filter(|(x, ..)| ((x * 2.0) - (x * 2.0).round()).abs() > 1e-9)
+            .count();
+        assert!(hors_grille >= 2, "micro-timing attendu hors grille : {hum:?}");
+        let vels: std::collections::HashSet<u8> = hum.iter().map(|(_, _, v, _)| *v).collect();
+        assert!(vels.len() >= 4, "dynamique variée attendue : {vels:?}");
+        let durs: std::collections::HashSet<i64> =
+            hum.iter().map(|(_, _, _, d)| (d * 1000.0).round() as i64).collect();
+        assert!(durs.len() >= 2, "articulation variée attendue");
+        // Bornes : dans la plage, durées positives et SANS chevauchement.
+        for w in hum.windows(2) {
+            assert!(w[0].0 >= 0.0 && w[1].0 < 4.0 + 1e-9, "positions dans la plage");
+            assert!(w[0].3 > 0.0, "durée positive");
+            assert!(w[0].0 + w[0].3 <= w[1].0 + 1e-9, "pas de chevauchement : {w:?}");
+            assert!((1..=127).contains(&w[0].2), "vélocité MIDI valide");
+        }
+        // ── RESPIRATION et ORNEMENTS apparaissent au fil des phrases.
+        let mut allegés = 0;
+        let mut ornements = 0;
+        for s in 0..24u64 {
+            let notes = expand(p, &pool, 0, 100, true, 4.0, 100, s);
+            if notes.len() < p.steps.len() {
+                allegés += 1;
+            }
+            // Ornement = appoggiature très courte (durée ≪ pas normal).
+            ornements += notes.iter().filter(|(_, _, _, d)| *d <= 0.12).count();
+        }
+        assert!(allegés >= 2, "la respiration doit alléger certaines phrases");
+        assert!(ornements >= 2, "des ornements doivent apparaître : {ornements}");
+    }
+
+    /// L'humanisation reste DISCRÈTE : positions dans la plage de la phrase,
+    /// durées plausibles, vélocités MIDI valides — sur une grande variété de
+    /// phrases, de plages et de seeds.
+    #[test]
+    fn humanisation_discrete_et_bornee() {
+        let pool: Vec<u8> = (0..16u8).map(|i| 60 + i * 2).collect();
+        for seed in 0..32u64 {
+            for &(phrase, span) in &[(PHRASES[0], 4.0), (PHRASES[10], 4.0), (PHRASES[19], 8.0)] {
+                let notes = expand(&phrase, &pool, 0, 100, true, span, 100, seed);
+                for (pos, _, vel, dur) in &notes {
+                    assert!(*pos >= 0.0 && *pos < span, "position hors plage : {pos}");
+                    assert!(*dur > 0.0 && *dur <= 1.0 + 1e-9, "durée plausible : {dur}");
+                    assert!((1..=127).contains(vel), "vélocité valide : {vel}");
+                }
+            }
+        }
     }
 }
