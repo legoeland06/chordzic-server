@@ -1324,6 +1324,14 @@ fn swing(off: f64, binaire: bool) -> f64 {
     if !binaire && (off - 0.5).abs() < 1e-9 { 2.0 / 3.0 } else { off }
 }
 
+/// Applique le GROOVE à une position ABSOLUE (en temps) : en TERNAIRE, la
+/// croche de contretemps (x,5) devient le 3e TRIOLET (x + 2/3) — même
+/// convention que la pompe lead et les ghost notes ; en BINAIRE, inchangée.
+fn swing_pos(pos: f64, binaire: bool) -> f64 {
+    let b = pos.floor();
+    b + swing(pos - b, binaire)
+}
+
 /// Rythme de la pompe LEAD par STYLE : liste (offset DANS le temps, durée)
 /// répétée sur chaque temps de l'accord. Les contretemps (0,5) SWINGUENT en
 /// ternaire (→ 2/3). Demande Eric 13/09 : chaque style a SA rythmique — en
@@ -1360,11 +1368,21 @@ fn lead_rhythm(style: &str, binaire: bool) -> &'static [(f64, f64)] {
 ///   temps 3   → 5te                            (A3)
 ///
 /// `bass` = la FONDAMENTALE (1re note de l'accord, ex. D3 = 50) et `chord`
-/// = les notes SUIVANTES (3ce, 5te… — Dm → [53, 57]). Renvoie des couples
+/// = les notes SUIVANTES (3ce, 5te… — Dm → [53, 57]). Les positions sont
+/// exprimées en FRACTIONS de mesure (donc valables pour toute signature) et
+/// SUIVENT LE GROOVE : `binaire = false` (ternaire) → les contretemps (croches
+/// offbeat, 3/8 et 5/8 de la mesure en 4/4) sont posés sur le 3e TRIOLET
+/// (x + 2/3) ; `binaire = true` → croches droites. Renvoie des couples
 /// (décalage en temps DANS la mesure, pitch) — fonction PURE (testable),
 /// aucune dépendance au seed : la figure est un CHOIX musical assumé, seule
 /// la transposition suit l'accord contextuel.
-pub fn gimic_figure(bass: u8, chord: &[u8], bar_beats: f64, variant: u8) -> Vec<(f64, u8)> {
+pub fn gimic_figure(
+    bass: u8,
+    chord: &[u8],
+    bar_beats: f64,
+    variant: u8,
+    binaire: bool,
+) -> Vec<(f64, u8)> {
     // Accord d'une seule note : on réutilise la fondamentale (dégénère bien).
     let t1 = chord.first().copied().unwrap_or(bass);
     let t2 = chord.get(1).copied().unwrap_or(t1);
@@ -1387,13 +1405,13 @@ pub fn gimic_figure(bass: u8, chord: &[u8], bar_beats: f64, variant: u8) -> Vec<
         _ => unreachable!(),
     };
     vec![
-        (0.250 * bar_beats, a.0),
-        (0.250 * bar_beats, a.1),
-        (0.375 * bar_beats, b.0),
-        (0.375 * bar_beats, b.1),
-        (0.625 * bar_beats, c.0),
-        (0.625 * bar_beats, c.1),
-        (0.750 * bar_beats, d),
+        (swing_pos(0.250 * bar_beats, binaire), a.0),
+        (swing_pos(0.250 * bar_beats, binaire), a.1),
+        (swing_pos(0.375 * bar_beats, binaire), b.0),
+        (swing_pos(0.375 * bar_beats, binaire), b.1),
+        (swing_pos(0.625 * bar_beats, binaire), c.0),
+        (swing_pos(0.625 * bar_beats, binaire), c.1),
+        (swing_pos(0.750 * bar_beats, binaire), d),
     ]
 }
 
@@ -1760,9 +1778,14 @@ pub fn generate_notes(
                 for k in 0..2 {
                     let step = (b as usize) * 2 + k;
                     let idx = cell[step % cell.len()] % pool.len();
+                    // GROOVE du contexte : le riff est écrit en CROCHES — en
+                    // ternaire la 2e croche de chaque temps est SWINGUÉE sur
+                    // le 3e triolet (comme la pompe lead et les ghost notes) ;
+                    // en binaire, croches droites.
+                    let off = if k == 0 { 0.0 } else { swing(0.5, binaire) };
                     out.push(CustomNote {
                         channel: CH_LEAD,
-                        start_time: abs_beats + b as f64 + k as f64 * 0.5,
+                        start_time: abs_beats + b as f64 + off,
                         pitch: pool[idx], duration: 0.25, velocity: lv,
                     });
                 }
@@ -1782,7 +1805,7 @@ pub fn generate_notes(
             let pv = sc(pian_vol, 127);
             let bar = bc.min(beats_per_bar as f64).max(1.0);
             let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
-            for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant) {
+            for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant, binaire) {
                 out.push(CustomNote {
                     channel: CH_PIANO, start_time: abs_beats + off,
                     pitch, duration: 0.0625, velocity: pv,
@@ -4359,34 +4382,35 @@ mod tests_courtes {
     }
 
     /// GIMIC — figure PURE, exactement l'exemple d'Eric (mesure 59 de
-    /// sansTitreTest.json : Dm → F3/A3, D4/F4, D4/F4, A3).
+    /// sansTitreTest.json : Dm → F3/A3, D4/F4, D4/F4, A3) en BINAIRE, et
+    /// SWINGUÉE en TERNAIRE (les contretemps passent sur le 3e triolet).
     #[test]
     fn gimic_figure_adapte_a_l_accord() {
-        let fig = gimic_figure(50, &[53, 57], 4.0, 0); // Dm : basse D3 + F3 A3
+        let fig = gimic_figure(50, &[53, 57], 4.0, 0, true); // Dm, binaire
         assert_eq!(
             fig,
             vec![(1.0, 53), (1.0, 57), (1.5, 62), (1.5, 65), (2.5, 62), (2.5, 65), (3.0, 57)],
             "la figure doit reproduire l'exemple de la mesure 59 (Dm)"
         );
         // Autre accord → mêmes POSITIONS, hauteurs transposées (adaptation).
-        let fig2 = gimic_figure(45, &[48, 52], 4.0, 0); // Am : basse A2 + C3 E3
+        let fig2 = gimic_figure(45, &[48, 52], 4.0, 0, true); // Am : basse A2 + C3 E3
         assert_eq!(fig2.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
                    fig.iter().map(|&(p, _)| p).collect::<Vec<_>>(),
                    "positions identiques quel que soit l'accord");
         assert_eq!(fig2.iter().map(|&(_, n)| n).collect::<Vec<_>>(),
                    vec![48, 52, 57, 60, 57, 60, 52]);
         // Signature 3/4 : positions en fractions de mesure → 3/4 des valeurs.
-        let fig3 = gimic_figure(50, &[53, 57], 3.0, 0);
+        let fig3 = gimic_figure(50, &[53, 57], 3.0, 0, true);
         assert_eq!(fig3[0].0, 0.75);
         // Accord d'UNE note (basse seule) : la figure dégénère sans panique.
-        let fig4 = gimic_figure(50, &[], 4.0, 0);
+        let fig4 = gimic_figure(50, &[], 4.0, 0, true);
         assert_eq!(fig4.len(), 7);
         // PLUSIEURS figures (demande Eric) : rythme identique, conduite des
         // voix et OCTAVES différentes.
         let positions: Vec<f64> = fig.iter().map(|&(p, _)| p).collect();
         let mut figures: Vec<Vec<(f64, u8)>> = Vec::new();
         for v in 0..4u8 {
-            let f = gimic_figure(50, &[53, 57], 4.0, v);
+            let f = gimic_figure(50, &[53, 57], 4.0, v, true);
             assert_eq!(f.iter().map(|&(p, _)| p).collect::<Vec<_>>(), positions,
                        "variante {v} : même cellule rythmique");
             if v > 0 {
@@ -4460,6 +4484,7 @@ mod tests_courtes {
         let beats = vec![4.0; 2];
         let mut cfg = cfg_test();
         cfg.reggae.gimic_variety = 1; // figure de référence (attendu exact)
+        cfg.groove = "binaire".into(); // positions de référence (croches droites)
         cfg.tracks.push(TrackCfg {
             channel: CH_PIANO, program: 0, volume: 100, mute: false, drums: false,
             bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -4496,6 +4521,59 @@ mod tests_courtes {
         cfg.tracks.last_mut().unwrap().mute = true;
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         assert!(!out.iter().any(|n| n.channel == CH_PIANO), "piste muette : silence");
+    }
+
+    /// GROOVE — GIMIC et RIFF suivent le TYPE RYTHMIQUE du contexte (demande
+    /// Eric 18/09/2026) : en TERNAIRE leurs contretemps sont SWINGUÉS sur le
+    /// 3e triolet (2/3 de temps), en BINAIRE ils restent sur la croche (1/2).
+    #[test]
+    fn gimic_et_riff_respectent_le_groove() {
+        let notes_arrays = vec![vec![50, 53, 57]; 2]; // 2 mesures de Dm
+        let beats = vec![4.0; 2];
+        let mk = |groove: &str, mark: &str| {
+            let mut cfg = cfg_test();
+            cfg.reggae.gimic_variety = 1;
+            cfg.groove = groove.into();
+            cfg.tracks.push(TrackCfg {
+                channel: CH_PIANO, program: 0, volume: 100, mute: false,
+                drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+            });
+            cfg.structure = vec![StructEv { beat: 4.0, mark: Some(mark.into()), tag: None,
+                                              end_beat: None, depth: 0 }];
+            cfg
+        };
+        let approx = |got: &[f64], want: &[f64], msg: &str| {
+            assert_eq!(got.len(), want.len(), "{msg} : {got:?} ≠ {want:?}");
+            for (x, y) in got.iter().zip(want) {
+                assert!((x - y).abs() < 1e-3, "{msg} : {got:?} ≠ {want:?}");
+            }
+        };
+        // GIMIC (canal Piano) — mesure 2 (annotation posée à 4.0).
+        let gim = |groove: &str| -> Vec<f64> {
+            let out = generate_notes(&notes_arrays, &beats, &mk(groove, "GIMIC"));
+            let mut v: Vec<f64> = out.iter().filter(|n| n.channel == CH_PIANO)
+                .map(|n| n.start_time).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v.dedup();
+            v
+        };
+        approx(&gim("binaire"), &[5.0, 5.5, 6.5, 7.0], "GIMIC binaire (croches)");
+        approx(&gim("ternaire"), &[5.0, 5.0 + 2.0 / 3.0, 6.0 + 2.0 / 3.0, 7.0],
+               "GIMIC ternaire (contretemps sur le 3e triolet)");
+        // RIFF (canal Lead) — mesure 2 : les croches du motif suivent le groove.
+        let riff = |groove: &str| -> Vec<f64> {
+            let out = generate_notes(&notes_arrays, &beats, &mk(groove, "RIFF"));
+            let mut v: Vec<f64> = out.iter()
+                .filter(|n| n.channel == CH_LEAD && n.start_time >= 4.0 && n.start_time < 8.0)
+                .map(|n| n.start_time).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v.dedup();
+            v
+        };
+        approx(&riff("binaire"), &[4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5], "RIFF binaire");
+        approx(&riff("ternaire"),
+               &[4.0, 4.0 + 2.0 / 3.0, 5.0, 5.0 + 2.0 / 3.0, 6.0, 6.0 + 2.0 / 3.0, 7.0, 7.0 + 2.0 / 3.0],
+               "RIFF ternaire (2e croche swinguée)");
     }
 
     /// STRUCTURE — drapeaux par mesure (balises + annotations).

@@ -226,6 +226,15 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.18.4 (18/09/2026)** — 🥁 **GIMIC & RIFF suivent le GROOVE du contexte**
+  (demande Eric) : `gimic_figure(bass, chord, bar_beats, variant, binaire)` —
+  les positions restent en fractions de mesure, mais en **ternaire**
+  (`binaire = false`) leurs contretemps sont **swingués** sur le 3ᵉ triolet
+  (`swing_pos`) ; en **binaire**, croches droites. Le **RIFF** applique la même
+  règle à sa 2ᵉ croche de chaque temps (`swing(0.5, binaire)`). Cellules,
+  hauteurs et variantes par mesure inchangées. Tests : +1 (295 au total,
+  `gimic_et_riff_respectent_le_groove`).
+
 - **v2.18.3 (18/09/2026)** — 🎹 **VOICING REGROUPÉ des accords plaqués** (demande
   Eric) : les notes d'un accord plaqué (Lead/pompe, Nappes/comping, Accent,
   appuis, Stab) restent GROUPÉES dans le registre médian — fondamentale dans la
