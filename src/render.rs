@@ -401,15 +401,83 @@ pub fn diatonic_extension(chord: &[u8], root: u8, key: Option<Tonality>) -> Opti
     None
 }
 
-/// VOICING d'un accord pour les instruments d'HARMONIE : l'accord seul
-/// (approche standard) ou l'accord enrichi de son extension diatonique
-/// (option 9e/6e active ET tonalité connue). `root` = la FONDAMENTALE jouée
-/// (notes[0]) : l'extension en est un degré, même si le voicing ne la contient
-/// pas (les instruments d'accord ne jouent que les chord tones).
+/// REGISTRE CIBLE des accords PLAQUÉS (demande Eric 18/09/2026) : la
+/// fondamentale du voicing est posée dans une FENÊTRE D'UNE OCTAVE —
+/// `[G3 … F#4]` (55..66) — donc une seule octave possible par fondamentale,
+/// et l'ambitus du voicing reste borné au-dessus (≤ 9e M, soit MIDI ≤ 80).
+/// « les notes pour constituer l'accord doivent rester regroupées dans un
+/// intervalle ni trop bas comme le CM7 (C, E, G, B) ni trop haut comme
+/// l'accord B13 (B, D#, F#, A, C#, G#) ».
+pub const VOICING_ROOT_LOW: u8 = 55; // G3 — note la plus grave du voicing
+/// Ambitus MAXIMAL conservé tel quel : 9e M (14 demi-tons). Les accords de
+/// 9e gardent leur position classique (fondamentale en bas, 9e au sommet) ;
+/// au-delà (11e +17, 13e +21…) le voicing est RE-EMPILÉ en position serrée.
+pub const VOICING_AMBITUS_MAX: i32 = 14;
+
+/// VOICING « REGROUPÉ » d'un accord plaqué — recalculé à CHAQUE accord.
+///
+/// 1. **Empilement par degrés** (l'ordre de la notation : fondamentale,
+///    tierce, quinte, septième, 9e, 13e…), chaque note à la plus petite
+///    hauteur ≥ la précédente de la bonne classe de hauteur — c'est la
+///    position classique, conservée quand son ambitus tient dans
+///    `VOICING_AMBITUS_MAX` (CM7 = C-E-G-B, m9 = D-F-A-C-E…).
+/// 2. **Re-empilement COMPACT** au-delà (renversement) : les classes de
+///    hauteur sont resserrées au-dessus de la fondamentale (B13 →
+///    B-C#-D#-F#-G#-A, soit un ambitus de 10 au lieu de 21) ; l'ORDRE de
+///    l'accord est restauré dans le résultat (les figures qui s'appuient
+///    dessus — GIMIC — gardent leur sémantique de degrés).
+/// 3. **Translation d'octave** : la fondamentale est posée dans
+///    `[VOICING_ROOT_LOW … +11]` (G3…F#4), donc le voicing reste dans le
+///    registre MÉDIAN — ni écrasé dans le grave, ni étalé dans l'aigu.
+///
+/// La basse n'est JAMAIS concernée (elle est jouée séparément, notes[0]).
+pub fn voicing_regroupe(chord: &[u8]) -> Vec<u8> {
+    if chord.is_empty() {
+        return Vec::new();
+    }
+    let root = (chord[0] % 12) as i32;
+    // 1) Empilement par degrés (décalages en demi-tons au-dessus du grave).
+    let mut offs: Vec<i32> = Vec::with_capacity(chord.len());
+    let mut prev = -1i32;
+    for &n in chord {
+        let pc = (n % 12) as i32;
+        let mut d = (pc - root).rem_euclid(12);
+        while d <= prev {
+            d += 12;
+        }
+        offs.push(d);
+        prev = d;
+    }
+    // 2) Ambitus trop large → re-empilement COMPACT (position serrée).
+    if prev > VOICING_AMBITUS_MAX {
+        let mut used: Vec<i32> = Vec::new();
+        offs = chord
+            .iter()
+            .map(|&n| {
+                let mut d = ((n % 12) as i32 - root).rem_euclid(12);
+                while used.contains(&d) {
+                    d += 12; // doublon de classe de hauteur (rare) : une 8ve au-dessus
+                }
+                used.push(d);
+                d
+            })
+            .collect();
+    }
+    // 3) Translation d'octave : fondamentale dans [VOICING_ROOT_LOW, +11].
+    let base = VOICING_ROOT_LOW as i32 + (root - VOICING_ROOT_LOW as i32).rem_euclid(12);
+    offs.iter().map(|d| (base + d).clamp(0, 127) as u8).collect()
+}
+
+/// VOICING d'un accord pour les instruments d'HARMONIE : l'accord REGROUPÉ
+/// dans le registre médian (voir `voicing_regroupe`), enrichi ou non de son
+/// extension diatonique (option 9e/6e active ET tonalité connue). `root` = la
+/// FONDAMENTALE jouée (notes[0]) : l'extension en est un degré, même si le
+/// voicing ne la contient pas (les instruments d'accord ne jouent que les
+/// chord tones).
 pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bool) -> Vec<u8> {
-    let mut v = chord.to_vec();
+    let mut v = voicing_regroupe(chord);
     if ext_on {
-        if let Some(ext) = diatonic_extension(chord, root, key) {
+        if let Some(ext) = diatonic_extension(&v, root, key) {
             v.push(ext);
         }
     }
@@ -1593,6 +1661,12 @@ pub fn generate_notes(
         // mesure (modulations comprises). La mélodie, la basse, la pompe et
         // les drums ne sont jamais concernés.
         let harm_voicing: Vec<u8> = harmony_voicing(chord, bass_note, keymap.at(mes_cour), cfg.diatonic_ext);
+        // VOIX DU LEAD (pompe/plaqué par style) : c'est aussi un ACCORD
+        // PLAQUÉ → même voicing REGROUPÉ, sauf le skank REGGAE qui garde son
+        // registre grave historique (transposé −12 pour descendre près de la
+        // basse, R.json — référence validée).
+        let voicing: Vec<u8> = voicing_regroupe(chord);
+        let lead_voicing: &[u8] = if cfg.pattern == "reggae" { chord } else { &voicing };
 
         // ── Lead — pompe skank : staccato sur contretemps ──
         // Start = beat + 0.5 (contretemps 8ème), durée 0.25 (1/16 staccato).
@@ -1612,7 +1686,7 @@ pub fn generate_notes(
             // restent telles quelles. Les autres styles gardent l'octave.
             let lead_pitch = |n: u8| if reggae_pompe && n >= 33 { n - 12 } else { n };
             if short_chord {
-                for &n in chord {
+                for &n in lead_voicing {
                     out.push(CustomNote {
                         channel: CH_LEAD, start_time: abs_beats, pitch: lead_pitch(n),
                         // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16
@@ -1660,7 +1734,7 @@ pub fn generate_notes(
                         let start = abs_beats + b as f64 + off;
                         let d = dur.min(bc - b as f64 - off).max(0.0);
                         if d <= 0.0 { continue; }
-                        for &n in chord {
+                        for &n in lead_voicing {
                             out.push(CustomNote {
                                 channel: CH_LEAD, start_time: start, pitch: lead_pitch(n),
                                 duration: d, velocity: lv,
@@ -3929,13 +4003,33 @@ mod tests_courtes {
         let out = generate_notes(&notes_arrays, &beats, &cfg);
         let nappes: Vec<_> = out.iter().filter(|n| n.channel == CH_STR).collect();
         assert!(!nappes.is_empty());
-        // Dernier accord (44.0-48.0) : pas d'accord suivant → exempté.
+        // Les chord tones joués sont les voicings REGROUPÉS (registre médian).
+        // ⚠️ Les deux voicings peuvent PARTAGER des hauteurs (C4 dans Cmaj et
+        // Gmaj/B) : la reconnaissance se fait sur l'ENSEMBLE des hauteurs du
+        // plaqué (notes simultanées), pas note à note.
+        let mut cmaj = voicing_regroupe(&[60, 64, 67]);
+        let mut gmaj = voicing_regroupe(&[44, 48, 51]);
+        cmaj.sort_unstable();
+        gmaj.sort_unstable();
+        // Regrouper les notes simultanées en ACCORDS (clé = position exacte).
+        let mut groupes: Vec<(f64, Vec<u8>)> = Vec::new();
         for n in nappes.iter().filter(|n| n.start_time < 44.0) {
-            let mesure = (n.start_time / 4.0).floor() as usize;
-            let pos = n.start_time % 4.0;
-            let accord_m: &[u8] = if mesure % 2 == 0 { &[60, 64, 67] } else { &[44, 48, 51] };
-            let accord_m1: &[u8] = if (mesure + 1) % 2 == 0 { &[60, 64, 67] } else { &[44, 48, 51] };
-            if accord_m.contains(&n.pitch) {
+            match groupes.iter_mut().find(|(k, _)| (k - n.start_time).abs() < 1e-9) {
+                Some((_, ps)) => ps.push(n.pitch),
+                None => groupes.push((n.start_time, vec![n.pitch])),
+            }
+        }
+        // Dernier accord (44.0-48.0) : pas d'accord suivant → exempté.
+        for (start, mut pitches) in groupes {
+            let mesure = (start / 4.0).floor() as usize;
+            let pos = start % 4.0;
+            pitches.sort_unstable();
+            let (attendu, suivant) = if mesure % 2 == 0 {
+                (&cmaj, &gmaj)
+            } else {
+                (&gmaj, &cmaj)
+            };
+            if &pitches == attendu {
                 // Plaqué normal de cette mesure : pas de 2e partie avant
                 // un changement d'accord.
                 assert!(pos < 2.0,
@@ -3943,7 +4037,7 @@ mod tests_courtes {
             } else {
                 // Pickup : joue l'accord de la mesure suivante, placé 1
                 // triolet de croche avant son temps 1.
-                assert!(accord_m1.contains(&n.pitch), "pickup : pitch inattendu {}", n.pitch);
+                assert_eq!(&pitches, suivant, "accord inattendu au plaqué {start}");
                 assert!((pos - (3.0 + 2.0 / 3.0)).abs() < 1e-6,
                     "pickup à 1 triolet avant le temps 1 (pos {pos})");
             }
@@ -4539,6 +4633,39 @@ mod tests_courtes {
         }
     }
 
+    /// ACCORDS PLAQUÉS : le LEAD aussi joue le voicing REGROUPÉ (registre
+    /// médian) dans tous les styles — sauf le skank REGGAE, qui garde son
+    /// registre grave historique (transposé −12, R.json).
+    #[test]
+    fn lead_voicing_regroupe_sauf_reggae() {
+        let beats = vec![4.0, 4.0];
+        // CM7 plaqué au grave (basse C2 + C3-E3-G3-B3 = 48-59).
+        let notes_arrays = vec![vec![36, 48, 52, 55, 59]; 2];
+        let attendu = voicing_regroupe(&[48, 52, 55, 59]); // C4-E4-G4-B4
+        let rock = generate_notes(&notes_arrays, &beats, &cfg_test());
+        let pitches: Vec<u8> = rock.iter()
+            .filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect();
+        assert!(!pitches.is_empty(), "la pompe lead doit jouer");
+        assert!(pitches.iter().all(|p| attendu.contains(p)),
+            "lead regroupé ({:?}) attendu dans {attendu:?}", pitches);
+        // REGGAE : le skank garde le registre grave (voicing brut − 12).
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        let reggae = generate_notes(&notes_arrays, &beats, &cfg);
+        let pr: Vec<u8> = reggae.iter()
+            .filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect();
+        assert!(!pr.is_empty());
+        assert!(pr.iter().all(|p| *p < VOICING_ROOT_LOW), "skank reggae grave : {pr:?}");
+        // B13 étalé (13e à G#5 = 80) : le lead reste dans le registre borné.
+        let b13 = vec![vec![35, 59, 63, 66, 69, 73, 80]; 2];
+        let out = generate_notes(&b13, &beats, &cfg_test());
+        let p13: Vec<u8> = out.iter()
+            .filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect();
+        assert!(!p13.is_empty());
+        assert!(p13.iter().all(|p| *p <= VOICING_ROOT_LOW + 11 + VOICING_AMBITUS_MAX as u8),
+            "lead B13 hors registre : {p13:?}");
+    }
+
     /// Basse REGGAE v2 : les NOTES viennent de la ligne de walking (accord
     /// complet + approches), jouées selon le RYTHME extrait de R.json — temps
     /// 3 (drop) toujours joué, positions en triolets, rythme qui VARIE d'une
@@ -5031,6 +5158,79 @@ mod tests_courtes {
         assert_eq!(harmony_voicing(&[60, 64, 67], 60, c_maj, true), vec![60, 64, 67, 74]);
         // Option active mais tonalité inconnue → aucun enrichissement.
         assert_eq!(harmony_voicing(&[60, 64, 67], 60, None, true), vec![60, 64, 67]);
+    }
+
+    /// VOICING « REGROUPÉ » (demande Eric 18/09/2026) : les notes des accords
+    /// plaqués restent dans un registre MÉDIAN — ni écrasées dans le grave
+    /// (CM7 = C E G B), ni étalées vers l'aigu (B13 → 13e à G#5).
+    #[test]
+    fn voicing_regroupe_registre_median() {
+        // CM7 plaqué une octave trop bas (C3-E3-G3-B3, MIDI 48-59) → remonté
+        // dans la fenêtre : C4-E4-G4-B4.
+        assert_eq!(voicing_regroupe(&[48, 52, 55, 59]), vec![60, 64, 67, 71]);
+        // B13 : empilement d'origine = B3 → G#5 (ambitus 21, « trop haut ») →
+        // RE-EMPILEMENT COMPACT (ambitus 10) ; l'ordre des degrés de l'accord
+        // est conservé dans le retour (GIMIC s'appuie dessus).
+        assert_eq!(
+            voicing_regroupe(&[59, 63, 66, 69, 73, 80]),
+            vec![59, 63, 66, 69, 61, 68]
+        );
+        // Accords de 9e : l'ambitus de 14 (9e M) est CONSERVÉ (position
+        // classique fondamentale en bas, 9e au sommet).
+        assert_eq!(voicing_regroupe(&[50, 53, 57, 60, 64]), vec![62, 65, 69, 72, 76]);
+        // La fondamentale est toujours dans [G3..F#4] et le voicing borné.
+        for root in 0..12u8 {
+            for chord in [
+                vec![root + 36],
+                vec![root + 36, root + 40, root + 43],
+                vec![root + 36, root + 40, root + 43, root + 47],
+                vec![root + 36, root + 40, root + 43, root + 47, root + 50, root + 57],
+            ] {
+                let v = voicing_regroupe(&chord);
+                assert_eq!(v.len(), chord.len(), "aucune note perdue ni ajoutée");
+                assert_eq!(v[0] % 12, root % 12, "le 1er degré reste la fondamentale");
+                assert!(
+                    v[0] >= VOICING_ROOT_LOW && v[0] <= VOICING_ROOT_LOW + 11,
+                    "fondamentale dans la fenêtre médiane : {v:?}"
+                );
+                let span = *v.iter().max().unwrap() - *v.iter().min().unwrap();
+                assert!(span <= VOICING_AMBITUS_MAX as u8, "ambitus borné : {v:?}");
+                assert!(*v.iter().max().unwrap() <= VOICING_ROOT_LOW + 11 + VOICING_AMBITUS_MAX as u8);
+            }
+        }
+    }
+
+    /// INTÉGRATION : la suite d'accords de la demande (CM7 Dm9 Em7 FM7 G7 Am9
+    /// B13 CM7) donne des plaqués d'harmonie (comping/nappes + Accent) tous
+    /// dans le registre médian — plus de B13 étalé sur presque deux octaves.
+    #[test]
+    fn voicing_regroupe_suite_accords_registre_median() {
+        let mut cfg = cfg_test();
+        for t in &mut cfg.tracks {
+            if t.channel == CH_STR { t.program = 0; } // piano GM (comping)
+        }
+        // Accords tels que le frontend les envoie (basse octave 2 = 36+pc,
+        // chord tones empilés à partir de la fondamentale).
+        let notes_arrays = vec![
+            vec![36, 48, 52, 55, 59],        // CM7
+            vec![38, 50, 53, 57, 60, 64],    // Dm9
+            vec![40, 52, 55, 59, 62],        // Em7
+            vec![41, 53, 57, 60, 64],        // FM7
+            vec![43, 55, 59, 62, 65],        // G7
+            vec![45, 57, 60, 64, 67, 71],    // Am9
+            vec![35, 59, 63, 66, 69, 73, 80], // B13 (13e à G#5 dans l'ancien voicing)
+            vec![36, 48, 52, 55, 59],        // CM7
+        ];
+        let beats = vec![4.0; 8];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        for n in out.iter().filter(|n| n.channel == CH_STR || n.channel == CH_ACC) {
+            assert!(
+                n.pitch >= VOICING_ROOT_LOW && n.pitch <= VOICING_ROOT_LOW + 11 + VOICING_AMBITUS_MAX as u8,
+                "harmonie hors du registre médian : pitch {} ({:?})",
+                n.pitch,
+                n
+            );
+        }
     }
 
     /// INTÉGRATION : l'option fait bien varier les instruments d'HARMONIE

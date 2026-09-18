@@ -226,6 +226,18 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.18.3 (18/09/2026)** — 🎹 **VOICING REGROUPÉ des accords plaqués** (demande
+  Eric) : les notes d'un accord plaqué (Lead/pompe, Nappes/comping, Accent,
+  appuis, Stab) restent GROUPÉES dans le registre médian — fondamentale dans la
+  fenêtre `[G3 … F#4]` (MIDI 55-66, une seule octave possible par fondamentale),
+  ambitus borné à une 9e M (14 demi-tons). Empilement par DEGRÉS conservé tant
+  que l'ambitus tient (CM7 = C-E-G-B, m9 = D-F-A-C-E), sinon **re-empilement
+  COMPACT** (renversement : le B13 passe d'un ambitus de 21 — 13e à G#5 — à 10 :
+  B-C#-D#-F#-G#-A). Calculé à CHAQUE accord (`render::voicing_regroupe`),
+  l'ordre des degrés est préservé dans la sortie (GIMIC garde sa sémantique) ;
+  la basse n'est jamais concernée, le skank REGGAE garde son registre grave
+  historique (−12). Tests : +3 (294 au total).
+
 - **v2.16.0 (15/09/2026)** — 🎼 **TONALITÉ → GÉNÉRATEUR** (assistant d'harmonie,
   Eric 15/09/2026) : nouveau champ `tonality` (`{ tonic: 0-11, minor }`) dans
   `PlayReq` → `RenderCfg.tonality` (`None` = comportement historique, aucune
