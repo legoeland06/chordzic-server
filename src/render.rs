@@ -1423,78 +1423,71 @@ pub fn gimic_cell(seed: u64, mes_abs: u32, variety: u32) -> u8 {
     (mix64(seed ^ (mes_abs as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)) % n) as u8
 }
 
-/// Motifs de RIFF — indices dans les notes de l'accord, joués en croches
-/// (relancés toutes les 2 croches). La VARIANTE est tirée par MESURE (seed)
-/// → le riff vit au lieu de répéter éternellement le même dessin.
-/// (Demande Eric 14/09 : « il manque des variantes de RIFF ».)
-fn riff_cell(seed: u64, mes_abs: u32, variety: u32) -> &'static [usize] {
-    const CELLS: [&[usize]; 8] = [
-        &[0, 1, 2, 1], // référence : montée/descente
-        &[0, 1, 2, 0], // retombe sur la fondamentale
-        &[0, 2, 1, 2], // saute la seconde note
-        &[0, 1, 0, 1], // pédale fondamentale/seconde
-        &[0, 1, 2, 3], // ascendant (4 notes si l'accord en a 4)
-        &[2, 1, 0, 1], // descendant
-        &[1, 2, 1, 2], // évite la fondamentale
-        &[0, 2, 0, 1], // balancement 1-3
-    ];
-    let n = CELLS.len() as u64;
-    let v = (variety.clamp(1, n as u32)) as u64;
-    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-    CELLS[(h % v) as usize]
+/// Motifs de RIFF — REMPLACÉS par la banque de PHRASES du module `riff`
+/// (demande Eric 18/09/2026 : « enrichir les phrases de RIFF ») :
+/// `crate::riff::PHRASES` (arpèges, pédales, syncopes, question-réponse,
+/// montées, allégées, doubles-croches, triolets — 1, 2 ou 4 mesures) et
+/// `crate::riff::pick` / `crate::riff::expand` pour le tirage et l'écriture.
+
+/// CAPACITÉ d'une phrase RIFF DÉMARRANT à l'entrée `ci` : 4, 2 ou 1 mesures.
+/// Une phrase de N mesures exige N entrées existantes, chacune commençant sur
+/// un temps 1 (alignement des mesures), avec l'annotation RIFF active et non
+/// coupée (BREAK / TACET / DRUMS ONLY…) sur toute la plage.
+fn riff_caps(
+    notes_arrays: &[Vec<u8>],
+    starts: &[f64],
+    cfg: &RenderCfg,
+    bpb: f64,
+    ci: usize,
+) -> usize {
+    for n in [4usize, 2, 1] {
+        if ci + n > notes_arrays.len() || starts.len() < ci + n {
+            continue;
+        }
+        let ok = (0..n).all(|k| {
+            let s = starts[ci + k];
+            let m = (s / bpb).floor() as u32;
+            if (s - m as f64 * bpb).abs() > 1e-9 {
+                return false; // ne démarre pas sur un temps 1
+            }
+            let f = cfg.struct_flags(m, bpb);
+            f.riff && !f.melodic_muted()
+        });
+        if ok {
+            return n;
+        }
+    }
+    1
 }
 
-/// Motifs de RIFF selon la TONALITÉ (majeure / mineure) — les index ≥ 4
-/// puisent dans les DEGRÉS DE LA GAMME ajoutés à la réserve de notes
-/// (`riff_pool`) : le riff chante, il ne se limite plus aux notes de l'accord.
-/// `None` = réserve = notes de l'accord → table historique (aucune régression).
-fn riff_cell_ton(seed: u64, mes_abs: u32, variety: u32, ton: Option<Tonality>) -> &'static [usize] {
-    const MAJOR: [&[usize]; 8] = [
-        &[0, 1, 2, 1], // référence (notes de l'accord)
-        &[0, 2, 4, 2], // ajoute un degré de la gamme
-        &[0, 4, 5, 4], // mélodique, reste dans la gamme
-        &[2, 3, 4, 2],
-        &[0, 1, 2, 3],
-        &[3, 2, 1, 0],
-        &[0, 4, 2, 1],
-        &[4, 5, 4, 2],
-    ];
-    const MINOR: [&[usize]; 8] = [
-        &[0, 1, 2, 1],
-        &[0, 1, 3, 2], // tierce mineure → quinte
-        &[0, 5, 4, 2], // retombe dans la gamme
-        &[0, 2, 1, 0],
-        &[2, 1, 0, 1],
-        &[4, 3, 2, 1],
-        &[0, 1, 2, 4],
-        &[5, 4, 2, 0],
-    ];
-    let cells: &[&[usize]; 8] = match ton {
-        Some(t) if t.minor => &MINOR,
-        Some(_) => &MAJOR,
-        None => return riff_cell(seed, mes_abs, variety),
-    };
-    let n = cells.len() as u64;
-    let v = (variety.clamp(1, n as u32)) as u64;
-    let h = mix64(seed ^ ((mes_abs as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)));
-    cells[(h % v) as usize]
+/// Vrai si la mesure `end_m` est une FRONTIÈRE du RIFF : la plage RIFF
+/// s'arrête là, une section commence, ou le générateur-hôte termine sa phrase
+/// musicale à la mesure précédente → on y préfère une phrase de MONTÉE.
+fn riff_final_boundary(cfg: &RenderCfg, host_seed: u64, end_m: u32, bpb: f64) -> bool {
+    let after = cfg.struct_flags(end_m, bpb);
+    let last = crate::host::host_events_v(host_seed, end_m.saturating_sub(1), &cfg.reggae);
+    !after.riff || after.section_start || last.phrase_end
 }
 
-/// Réserve de notes du RIFF : les notes de l'ACCORD, plus — tonalité connue —
-/// les DEGRÉS DE LA GAMME dans le registre de l'accord (octave et octave
-/// supérieure), triés du grave à l'aigu. Le motif peut donc sortir des notes
-/// de l'accord sans jamais quitter la tonalité.
+/// RÉSERVE de notes du RIFF : le **voicing REGROUPÉ** de l'accord (le MÊME
+/// registre médian que la pompe — cohérence demandée par Eric) plus, tonalité
+/// connue, les **degrés de la gamme** sur deux octaves à partir de sa note la
+/// plus grave. Triée du grave à l'aigu → les indices des phrases
+/// (`riff::PHRASES`) sont des positions dans cette réserve :
+/// `0 = fondamentale · 1 = 2de · 2 = 3ce · 3 = 4te · 4 = 5te · 5 = 6te ·
+/// 6 = 7e · 7 = fondamentale à l'octave`, etc.
 pub fn riff_pool(chord: &[u8], ton: Option<Tonality>) -> Vec<u8> {
-    let mut pool: Vec<u8> = chord.to_vec();
+    let mut pool = voicing_regroupe(chord);
     pool.sort_unstable();
     pool.dedup();
     if let Some(t) = ton {
-        let lo = pool.first().copied().unwrap_or(60);
-        let base_oct = (lo / 12) * 12;
-        for oct in 0..=1u8 {
-            for pc in t.scale_pcs() {
-                let p = base_oct + oct * 12 + pc;
-                if p > 24 && p < 108 {
+        let mask = t.scale_mask();
+        if let Some(&base) = pool.first() {
+            // Degrés de la gamme À PARTIR de la fondamentale du voicing
+            // (deux octaves) : l'indice reste un degré, quel que soit l'accord.
+            for d in 0..24u8 {
+                let p = base + d;
+                if p < 108 && mask[(p % 12) as usize] {
                     pool.push(p);
                 }
             }
@@ -1625,6 +1618,20 @@ pub fn generate_notes(
     // BREAK. Détection par SECTION (balises) avec la tonalité globale en
     // repli (assistant d'harmonie, sinon détection interne).
     let keymap = KeyMap::build(notes_arrays, beats, cfg, beats_per_bar as f64);
+    // Débuts ABSOLUS (en temps) de chaque accord — sert au RIFF (phrases de 1,
+    // 2 ou 4 mesures : alignement sur les temps 1) et aux approches.
+    let chord_starts: Vec<f64> = {
+        let mut v = Vec::with_capacity(beats.len());
+        let mut acc = 0.0;
+        for b in beats {
+            v.push(acc);
+            acc += *b;
+        }
+        v
+    };
+    // Première entrée NON couverte par une phrase de RIFF déjà émise (une
+    // phrase de N mesures ne s'écrit qu'UNE fois, à son premier pas).
+    let mut riff_free: usize = 0;
 
     for (ci, notes) in notes_arrays.iter().enumerate() {
         // Nombre de temps que dure cet accord (4.0 = mesure complète)
@@ -1763,30 +1770,120 @@ pub fn generate_notes(
             }
         }
 
-        // ── RIFF (annotation `<RIFF> … </RIFF>` ou `** RIFF`) — motif répété
-        // au LEAD : les notes de l'accord jouées en croches, relancées à
-        // chaque temps. Le MOTIF est tiré PAR MESURE (plusieurs variantes :
-        // montée/descente, pédale, ascendant, descendant…). Remplace la pompe.
-        if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord {
+        // ── RIFF (annotation `<RIFF> … </RIFF>` ou `** RIFF`) — PHRASE de
+        // LEAD tirée dans la banque `riff.rs` (arpèges, pédales, syncopes,
+        // question-réponse, montées, allégées, doubles-croches, triolets…).
+        // Le MOTIF dure 1, 2 ou 4 mesures (tirage PAR PHRASE, plus par
+        // mesure) ; FILL/respiration → phrase ALLÉGÉE, fin de phrase / de
+        // plage / veille de section → MONTÉE (crescendo), et quand il reste
+        // un demi-temps libre avant l'accord suivant : APPROCHE diatonique
+        // (chromatique si la tonalité est inconnue). Remplace la pompe.
+        if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord
+            && ci >= riff_free
+        {
+            let caps = riff_caps(notes_arrays, &chord_starts, cfg, beats_per_bar as f64, ci);
+            // Réserve PAR MESURE de la CAPACITÉ : chaque mesure porte SON
+            // accord (voicing regroupé) + les degrés de SA tonalité
+            // (modulations). La phrase puisera mesure par mesure.
+            let pools: Vec<Vec<u8>> = (0..caps)
+                .map(|k| {
+                    let m = mes_cour + k as u32;
+                    let ch: &[u8] = notes_arrays
+                        .get(ci + k)
+                        .filter(|n| n.len() > 1)
+                        .map(|n| &n[1..])
+                        .unwrap_or(&[]);
+                    riff_pool(ch, keymap.at(m))
+                })
+                .collect();
+            // Réserve COMMUNE (borne basse/aiguë + indices disponibles) :
+            // l'indice d'un pas doit exister dans la mesure o\u00f9 il tombe.
+            let pool_min = pools.iter().map(|p| p.len()).min().unwrap_or(0);
+            let pool_lo = pools.iter().filter_map(|p| p.first().copied()).min().unwrap_or(60);
+            let pool_hi = pools.iter().filter_map(|p| p.last().copied()).max().unwrap_or(60);
+            // Générateur-HÔTE (comme le piano) : le lead respire pendant un
+            // fill/breath et monte en fin de phrase.
+            let host_ev = crate::host::host_events_v(host_seed, mes_cour, &cfg.reggae);
+            let simple = host_ev.fill || host_ev.breath || sf.build;
+            let base_ctx = crate::riff::RiffCtx {
+                binaire,
+                bars: caps as u8,
+                pool_len: pool_min,
+                pool_lo,
+                pool_hi,
+                simple,
+                final_bar: false,
+                variety: cfg.reggae.riff_variety,
+                seed: host_seed,
+                phrase_idx: (abs_beats / beats_per_bar as f64).floor() as u32,
+            };
+            let (mut phrase, mut oct) = crate::riff::pick(&base_ctx);
+            // FIN de phrase : la phrase tombe sur la fin de la plage RIFF, une
+            // veille de section ou une fin de phrase du générateur-hôte → on
+            // préfère une MONTÉE (crescendo), à longueur identique.
+            if !simple && riff_final_boundary(cfg, host_seed, mes_cour + phrase.bars as u32, beats_per_bar as f64) {
+                let (p2, o2) = crate::riff::pick(&crate::riff::RiffCtx {
+                    final_bar: true,
+                    bars: phrase.bars,
+                    ..base_ctx
+                });
+                phrase = p2;
+                oct = o2;
+            }
+            // Durée RÉELLE de la phrase (sa longueur, pas la capacité).
+            let phrase_bars = phrase.bars as usize;
+            let span_beats: f64 = (0..phrase_bars)
+                .map(|k| beats.get(ci + k).copied().unwrap_or(0.0))
+                .sum();
             let lv = sc(lead_vol, 127);
-            // RIFF : la TONALITÉ de la mesure (modulations comprises) enrichit
-            // la réserve de notes (accord + degrés de la gamme).
-            let ton = keymap.at(mes_cour);
-            let cell = riff_cell_ton(host_seed, mes_cour, cfg.reggae.riff_variety, ton);
-            let pool = riff_pool(&chord, ton);
-            for b in 0..nq {
-                for k in 0..2 {
-                    let step = (b as usize) * 2 + k;
-                    let idx = cell[step % cell.len()] % pool.len();
-                    // GROOVE du contexte : le riff est écrit en CROCHES — en
-                    // ternaire la 2e croche de chaque temps est SWINGUÉE sur
-                    // le 3e triolet (comme la pompe lead et les ghost notes) ;
-                    // en binaire, croches droites.
-                    let off = if k == 0 { 0.0 } else { swing(0.5, binaire) };
+            // Les pas sont répartis sur les mesures : chacun puise dans la
+            // réserve de SA mesure (la phrase se transpose sur les accords).
+            let mut last_off = -1.0f64;
+            for (mes_k, pool) in pools.iter().enumerate() {
+                let m0 = mes_k as f64 * beats_per_bar as f64;
+                let m1 = m0 + beats.get(ci + mes_k).copied().unwrap_or(beats_per_bar as f64);
+                for (off, pitch, vel, dur) in
+                    crate::riff::expand(phrase, pool, oct, lv, binaire, span_beats)
+                {
+                    if off < m0 - 1e-9 || off >= m1 - 1e-9 {
+                        continue; // pas hors de CETTE mesure (autre réserve)
+                    }
+                    last_off = last_off.max(off);
                     out.push(CustomNote {
-                        channel: CH_LEAD,
-                        start_time: abs_beats + b as f64 + off,
-                        pitch: pool[idx], duration: 0.25, velocity: lv,
+                        channel: CH_LEAD, start_time: abs_beats + off,
+                        pitch, duration: dur.min((m1 - off).max(0.03125)), velocity: vel,
+                    });
+                }
+            }
+            // La phrase couvre `phrase.bars` mesures : la suite attend.
+            riff_free = ci + phrase.bars.max(1) as usize;
+            // APPROCHE du dernier demi-temps vers l'accord SUIVANT — quand il
+            // change (ou en montée finale) et si la place est libre (aucun pas
+            // de la phrase sur ce demi-temps). La cible = la FONDAMENTALE du
+            // voicing de l'accord suivant (même registre que le riff), et la
+            // note = le degré diatonique juste en dessous (demi-ton si la
+            // tonalité est inconnue) : elle AMÈNE l'accord suivant.
+            let next_ci = ci + phrase.bars.max(1) as usize;
+            let next: Option<&Vec<u8>> = notes_arrays.get(next_ci).filter(|n| !n.is_empty());
+            let same = notes_arrays.get(next_ci) == notes_arrays.get(ci);
+            if let Some(nx) = next {
+                if (!same || phrase.kind == crate::riff::RiffKind::Montee)
+                    && span_beats - last_off > 0.5 + 1e-9
+                {
+                    let m_next = mes_cour + phrase_bars as u32;
+                    let ton_next = keymap.at(m_next);
+                    let next_chord: &[u8] = if nx.len() > 1 { &nx[1..] } else { &[] };
+                    let target = riff_pool(next_chord, ton_next)
+                        .first()
+                        .copied()
+                        .unwrap_or(60);
+                    let p = ton_next
+                        .and_then(|t| t.step_below(target))
+                        .unwrap_or_else(|| target.saturating_sub(1));
+                    out.push(CustomNote {
+                        channel: CH_LEAD, start_time: abs_beats + span_beats - 0.5,
+                        pitch: p, duration: 0.5,
+                        velocity: (lv as i16 + 6).clamp(1, 127) as u8,
                     });
                 }
             }
@@ -4560,7 +4657,8 @@ mod tests_courtes {
         approx(&gim("binaire"), &[5.0, 5.5, 6.5, 7.0], "GIMIC binaire (croches)");
         approx(&gim("ternaire"), &[5.0, 5.0 + 2.0 / 3.0, 6.0 + 2.0 / 3.0, 7.0],
                "GIMIC ternaire (contretemps sur le 3e triolet)");
-        // RIFF (canal Lead) — mesure 2 : les croches du motif suivent le groove.
+        // RIFF (canal Lead) — mesure 2 : toutes les attaques tombent sur la
+        // GRILLE du groove (croches en binaire, tiers de temps en ternaire).
         let riff = |groove: &str| -> Vec<f64> {
             let out = generate_notes(&notes_arrays, &beats, &mk(groove, "RIFF"));
             let mut v: Vec<f64> = out.iter()
@@ -4570,10 +4668,22 @@ mod tests_courtes {
             v.dedup();
             v
         };
-        approx(&riff("binaire"), &[4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5], "RIFF binaire");
-        approx(&riff("ternaire"),
-               &[4.0, 4.0 + 2.0 / 3.0, 5.0, 5.0 + 2.0 / 3.0, 6.0, 6.0 + 2.0 / 3.0, 7.0, 7.0 + 2.0 / 3.0],
-               "RIFF ternaire (2e croche swinguée)");
+        let sur_grille = |v: &[f64], pas: f64, msg: &str| {
+            for x in v {
+                let q = x / pas;
+                assert!((q - q.round()).abs() < 1e-3, "{msg} : {x} hors grille ({v:?})");
+            }
+        };
+        let rb = riff("binaire");
+        let rt = riff("ternaire");
+        assert!(!rb.is_empty() && !rt.is_empty(), "le riff doit jouer");
+        sur_grille(&rb, 0.25, "riff binaire (doubles-croches)");
+        sur_grille(&rt, 1.0 / 3.0, "riff ternaire (triolets/croches swinguées)");
+        for x in &rt {
+            let f = x - x.floor();
+            assert!(f.abs() < 1e-3 || (f - 1.0 / 3.0).abs() < 1e-3 || (f - 2.0 / 3.0).abs() < 1e-3,
+                "riff ternaire : {x} hors des temps/tierces de temps");
+        }
     }
 
     /// STRUCTURE — drapeaux par mesure (balises + annotations).
@@ -5616,21 +5726,183 @@ mod tests_triolets {
         }
     }
 
-    /// RIFF : plusieurs VARIANTES de motif, tirées par mesure/seed.
+    /// Le RIFF VIT : d'une mesure (ou d'une phrase) à l'autre, le motif tiré
+    /// dans la banque change (demande Eric 14/09, étendue le 18/09).
     #[test]
     fn riff_variantes_par_seed() {
         use std::collections::HashSet;
-        let mut seen: HashSet<&'static [usize]> = HashSet::new();
-        for s in 0..16u64 {
-            seen.insert(riff_cell(s, 3, 8));
+        let notes = vec![vec![48u8, 52, 55, 59]; 16];
+        let beats = vec![4.0; 16];
+        let mut cfg = cfg_tt();
+        cfg.reggae.riff_variety = 8;
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(64.0), ..Default::default() }];
+        let out = generate_notes(&notes, &beats, &cfg);
+        // Motif = suite (offset, pitch) de chaque mesure.
+        let mut motifs: HashSet<Vec<(i64, u8)>> = HashSet::new();
+        for m in 0..16usize {
+            let b0 = m as f64 * 4.0;
+            let mut v: Vec<(i64, u8)> = out.iter()
+                .filter(|n| n.channel == CH_LEAD && n.start_time >= b0 && n.start_time < b0 + 4.0)
+                .map(|n| (((n.start_time - b0) * 12.0).round() as i64, n.pitch))
+                .collect();
+            v.sort();
+            motifs.insert(v);
         }
-        assert!(seen.len() >= 4, "le riff doit varier (motifs distincts), obtenu {}", seen.len());
-        // Tous les motifs sont non vides et commencent par 0 ou 1 ou 2.
-        for c in &seen {
-            assert!(!c.is_empty());
-            assert!(c.iter().all(|&i| i < 4));
+        assert!(motifs.len() >= 3, "le riff doit varier au fil des mesures : {motifs:?}");
+    }
+
+    /// A5 — la RÉSERVE du RIFF suit le voicing REGROUPÉ (registre médian,
+    /// le même que la pompe) : plus de riff écrasé dans le grave de l'accord
+    /// brut ; les pas restent dans la réserve (à ±1 octave près).
+    #[test]
+    fn riff_reserve_alignee_sur_le_voicing_regroupe() {
+        let c_maj = Tonality { tonic: 0, minor: false };
+        // Réserve : voicing regroupé (C4-E4-G4-B4 = 60-71) + gamme de Do.
+        let pool = riff_pool(&[48, 52, 55, 59], Some(c_maj));
+        assert_eq!(pool.first(), Some(&60), "la réserve part de la fondamentale regroupée");
+        assert_eq!(pool.iter().filter(|&&p| p == 60).count(), 1, "pas de doublon");
+        assert!(pool.contains(&62) && pool.contains(&64) && pool.contains(&67));
+        // Sans tonalité : uniquement le voicing.
+        assert_eq!(riff_pool(&[48, 52, 55, 59], None), vec![60, 64, 67, 71]);
+        // Rendu : les pas du riff vivent dans cette réserve (± 1 octave).
+        let notes = vec![vec![36u8, 48, 52, 55, 59]; 4];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_tt();
+        cfg.tonality = Some(c_maj);
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(16.0), ..Default::default() }];
+        let out = generate_notes(&notes, &beats, &cfg);
+        let ps: Vec<u8> = out.iter().filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect();
+        assert!(!ps.is_empty(), "le riff doit jouer");
+        for &p in &ps {
+            let p = p as i32;
+            let ok = [0, -12, 12].iter().any(|d| pool.contains(&((p + d).clamp(24, 108) as u8)));
+            assert!(ok, "pitch {p} hors réserve du voicing regroupé : {ps:?}");
         }
     }
+
+    /// A2 — les phrases couvrent PLUSIEURS mesures : sur une plage RIFF de
+    /// 4 mesures à accord constant, une phrase de 2 mesures est écrite une
+    /// seule fois (aucune mesure ne reste vide, pas de redite par mesure).
+    #[test]
+    fn riff_phrase_de_deux_mesures_sur_une_plage() {
+        let notes = vec![vec![48u8, 52, 55, 59]; 4];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_tt();
+        cfg.reggae.riff_variety = 8;
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(16.0), ..Default::default() }];
+        // Capacité de la phrase : 4 mesures possibles sur la plage.
+        let starts: Vec<f64> = vec![0.0, 4.0, 8.0, 12.0];
+        assert_eq!(riff_caps(&notes, &starts, &cfg, 4.0, 0), 4);
+        let out = generate_notes(&notes, &beats, &cfg);
+        // Chaque mesure de la plage reçoit des notes (les phrases s'enchaînent).
+        for m in 0..4usize {
+            let b0 = m as f64 * 4.0;
+            let n = out.iter().filter(|n| n.channel == CH_LEAD
+                && n.start_time >= b0 && n.start_time < b0 + 4.0).count();
+            assert!(n >= 2, "mesure {m} sans riff ({n} notes)");
+        }
+        // Hors de la plage : plus rien.
+        assert!(!out.iter().any(|n| n.channel == CH_LEAD && n.start_time >= 16.0));
+    }
+
+    /// Capacité bornée par la structure : l'annotation doit couvrir TOUTE la
+    /// phrase (et un BREAK coupe la plage).
+    #[test]
+    fn riff_caps_borne_par_annotation_et_break() {
+        let notes = vec![vec![48u8, 52, 55, 59]; 6];
+        let starts: Vec<f64> = (0..6).map(|i| i as f64 * 4.0).collect();
+        let mut cfg = cfg_tt();
+        // Une seule mesure annotée → 1.
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(4.0), ..Default::default() }];
+        assert_eq!(riff_caps(&notes, &starts, &cfg, 4.0, 0), 1);
+        // Plage de 3 mesures → 2 (la plus grande puissance de 2 qui tient).
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(12.0), ..Default::default() }];
+        assert_eq!(riff_caps(&notes, &starts, &cfg, 4.0, 0), 2);
+        // Plage de 4 mesures → 4.
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(16.0), ..Default::default() }];
+        assert_eq!(riff_caps(&notes, &starts, &cfg, 4.0, 0), 4);
+        // Un BREAK sur la 2e mesure coupe la phrase à 1.
+        cfg.structure.push(StructEv { beat: 4.0, mark: Some("BREAK".into()),
+                                       end_beat: Some(8.0), ..Default::default() });
+        assert_eq!(riff_caps(&notes, &starts, &cfg, 4.0, 0), 1);
+    }
+
+    /// A4 — contexte : FILL / BUILD → phrase ALLÉGÉE ; fin de plage (ou fin de
+    /// phrase) → MONTÉE en crescendo.
+    #[test]
+    fn riff_allege_en_build_et_montee_finale() {
+        let notes = vec![vec![48u8, 52, 55, 59]; 2];
+        let beats = vec![4.0; 2];
+        let lead_in = |cfg: &RenderCfg, m: usize| -> Vec<CustomNote> {
+            let b0 = m as f64 * 4.0;
+            generate_notes(&notes, &beats, cfg).into_iter()
+                .filter(|n| n.channel == CH_LEAD && n.start_time >= b0 && n.start_time < b0 + 4.0)
+                .collect()
+        };
+        // BUILD (montée/densification) : le lead s'allège (≤ 4 notes).
+        let mut cfg = cfg_tt();
+        cfg.reggae.riff_variety = 8;
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(4.0), ..Default::default() },
+                              StructEv { beat: 0.0, mark: Some("BUILD".into()),
+                                          end_beat: Some(4.0), ..Default::default() }];
+        let alle: Vec<CustomNote> = lead_in(&cfg, 0)
+            .into_iter().filter(|n| n.start_time < 3.5).collect();
+        assert!(!alle.is_empty() && alle.len() <= 4,
+            "phrase allégée attendue en BUILD ({} notes)", alle.len());
+        // Fin de plage (mesure seule, suivie d'un accord SANS riff) : la
+        // phrase est une MONTÉE — hauteurs croissantes et vélocités croissantes.
+        let mut cfg2 = cfg_tt();
+        cfg2.reggae.riff_variety = 8;
+        cfg2.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                           end_beat: Some(4.0), ..Default::default() }];
+        let montee: Vec<CustomNote> = lead_in(&cfg2, 0);
+        assert!(montee.len() >= 4, "montée attendue : {} notes", montee.len());
+        let mut ps: Vec<u8> = montee.iter().map(|n| n.pitch).collect();
+        let mut vs: Vec<u8> = montee.iter().map(|n| n.velocity).collect();
+        ps.sort_unstable();
+        vs.sort_unstable();
+        assert!(ps.last().unwrap() - ps.first().unwrap() >= 5,
+            "montée : ambitus trop court {ps:?}");
+        assert!(vs.last() > vs.first(), "crescendo attendu : {vs:?}");
+    }
+
+    /// A3 — APPROCHE : quand l'accord suivant DIFFÈRE, le dernier demi-temps
+    /// libre reçoit une note qui l'amène (degré diatonique sous la fondamentale
+    /// de l'accord suivant, dans le registre du riff).
+    #[test]
+    fn riff_approche_vers_l_accord_suivant() {
+        let notes = vec![vec![36u8, 48, 52, 55, 59], vec![41, 53, 57, 60, 64]]; // CM7 → FM7
+        let beats = vec![4.0; 2];
+        let mut cfg = cfg_tt();
+        cfg.tonality = Some(Tonality { tonic: 0, minor: false });
+        cfg.reggae.riff_variety = 1;
+        // Une seule mesure de RIFF, en contexte ALLÉGÉ pour connaître la phrase
+        // tirée (la 1re phrase allégée : fondamentale + quinte, puis l'approche).
+        cfg.structure = vec![StructEv { beat: 0.0, mark: Some("RIFF".into()),
+                                          end_beat: Some(4.0), ..Default::default() },
+                              StructEv { beat: 0.0, mark: Some("BUILD".into()),
+                                          end_beat: Some(4.0), ..Default::default() }];
+        let out = generate_notes(&notes, &beats, &cfg);
+        let approche: Vec<&CustomNote> = out.iter()
+            .filter(|n| n.channel == CH_LEAD && (n.start_time - 3.5).abs() < 1e-9).collect();
+        assert_eq!(approche.len(), 1, "une approche sur le dernier demi-temps");
+        // Cible : fondamentale du voicing de FM7 (65 = F4) → E (64) en Do majeur.
+        assert_eq!(approche[0].pitch, 64, "degré diatonique sous la cible");
+        assert!(approche[0].velocity > 100, "approche accentuée");
+        // Sans changement d'accord : pas d'approche (la plage continue).
+        let notes2 = vec![vec![36u8, 48, 52, 55, 59]; 2];
+        let out2 = generate_notes(&notes2, &beats, &cfg);
+        assert!(!out2.iter().any(|n| n.channel == CH_LEAD && (n.start_time - 3.5).abs() < 1e-9),
+            "pas d'approche quand l'accord ne change pas");
+    }
+
 
     /// Chaque STYLE a SA rythmique de lead (demande Eric 13/09) : le skank
     /// reggae (contretemps) ne doit plus être joué par rock/pop/bossa/onedrop.

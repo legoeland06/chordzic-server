@@ -226,6 +226,20 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.18.5 (18/09/2026)** — 🎼 **PHRASES DE RIFF ENRICHIES** (demande Eric : les 5
+  axes) — nouveau module **`riff.rs`** : banque de **24 phrases catégorisées**
+  (arpège, pédale, syncope, question-réponse, montée, allégée, doubles-croches,
+  triolets) de **1, 2 ou 4 mesures**, `pick()` (tirage déterministe par PHRASE +
+  octave) et `expand()` (groove, accents, durées bornées).
+  ① Rythmes variés (16es en binaire, triolets en ternaire, syncopes) ;
+  ② tirage par phrase ; ③ accents/crescendo + octave de phrase + **approche**
+  diatonique (chromatique sans tonalité) avant l'accord suivant ; ④ contexte :
+  FILL/respiration → allégée, fin de phrase/plage/section → montée ;
+  ⑤ `riff_pool` **aligné sur le voicing regroupé** (indices = degrés à partir de
+  la fondamentale, gamme sur 2 octaves). Le riff se transpose **mesure par
+  mesure** (chaque mesure de la phrase puise dans SON accord). Tests : +18
+  (307 au total, dont 10 dédiés au module).
+
 - **v2.18.4 (18/09/2026)** — 🥁 **GIMIC & RIFF suivent le GROOVE du contexte**
   (demande Eric) : `gimic_figure(bass, chord, bar_beats, variant, binaire)` —
   les positions restent en fractions de mesure, mais en **ternaire**

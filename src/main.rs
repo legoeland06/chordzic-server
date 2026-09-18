@@ -42,6 +42,7 @@ mod patterns;
 mod presets;
 mod reggae;
 mod render;
+mod riff;
 mod samples;
 mod live_instrument;
 mod walking;
