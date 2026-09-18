@@ -504,6 +504,12 @@ struct PlayReq {
     /// diatoniques (motif de RIFF, approche de BREAK). Eric 15/09/2026.
     #[serde(default)]
     tonality: Option<TonalityReq>,
+    /// EXTENSIONS DIATONIQUES des accords (option commutable, Eric 18/09/2026) :
+    /// quand la tonalité est connue, les instruments d'ACCORD (nappes, comping
+    /// piano, appuis Lead/Accent, STAB) ajoutent la 9e (puis la 6e) de la
+    /// gamme à leur voicing. `false` (défaut) = approche standard.
+    #[serde(default)]
+    diatonic_ext: bool,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -895,6 +901,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
             tonic: t.tonic % 12,
             minor: t.minor,
         }),
+        diatonic_ext: b.diatonic_ext,
     };
 
     (notes_arrays, beats, rcfg)

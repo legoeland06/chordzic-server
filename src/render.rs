@@ -223,6 +223,12 @@ pub struct RenderCfg {
     /// RIFF puise dans les degrés de la gamme, et la mesure de BREAK reçoit une
     /// APPROCHE diatonique qui relance (Eric 15/09/2026).
     pub tonality: Option<Tonality>,
+    /// EXTENSIONS DIATONIQUES des accords (option commutable, Eric 18/09/2026) :
+    /// quand la tonalité est connue, les instruments d'ACCORD (nappes,
+    /// comping piano, appuis Lead/Accent, STAB) enrichissent leur voicing avec
+    /// la 9e (puis la 6e) DIATONIQUE de la gamme. `false` = approche standard
+    /// (notes de l'accord uniquement).
+    pub diatonic_ext: bool,
 }
 
 /// Tonalité du morceau : `tonic` = classe de hauteur (0 = C), `minor` = mode.
@@ -365,6 +371,51 @@ impl KeyMap {
     }
 }
 
+/// EXTENSION DIATONIQUE d'un accord (option « extensions 9e/6e », demande
+/// Eric 18/09/2026) : la note de la GAMME de la tonalité en vigueur qui
+/// enrichit le voicing — la **9e** (majeure puis mineure) si elle n'est pas
+/// déjà dans l'accord, sinon la **6e** (13e). L'extension est calculée depuis
+/// la FONDAMENTALE de l'accord (`root`, la note de basse jouée) et placée
+/// AU-DESSUS de `chord` (jamais de doublon d'une note de l'accord, jamais
+/// hors tessiture). `None` = pas d'extension : tonalité inconnue, aucune note
+/// de gamme disponible, ou option désactivée (l'appelant décide).
+pub fn diatonic_extension(chord: &[u8], root: u8, key: Option<Tonality>) -> Option<u8> {
+    let ton = key?;
+    let top = *chord.iter().max()?;
+    let pcs: Vec<u8> = chord.iter().map(|n| n % 12).collect();
+    let root_pc = root % 12;
+    let scale = ton.scale_mask();
+    // Candidats dans l'ordre : 9e M, 9e m, 6e/13e (degrés depuis la FONDAMENTALE).
+    for step in [2u8, 1, 9] {
+        let pc = (root_pc + step) % 12;
+        if !scale[pc as usize] || pcs.contains(&pc) {
+            continue;
+        }
+        // Note placée AU-DESSUS du voicing (première occurrence > top).
+        let inc = (pc + 12 - (top % 12)) % 12;
+        let pitch = top as i32 + if inc == 0 { 12 } else { inc as i32 };
+        if pitch <= 127 {
+            return Some(pitch as u8);
+        }
+    }
+    None
+}
+
+/// VOICING d'un accord pour les instruments d'HARMONIE : l'accord seul
+/// (approche standard) ou l'accord enrichi de son extension diatonique
+/// (option 9e/6e active ET tonalité connue). `root` = la FONDAMENTALE jouée
+/// (notes[0]) : l'extension en est un degré, même si le voicing ne la contient
+/// pas (les instruments d'accord ne jouent que les chord tones).
+pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bool) -> Vec<u8> {
+    let mut v = chord.to_vec();
+    if ext_on {
+        if let Some(ext) = diatonic_extension(chord, root, key) {
+            v.push(ext);
+        }
+    }
+    v
+}
+
 /// Configuration d'une piste pour le render.
 /// Similaire à midi::TrackCfg mais sans Option (valeurs requises).
 #[derive(Clone, Copy)]
@@ -392,6 +443,7 @@ impl Default for RenderCfg {
             kit: None,
             kits: Default::default(),
             tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -1535,6 +1587,13 @@ pub fn generate_notes(
         // Les notes suivantes = chord tones (lead, nappes, accent)
         let chord: &[u8] = if notes.len() > 1 { &notes[1..] } else { &[] };
 
+        // VOICING des instruments d'HARMONIE (option « extensions 9e/6e ») :
+        // l'accord seul (approche STANDARD, défaut) ou l'accord enrichi de son
+        // extension DIATONIQUE — 9e puis 6e de la gamme en vigueur à CETTE
+        // mesure (modulations comprises). La mélodie, la basse, la pompe et
+        // les drums ne sont jamais concernés.
+        let harm_voicing: Vec<u8> = harmony_voicing(chord, bass_note, keymap.at(mes_cour), cfg.diatonic_ext);
+
         // ── Lead — pompe skank : staccato sur contretemps ──
         // Start = beat + 0.5 (contretemps 8ème), durée 0.25 (1/16 staccato).
         // En REGGAE (fidèle à R.json, canal 0) : la pompe est sur le 3e
@@ -1581,7 +1640,7 @@ pub fn generate_notes(
                         let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
                         let d = base.min(bc - b as f64 - off).max(0.0);
                         if d > 0.0 {
-                            for &n in chord {
+                            for &n in &harm_voicing {
                                 out.push(CustomNote {
                                     channel: CH_LEAD,
                                     start_time: abs_beats + b as f64 + off,
@@ -1662,7 +1721,7 @@ pub fn generate_notes(
         // pompe de la mesure.
         if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
             let av = sc(acc_vol, 127);
-            for &n in chord {
+            for &n in &harm_voicing {
                 out.push(CustomNote {
                     channel: CH_ACC, start_time: abs_beats, pitch: n,
                     duration: 0.125, velocity: av,
@@ -1956,7 +2015,7 @@ pub fn generate_notes(
                     // le premier temps.
                     let dur = 0.5f64.min(bc);
                     if dur > 0.0 {
-                        for &n in chord {
+                        for &n in &harm_voicing {
                             out.push(CustomNote {
                                 channel: CH_STR, start_time: abs_beats,
                                 pitch: n, duration: dur, velocity: sv,
@@ -1980,7 +2039,7 @@ pub fn generate_notes(
                         seed, ci, last_piano_abs, abs_beats, next_diff, bc, host_ev,
                     ) {
                         if dur > 0.0 {
-                            for &n in chord {
+                            for &n in &harm_voicing {
                                 out.push(CustomNote {
                                     channel: CH_STR, start_time: abs_beats + pos,
                                     pitch: n, duration: dur, velocity: sv,
@@ -1991,7 +2050,7 @@ pub fn generate_notes(
                     }
                 }
             } else {
-                for &n in chord {
+                for &n in &harm_voicing {
                     out.push(CustomNote {
                         channel: CH_STR, start_time: abs_beats, pitch: n,
                         duration: bc, velocity: sv,
@@ -2305,7 +2364,7 @@ pub fn generate_notes(
                 } else {
                     0.125
                 };
-                for &n in chord {
+                for &n in &harm_voicing {
                     out.push(CustomNote {
                         channel: CH_ACC, start_time: t0, pitch: n,
                         duration: dur, velocity: av,
@@ -2322,7 +2381,7 @@ pub fn generate_notes(
                 let av = sc(acc_vol, 127);
                 // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
                 let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
-                for &n in chord {
+                for &n in &harm_voicing {
                     out.push(CustomNote {
                         channel: CH_ACC, start_time: t0, pitch: n,
                         duration: dur, velocity: av,
@@ -3080,6 +3139,7 @@ mod tests {
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -3102,6 +3162,7 @@ mod tests {
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -3351,6 +3412,7 @@ mod tests {
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3476,6 +3538,7 @@ mod tests {
             seed: Some(7),
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3508,6 +3571,7 @@ mod tests_courtes {
             seed: Some(0), // déterministe pour les tests
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -4898,8 +4962,7 @@ mod tests_courtes {
     /// WALKING BASS : la ligne suit la tonalité de SA SECTION — les approches
     /// s'adaptent quand le morceau module (au lieu d'une seule gamme globale).
     #[test]
-    fn walking_bass_suit_la_tonalite_de_la_section() {
-        // Section 1 : Do majeur (C E G) · section 2 : Lab majeur (Ab C Eb),
+    fn walking_bass_suit_la_tonalite_de_la_section() {        // Section 1 : Do majeur (C E G) · section 2 : Lab majeur (Ab C Eb),
         // HORS de la tonalité globale annoncée (Do majeur).
         let notes_arrays = vec![
             vec![60u8, 64, 67], vec![60, 64, 67],
@@ -4940,6 +5003,66 @@ mod tests_courtes {
         assert_ne!(s2, s2_sans, "la modulation change la ligne de basse");
     }
 
+    /// EXTENSIONS DIATONIQUES (option commutable) : 9e de la gamme ajoutée au
+    /// voicing (au-dessus), puis 6e quand la 9e est déjà prise, jamais de
+    /// doublon, rien si la tonalité est inconnue.
+    #[test]
+    fn diatonic_extension_choisit_9e_puis_6e() {
+        let c_maj = Some(Tonality { tonic: 0, minor: false });
+        // C E G en Do majeur → 9e = D (pc 2), placée AU-DESSUS (D5 = 74).
+        assert_eq!(diatonic_extension(&[60, 64, 67], 60, c_maj), Some(74));
+        // 9e DÉJÀ dans l'accord → on prend la 6e (A), toujours au-dessus.
+        assert_eq!(diatonic_extension(&[60, 64, 67, 74], 60, c_maj), Some(81));
+        // Tonalité inconnue → aucune extension.
+        assert_eq!(diatonic_extension(&[60, 64, 67], 60, None), None);
+        // Accord chromatique saturant la gamme → aucune extension possible.
+        assert_eq!(diatonic_extension(&[60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71], 60, c_maj), None);
+        // L'extension est TOUJOURS une note de la gamme.
+        let ext = diatonic_extension(&[62, 65, 69], 62, Some(Tonality { tonic: 2, minor: true })).unwrap();
+        assert!(Tonality { tonic: 2, minor: true }.contains(ext), "Dm en Ré mineur → extension en gamme");
+    }
+
+    /// VOICING d'harmonie : l'option COMMUTE entre approche standard (accord
+    /// seul) et enrichissement diatonique.
+    #[test]
+    fn harmony_voicing_commutable() {
+        let c_maj = Some(Tonality { tonic: 0, minor: false });
+        assert_eq!(harmony_voicing(&[60, 64, 67], 60, c_maj, false), vec![60, 64, 67]);
+        assert_eq!(harmony_voicing(&[60, 64, 67], 60, c_maj, true), vec![60, 64, 67, 74]);
+        // Option active mais tonalité inconnue → aucun enrichissement.
+        assert_eq!(harmony_voicing(&[60, 64, 67], 60, None, true), vec![60, 64, 67]);
+    }
+
+    /// INTÉGRATION : l'option fait bien varier les instruments d'HARMONIE
+    /// (nappes ici) et seule la 9e/6e diatonique est ajoutée.
+    #[test]
+    fn diatonic_ext_ajoute_la_9e_aux_nappes() {
+        let notes_arrays = vec![vec![48u8, 60, 64, 67]];
+        let beats = vec![4.0];
+        let mk = |ext: bool, ton: Option<Tonality>| {
+            let mut cfg = cfg_test();
+            cfg.diatonic_ext = ext;
+            cfg.tonality = ton;
+            cfg
+        };
+        let str_notes = |ns: &[CustomNote]| ns.iter()
+            .filter(|n| n.channel == CH_STR)
+            .map(|n| n.pitch)
+            .collect::<Vec<_>>();
+        let standard = generate_notes(&notes_arrays, &beats, &mk(false, Some(Tonality { tonic: 0, minor: false })));
+        let enrichi = generate_notes(&notes_arrays, &beats, &mk(true, Some(Tonality { tonic: 0, minor: false })));
+        let s0 = str_notes(&standard);
+        let s1 = str_notes(&enrichi);
+        assert_eq!(s0.len() + 1, s1.len(), "exactement UNE note ajoutée par accord : {s0:?} → {s1:?}");
+        assert!(s1.contains(&74) && !s0.contains(&74), "la 9e (D) enrichit le voicing");
+        // Toutes les notes d'harmonie restent dans la tonalité.
+        let c_maj = Tonality { tonic: 0, minor: false };
+        assert!(s1.iter().all(|p| c_maj.contains(*p)), "{s1:?} hors gamme");
+        // Le générateur DÉTECTE la tonalité si l'assistant n'en fournit pas.
+        let detecte = generate_notes(&notes_arrays, &beats, &mk(true, None));
+        assert_eq!(str_notes(&detecte), s1, "même résultat avec la tonalité détectée");
+    }
+
     /// Réserve de notes du RIFF : accord seul sans tonalité, accord + degrés de
     /// la gamme avec tonalité (triés, sans doublon, dans le registre).
     #[test]
@@ -4966,6 +5089,7 @@ mod tests_courtes {
                 beat: 0.0, mark: Some("RIFF".into()), ..Default::default()
             }],
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
@@ -5021,6 +5145,7 @@ mod tests_courtes {
                 beat: 0.0, mark: Some("BREAK".into()), ..Default::default()
             }],
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
@@ -5060,6 +5185,7 @@ mod tests_triolets {
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            diatonic_ext: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
