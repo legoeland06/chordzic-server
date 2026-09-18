@@ -358,16 +358,20 @@ fn scale_notes(tonic: u8, minor: bool) -> [bool; 12] {
     s
 }
 
-/// Détecte la tonalité d'une séquence d'accords à partir de leurs notes :
-/// pour chaque candidat (12 toniques × majeure/mineure), score = nombre de
-/// notes d'accords appartenant à la gamme (les fondamentales comptent
-/// double — elles définissent l'harmonie). La gamme au meilleur score est
-/// retournée. Tie-break : en cas d'égalité, la gamme dont la TONIQUE est une
-/// fondamentale fréquente de la séquence gagne (la tonalité est souvent
-/// posée par les racines des accords — Fm7→Cm7 donne F mineur, cohérent) ;
-/// sinon le mode MAJEUR gagne (évalué d'abord). Retourne None si la séquence
-/// est vide.
-pub fn detect_key(notes_arrays: &[Vec<u8>]) -> Option<[bool; 12]> {
+/// Détecte la TONALITÉ (tonique + mode) d'une séquence d'accords à partir de
+/// leurs notes : pour chaque candidat (12 toniques × majeure/mineure), score =
+/// nombre de notes d'accords appartenant à la gamme (les fondamentales
+/// comptent double — elles définissent l'harmonie). La gamme au meilleur score
+/// gagne. Tie-break : en cas d'égalité, la gamme dont la TONIQUE est une
+/// fondamentale fréquente de la séquence gagne (la tonalité est souvent posée
+/// par les racines des accords — Fm7→Cm7 donne F mineur, cohérent) ; sinon le
+/// mode MAJEUR gagne (évalué d'abord). Retourne None si la séquence est vide.
+///
+/// Renvoie `(tonique, mineur)` — c'est la SOURCE UNIQUE de la tonalité côté
+/// générateur : `detect_key` en dérive le masque de gamme, et les générateurs
+/// mélodiques (walking, riff, relance de BREAK) s'en servent par section
+/// (modulations) via `render::KeyMap`.
+pub fn detect_key_tonality(notes_arrays: &[Vec<u8>]) -> Option<(u8, bool)> {
     if notes_arrays.is_empty() {
         return None;
     }
@@ -378,7 +382,7 @@ pub fn detect_key(notes_arrays: &[Vec<u8>]) -> Option<[bool; 12]> {
             root_counts[(r % 12) as usize] += 1;
         }
     }
-    let mut best: Option<([bool; 12], u32, u32)> = None;
+    let mut best: Option<((u8, bool), u32, u32)> = None;
     // Majeures d'abord, puis mineures — le mode majeur gagne les égalités.
     for minor in [false, true] {
         for tonic in 0..12u8 {
@@ -397,11 +401,19 @@ pub fn detect_key(notes_arrays: &[Vec<u8>]) -> Option<[bool; 12]> {
                 Some((_, s, rc)) => score > s || (score == s && root_count > rc),
             };
             if better {
-                best = Some((scale, score, root_count));
+                best = Some(((tonic, minor), score, root_count));
             }
         }
     }
-    best.map(|(s, _, _)| s)
+    best.map(|(k, _, _)| k)
+}
+
+/// Détecte la tonalité d'une séquence d'accords et renvoie son MASQUE de
+/// gamme (`[bool; 12]` indexé par pitch class) — enveloppe de
+/// `detect_key_tonality` (comportement historique inchangé).
+#[cfg(test)]
+pub fn detect_key(notes_arrays: &[Vec<u8>]) -> Option<[bool; 12]> {
+    detect_key_tonality(notes_arrays).map(|(tonic, minor)| scale_notes(tonic, minor))
 }
 
 /// Note MIDI réelle (dans la tessiture, la plus proche de `target`) pour un

@@ -19,8 +19,11 @@
 /// - Meta events : tempo, end-of-track
 use std::process::Command;
 use serde::Serialize;
+#[cfg(test)]
+use crate::walking::detect_key;
+
 use crate::patterns::{drum_build_hits, fill_variant, jazz_hits, reggae_hits, percus_hits, sc, section_crash};
-use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
+use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key_tonality, DEAD_NOTE_DURATION, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, DEAD_NOTE_VEL, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
 /// 8, 6, 4, 3, 2, 1 → tous les snaps du PianoRoll sont exacts, notamment les
@@ -263,6 +266,103 @@ impl Tonality {
         }
         None
     }
+
+    /// MASQUE de la gamme (`[bool; 12]` indexé par pitch class) — format
+    /// attendu par les générateurs de ligne (walking bass, approches).
+    pub fn scale_mask(&self) -> [bool; 12] {
+        let mut m = [false; 12];
+        for pc in self.scale_pcs() {
+            m[pc as usize] = true;
+        }
+        m
+    }
+}
+
+/// CARTE DES TONALITÉS du morceau — **une ou plusieurs** : le morceau peut
+/// MODULER. La tonalité est détectée **par section** (les accords réellement
+/// joués dans chaque section délimitée par les balises `<Intro>`,
+/// `<Couplet>`…), avec la tonalité GLOBALE en repli (celle de l'assistant
+/// d'harmonie si elle est fournie, sinon détectée sur toute la séquence).
+///
+/// Tous les générateurs MÉLODIQUES la consultent **par mesure**
+/// (`keymap.at(mes)`) : walking bass et basse reggae (approches diatoniques),
+/// RIFF du lead (pool accord + degrés de la gamme) et relance de BREAK
+/// (approche diatonique). Aucun segment n'est créé quand tout le morceau est
+/// dans la même tonalité (comportement historique inchangé).
+pub struct KeyMap {
+    /// Changements de tonalité : (mesure de début, tonalité), triés.
+    segs: Vec<(u32, Tonality)>,
+    /// Tonalité globale (aucune section applicable / structure absente).
+    global: Option<Tonality>,
+}
+
+impl KeyMap {
+    fn build(
+        notes_arrays: &[Vec<u8>],
+        beats: &[f64],
+        cfg: &RenderCfg,
+        beats_per_bar: f64,
+    ) -> KeyMap {
+        // Tonalité GLOBALE : assistant d'harmonie d'abord, sinon détection
+        // interne sur la séquence entière.
+        let global = cfg.tonality.or_else(|| {
+            detect_key_tonality(notes_arrays).map(|(tonic, minor)| Tonality { tonic, minor })
+        });
+        let bpb = if beats_per_bar > 0.0 { beats_per_bar } else { 4.0 };
+        // Début ABSOLU (en temps) de chaque accord.
+        let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
+        let mut acc = 0.0f64;
+        for b in beats {
+            starts.push(acc);
+            acc += *b;
+        }
+        // Mesure (0-based) de chaque BALISE de section — les sections vont
+        // d'une balise à la suivante (la dernière court jusqu'à la fin).
+        let mut tags: Vec<u32> = cfg
+            .structure
+            .iter()
+            .filter(|e| e.tag.is_some())
+            .map(|e| (e.beat / bpb).floor().max(0.0) as u32)
+            .collect();
+        tags.sort_unstable();
+        tags.dedup();
+        let mut segs: Vec<(u32, Tonality)> = Vec::new();
+        for (i, &start) in tags.iter().enumerate() {
+            let end = tags.get(i + 1).copied().unwrap_or(u32::MAX);
+            // Accords RÉELLEMENT joués dans la section.
+            let mut subset: Vec<Vec<u8>> = Vec::new();
+            for (ci, arr) in notes_arrays.iter().enumerate() {
+                let m = (starts.get(ci).copied().unwrap_or(0.0) / bpb).floor() as u32;
+                if m >= start && m < end {
+                    subset.push(arr.clone());
+                }
+            }
+            let key = detect_key_tonality(&subset)
+                .map(|(tonic, minor)| Tonality { tonic, minor })
+                .or(global);
+            if let Some(k) = key {
+                // On n'enregistre qu'un CHANGEMENT de tonalité.
+                if segs.last().map(|(_, prev)| *prev) != Some(k) {
+                    segs.push((start, k));
+                }
+            }
+        }
+        KeyMap { segs, global }
+    }
+
+    /// Tonalité EN VIGUEUR à la mesure `mes` (globale si aucune section ne
+    /// s'applique — structure absente ou morceau sans balise).
+    fn at(&self, mes: u32) -> Option<Tonality> {
+        let mut out = self.global;
+        for (start, key) in &self.segs {
+            if *start <= mes {
+                out = Some(*key);
+            } else {
+                break;
+            }
+        }
+        out
+    }
 }
 
 /// Configuration d'une piste pour le render.
@@ -443,8 +543,9 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     }
 }
 
-/// Clé stable d'un type d'annotation (route `/annotations`, tests de
-/// complétude du catalogue).
+/// Clé stable d'un type d'annotation (tests de complétude du catalogue —
+/// la route `/annotations` envoie directement les fiches d'`annotations_catalog`).
+#[cfg(test)]
 impl AnnotKind {
     pub fn key(&self) -> &'static str {
         match self {
@@ -474,6 +575,7 @@ impl AnnotKind {
 /// échoue sinon. C'est la garantie que le panneau « Annotations » du champ
 /// d'édition (frontend) reste SYSTÉMATIQUEMENT à jour des futures
 /// implémentations.
+#[cfg(test)]
 pub const ANNOT_KINDS: [AnnotKind; 14] = [
     AnnotKind::Fill,
     AnnotKind::Break,
@@ -1379,10 +1481,12 @@ pub fn generate_notes(
     // ≥ 2 mesures entre deux appuis émis. Mémoire de la dernière mesure
     // où un appui a été émis.
     let mut last_appui: Option<u32> = None;
-    // Tonalité détectée sur la séquence entière (gammes majeures/mineures
-    // scorées par les notes des accords) — les approches de la walking bass
-    // deviennent DIATONIQUES (montées/descentes de gamme).
-    let scale = detect_key(notes_arrays);
+    // CARTE DES TONALITÉS (une ou plusieurs : le morceau peut moduler) —
+    // SOURCE UNIQUE consultée par tous les générateurs MÉLODIQUES : walking
+    // bass + basse reggae (approches diatoniques), RIFF du lead, relance de
+    // BREAK. Détection par SECTION (balises) avec la tonalité globale en
+    // repli (assistant d'harmonie, sinon détection interne).
+    let keymap = KeyMap::build(notes_arrays, beats, cfg, beats_per_bar as f64);
 
     for (ci, notes) in notes_arrays.iter().enumerate() {
         // Nombre de temps que dure cet accord (4.0 = mesure complète)
@@ -1514,10 +1618,11 @@ pub fn generate_notes(
         // montée/descente, pédale, ascendant, descendant…). Remplace la pompe.
         if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord {
             let lv = sc(lead_vol, 127);
-            let cell = riff_cell_ton(host_seed, mes_cour, cfg.reggae.riff_variety, cfg.tonality);
-            // Réserve de notes : accord seul, ou accord + degrés de la gamme
-            // quand l'assistant d'harmonie a fourni la tonalité.
-            let pool = riff_pool(&chord, cfg.tonality);
+            // RIFF : la TONALITÉ de la mesure (modulations comprises) enrichit
+            // la réserve de notes (accord + degrés de la gamme).
+            let ton = keymap.at(mes_cour);
+            let cell = riff_cell_ton(host_seed, mes_cour, cfg.reggae.riff_variety, ton);
+            let pool = riff_pool(&chord, ton);
             for b in 0..nq {
                 for k in 0..2 {
                     let step = (b as usize) * 2 + k;
@@ -1632,11 +1737,16 @@ pub fn generate_notes(
                     // runs qui en sont la somme, ex. 2:Emx4 = 8 temps)
                     // gardent EXACTEMENT le comportement historique.
                     let n_beats = (total_run_beats.round() as usize).max(1);
+                    // Tonalité du RUN (celle de sa PREMIÈRE mesure — les
+                    // approches de la ligne deviennent diatoniques).
+                    let scale_run = keymap
+                        .at((abs_beats / beats_per_bar as f64).floor() as u32)
+                        .map(|t| t.scale_mask());
                     let line = walking_line_notes_beats(
                         &chord_with_bass,
                         next_root, n_beats, seed,
                         is_minor_chord(notes),
-                        scale,
+                        scale_run,
                     );
                     seed = seed.wrapping_add(run as u64);
 
@@ -1772,9 +1882,13 @@ pub fn generate_notes(
                         .map(|k| beats.get(k).copied().unwrap_or(4.0))
                         .sum();
                     let n_beats = (total_run_beats.round() as usize).max(1);
+                    // Tonalité du RUN (celle de sa première mesure).
+                    let scale_run = keymap
+                        .at((abs_beats / beats_per_bar as f64).floor() as u32)
+                        .map(|t| t.scale_mask());
                     let line = walking_line_notes_beats(
                         &chord_with_bass, next_root, n_beats, seed,
-                        is_minor_chord(notes), scale,
+                        is_minor_chord(notes), scale_run,
                     );
                     seed = seed.wrapping_add(run as u64);
                     let bpb = beats_per_bar as f64;
@@ -2264,43 +2378,45 @@ pub fn generate_notes(
     // BREAK, menant à la note la plus grave de l'accord qui SUIT (figure de
     // relance). Demande Eric 15/09/2026 : la tonalité de l'assistant d'harmonie
     // sert au générateur de breaks. Sans tonalité → BREAK muet (historique).
-    if let Some(t) = cfg.tonality {
-        if !cfg.structure.is_empty() {
-            let lead_muted = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map_or(true, |t| t.mute);
-            let lead_vol_v = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map(|t| t.volume).unwrap_or(70);
-            if !lead_muted {
-                let bpb = beats_per_bar as f64;
-                // Début (en beats) de chaque accord + fin du morceau.
-                let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
-                let mut acc = 0.0;
-                for b in beats {
-                    starts.push(acc);
-                    acc += *b;
+    if !cfg.structure.is_empty() {
+        let lead_muted = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map_or(true, |t| t.mute);
+        let lead_vol_v = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map(|t| t.volume).unwrap_or(70);
+        if !lead_muted {
+            let bpb = beats_per_bar as f64;
+            // Début (en beats) de chaque accord + fin du morceau.
+            let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
+            let mut acc = 0.0;
+            for b in beats {
+                starts.push(acc);
+                acc += *b;
+            }
+            let total = acc;
+            let nb_mes = (total / bpb).ceil() as u32;
+            for m in 0..nb_mes {
+                // Tonalité DE CETTE MESURE (assistant d'harmonie OU détection
+                // par section) : la relance s'adapte aux modulations. Aucune
+                // tonalité déductible → BREAK muet (comportement historique).
+                let Some(t) = keymap.at(m) else { continue };
+                if !cfg.struct_flags(m, bpb).brk {
+                    continue;
                 }
-                let total = acc;
-                let nb_mes = (total / bpb).ceil() as u32;
-                for m in 0..nb_mes {
-                    if !cfg.struct_flags(m, bpb).brk {
-                        continue;
-                    }
-                    let m_start = m as f64 * bpb;
-                    let m_end = (m_start + bpb).min(total);
-                    // Accord qui SUIT la mesure (celui vers lequel on relance).
-                    let next_chord = starts
-                        .iter()
-                        .position(|&s| s >= m_end - 1e-9)
-                        .and_then(|i| notes_arrays.get(i))
-                        .and_then(|n| n.iter().copied().min())
-                        .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
-                    if let Some(target) = next_chord {
-                        if let Some(p) = t.step_below(target) {
-                            let start = m_end - 0.5;
-                            if start + 1e-9 >= m_start {
-                                out.push(CustomNote {
-                                    channel: CH_LEAD, start_time: start,
-                                    pitch: p, duration: 0.5, velocity: sc(lead_vol_v, 127),
-                                });
-                            }
+                let m_start = m as f64 * bpb;
+                let m_end = (m_start + bpb).min(total);
+                // Accord qui SUIT la mesure (celui vers lequel on relance).
+                let next_chord = starts
+                    .iter()
+                    .position(|&s| s >= m_end - 1e-9)
+                    .and_then(|i| notes_arrays.get(i))
+                    .and_then(|n| n.iter().copied().min())
+                    .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
+                if let Some(target) = next_chord {
+                    if let Some(p) = t.step_below(target) {
+                        let start = m_end - 0.5;
+                        if start + 1e-9 >= m_start {
+                            out.push(CustomNote {
+                                channel: CH_LEAD, start_time: start,
+                                pitch: p, duration: 0.5, velocity: sc(lead_vol_v, 127),
+                            });
                         }
                     }
                 }
@@ -4273,9 +4389,13 @@ mod tests_courtes {
         // Fill : au moins un tom (45/47/48/50) sur la mesure 2 (beats 8-12).
         assert!(out.iter().any(|n| n.channel == CH_DRUMS && [45, 47, 48, 50].contains(&n.pitch)
             && n.start_time >= 8.0 && n.start_time < 12.0), "fill de toms attendu sur la mesure 2");
-        // BREAK mesure 6 (beats 24-28) : ni lead ni accent ni basse.
-        assert!(!out.iter().any(|n| n.start_time >= 24.0 && n.start_time < 28.0
+        // BREAK mesure 6 (beats 24-28) : ni lead ni accent ni basse — SAUF
+        // la RELANCE diatonique du dernier demi-temps (la tonalité est
+        // détectée sur les accords → le générateur l'utilise).
+        assert!(!out.iter().any(|n| n.start_time >= 24.0 && n.start_time < 27.5
             && [CH_LEAD, CH_ACC, CH_BASS].contains(&n.channel)), "break : instruments muets");
+        assert!(out.iter().any(|n| n.channel == CH_LEAD && (n.start_time - 27.5).abs() < 1e-9),
+            "relance diatonique sur le dernier demi-temps du BREAK");
     }
 
     /// REGGAE — longueur FIXE des accords plaqués Lead & Accent (demande
@@ -4703,6 +4823,123 @@ mod tests_courtes {
         assert_eq!(c_maj.step_below(24), None, "trop grave pour approcher");
     }
 
+    /// `detect_key_tonality` (tonique + mode) est la source de `detect_key`
+    /// (masque) : les deux doivent rester cohérents.
+    #[test]
+    fn detect_key_tonality_coherent_avec_le_masque() {
+        // Un accord SEUL pose sa tonalité : Fm7 (F Ab C Eb) → F mineur.
+        let fm7 = vec![vec![41u8, 44, 48, 51]];
+        assert_eq!(detect_key_tonality(&fm7), Some((5, true)), "Fm7 → F mineur");
+        // Le masque de `detect_key` correspond EXACTEMENT à cette tonalité.
+        let (tonic, minor) = detect_key_tonality(&fm7).unwrap();
+        let mask = detect_key(&fm7).expect("masque détecté");
+        assert_eq!(mask, Tonality { tonic, minor }.scale_mask());
+        // Séquence : cohérence également (même scoring que l'ancien `detect_key`).
+        let seq = vec![vec![41u8, 44, 48, 51], vec![36, 39, 43, 46]];
+        let (t2, m2) = detect_key_tonality(&seq).expect("tonalité de la séquence");
+        assert_eq!(detect_key(&seq).unwrap(), Tonality { tonic: t2, minor: m2 }.scale_mask());
+        // Séquence vide : aucune tonalité.
+        assert_eq!(detect_key_tonality(&[]), None);
+        assert_eq!(detect_key(&[]), None);
+        // scale_mask : 7 notes à true.
+        let m = Tonality { tonic: 0, minor: false }.scale_mask();
+        assert_eq!(m.iter().filter(|v| **v).count(), 7);
+        assert!(m[0] && m[2] && m[4] && m[5] && m[7] && m[9] && m[11]);
+        assert!(!m[1] && !m[3] && !m[6] && !m[8] && !m[10]);
+    }
+
+    /// CARTE DES TONALITÉS : le morceau peut MODULER — la tonalité est
+    /// détectée PAR SECTION (accords réellement joués dans la section).
+    #[test]
+    fn keymap_detecte_les_modulations_par_section() {
+        // Mesures 0-1 : Do majeur (C E G) · mesures 2-3 : Ré mineur (D F A).
+        let notes_arrays = vec![
+            vec![60u8, 64, 67], vec![60, 64, 67],
+            vec![50, 53, 57], vec![50, 53, 57],
+        ];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 0.0, tag: Some("Couplet".into()), ..Default::default() },
+            StructEv { beat: 8.0, tag: Some("Refrain".into()), ..Default::default() },
+        ];
+        let km = KeyMap::build(&notes_arrays, &beats, &cfg, 4.0);
+        let c_maj = Some(Tonality { tonic: 0, minor: false });
+        let d_min = Some(Tonality { tonic: 2, minor: true });
+        assert_eq!(km.at(0), c_maj, "1re section en Do majeur");
+        assert_eq!(km.at(1), c_maj);
+        assert_eq!(km.at(2), d_min, "2e section : la modulation est vue");
+        assert_eq!(km.at(3), d_min);
+    }
+
+    /// Sans structure (ou structure sans modulation) : la carte est TRIVIALE
+    /// (tonalité globale — assistant d'harmonie ou détection interne).
+    #[test]
+    fn keymap_triviale_sans_modulation() {
+        let notes_arrays = vec![vec![60u8, 64, 67], vec![60, 64, 67]];
+        let beats = vec![4.0; 2];
+        let mut cfg = cfg_test();
+        cfg.tonality = Some(Tonality { tonic: 0, minor: false });
+        // Aucune structure → tonalité globale partout.
+        let km = KeyMap::build(&notes_arrays, &beats, &cfg, 4.0);
+        assert!(km.segs.is_empty(), "aucun segment sans structure");
+        assert_eq!(km.at(0), Some(Tonality { tonic: 0, minor: false }));
+        assert_eq!(km.at(99), Some(Tonality { tonic: 0, minor: false }));
+        // Structure dont les sections détectent la MÊME tonalité → trivial.
+        cfg.structure = vec![
+            StructEv { beat: 0.0, tag: Some("Couplet".into()), ..Default::default() },
+            StructEv { beat: 4.0, tag: Some("Refrain".into()), ..Default::default() },
+        ];
+        let km2 = KeyMap::build(&notes_arrays, &beats, &cfg, 4.0);
+        assert!(km2.segs.len() <= 1, "pas de changement de tonalité : {:?}", km2.segs);
+        assert_eq!(km2.at(1), Some(Tonality { tonic: 0, minor: false }));
+    }
+
+    /// WALKING BASS : la ligne suit la tonalité de SA SECTION — les approches
+    /// s'adaptent quand le morceau module (au lieu d'une seule gamme globale).
+    #[test]
+    fn walking_bass_suit_la_tonalite_de_la_section() {
+        // Section 1 : Do majeur (C E G) · section 2 : Lab majeur (Ab C Eb),
+        // HORS de la tonalité globale annoncée (Do majeur).
+        let notes_arrays = vec![
+            vec![60u8, 64, 67], vec![60, 64, 67],
+            vec![56, 60, 63], vec![56, 60, 63],
+        ];
+        let beats = vec![4.0; 4];
+        let mk = |structure: Vec<StructEv>| {
+            let mut cfg = cfg_test();
+            cfg.structure = structure;
+            // Tonalité GLOBALE (assistant d'harmonie) : Do majeur — sans
+            // détection par section, la 2e partie resterait en Do majeur.
+            cfg.tonality = Some(Tonality { tonic: 0, minor: false });
+            cfg
+        };
+        let bass_of = |ns: &[CustomNote], from: f64| ns.iter()
+            .filter(|n| n.channel == CH_BASS && n.start_time >= from)
+            .map(|n| n.pitch)
+            .collect::<Vec<_>>();
+
+        let avec = generate_notes(&notes_arrays, &beats, &mk(vec![
+            StructEv { beat: 0.0, tag: Some("Couplet".into()), ..Default::default() },
+            StructEv { beat: 8.0, tag: Some("Refrain".into()), ..Default::default() },
+        ]));
+        let s2 = bass_of(&avec, 8.0);
+        assert!(!s2.is_empty(), "la section 2 doit avoir une ligne de basse");
+        // La ligne ENTIÈRE de la 2e section est dans la gamme de SA section
+        // (notes de l'accord ET approche diatonique).
+        let ab_maj = Tonality { tonic: 8, minor: false };
+        assert!(s2.iter().all(|p| ab_maj.contains(*p)),
+            "la basse de la 2e section reste en Lab majeur : {s2:?}");
+
+        // Sans structure : la tonalité globale (Do majeur) s'applique → une
+        // note d'approche sort de Lab majeur (la gamme ne borne plus pareil).
+        let sans = generate_notes(&notes_arrays, &beats, &mk(Vec::new()));
+        let s2_sans = bass_of(&sans, 8.0);
+        assert!(s2_sans.iter().any(|p| !ab_maj.contains(*p)),
+            "sans la modulation, l'approche vient de la gamme globale : {s2_sans:?}");
+        assert_ne!(s2, s2_sans, "la modulation change la ligne de basse");
+    }
+
     /// Réserve de notes du RIFF : accord seul sans tonalité, accord + degrés de
     /// la gamme avec tonalité (triés, sans doublon, dans le registre).
     #[test]
@@ -4740,15 +4977,27 @@ mod tests_courtes {
             v
         };
 
+        // Sans tonalité FOURNIE : la tonalité est DÉTECTÉE sur les accords du
+        // morceau (C majeur ici) → la réserve est élargie de la même façon
+        // (demande Eric : la ou les tonalités du morceau servent au
+        // générateur, même sans assistant d'harmonie).
+        let c_maj = Tonality { tonic: 0, minor: false };
         let sans = generate_notes(&grid, &beats, &mk(None));
         assert!(
-            sans.iter().all(|n| n.channel != CH_LEAD || [0u8, 4, 7].contains(&(n.pitch % 12))),
-            "sans tonalité : notes de l'accord seulement → {:?}",
+            sans.iter().all(|n| n.channel != CH_LEAD || c_maj.contains(n.pitch)),
+            "la tonalité détectée borne le riff → {:?}",
             sans.iter().filter(|n| n.channel == CH_LEAD).map(|n| n.pitch).collect::<Vec<_>>()
         );
         assert_eq!(sans.iter().filter(|n| n.channel == CH_LEAD).count(), 8);
 
         let avec = generate_notes(&grid, &beats, &mk(Some(Tonality { tonic: 0, minor: false })));
+        // SOURCE UNIQUE de tonalité : fournie par l'assistant ou détectée,
+        // le riff produit EXACTEMENT les mêmes notes.
+        let notes_of = |ns: &[CustomNote]| ns.iter()
+            .filter(|n| n.channel == CH_LEAD)
+            .map(|n| (n.start_time, n.pitch))
+            .collect::<Vec<_>>();
+        assert_eq!(notes_of(&sans), notes_of(&avec));
         let p = pcs(&avec);
         assert!(p.len() > 3, "la gamme ouvre la réserve : {p:?}");
         let scale = Tonality { tonic: 0, minor: false };
@@ -4759,7 +5008,9 @@ mod tests_courtes {
     }
 
     /// BREAK + tonalité : approche diatonique sur le dernier demi-temps vers
-    /// l'accord suivant. Sans tonalité : BREAK muet (comportement historique).
+    /// l'accord suivant. La tonalité vient de l'assistant d'harmonie OU de la
+    /// DÉTECTION sur les accords (modulations comprises) : dans les deux cas
+    /// la relance est posée, et elle reste DIATONIQUE.
     #[test]
     fn break_avec_tonalite_ajoute_une_approche() {
         let grid = vec![vec![60u8, 64, 67], vec![65, 69, 72]];
@@ -4774,13 +5025,19 @@ mod tests_courtes {
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         };
-        // Sans tonalité : aucune note sur la mesure de BREAK (mais la mesure
-        // SUIVANTE joue normalement → on ne regarde que [0, 4[).
+        // Sans tonalité FOURNIE : la tonalité est DÉTECTÉE sur les accords
+        // du morceau → la relance est quand même posée (demande Eric : la ou
+        // les tonalités du morceau servent au générateur).
         let sans = generate_notes(&grid, &beats, &mk(None));
-        assert_eq!(
-            sans.iter().filter(|n| n.channel == CH_LEAD && n.start_time < 4.0).count(), 0,
-            "BREAK muet sans tonalité"
-        );
+        let sans_pickups: Vec<&CustomNote> = sans.iter()
+            .filter(|n| n.channel == CH_LEAD && (n.start_time - 3.5).abs() < 1e-9)
+            .collect();
+        assert_eq!(sans_pickups.len(), 1,
+            "relance DIATONIQUE sur la tonalité détectée : {:?}",
+            sans.iter().filter(|n| n.channel == CH_LEAD && n.start_time < 4.0)
+                .map(|n| (n.start_time, n.pitch)).collect::<Vec<_>>());
+        // L'approche reste une note de la gamme détectée (C majeur ici).
+        assert!(Tonality { tonic: 0, minor: false }.contains(sans_pickups[0].pitch));
 
         let avec = generate_notes(&grid, &beats, &mk(Some(Tonality { tonic: 0, minor: false })));
         let pickups: Vec<&CustomNote> = avec.iter()
