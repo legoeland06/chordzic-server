@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# ═══════════════════════════════════════════════════════════════════════════════
+# verify.sh — HOOK DE LIVRAISON du backend chords-server-rs
+# ═══════════════════════════════════════════════════════════════════════════════
+# Rôle : rendre IMPOSSIBLE « j'ai oublié de vérifier ». Contrôles déterministes
+# du AGENTS.md, dans l'ordre, avec blocage si l'un échoue.
+# Ne modifie RIEN : aucun arrêt/démarrage de service, aucun commit, aucun push.
+#
+# Usage :
+#   scripts/verify.sh                  # tests + 0 warning + auto-test de l'eval
+#   scripts/verify.sh --eval           # + eval musicale (serveur :4000 requis)
+#   scripts/verify.sh --standalone     # + build release --features standalone
+#   scripts/verify.sh --all            # tout ci-dessus
+#
+# Codes de sortie : 0 = vert · 1 = un contrôle a échoué · 2 = mauvais usage
+# ═══════════════════════════════════════════════════════════════════════════════
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 2
+
+ROUGE=$'\033[0;31m'; VERT=$'\033[0;32m'; JAUNE=$'\033[1;33m'; CYAN=$'\033[0;36m'; RAZ=$'\033[0m'
+ECHECS=0
+FAIRE_EVAL=0
+FAIRE_STANDALONE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --eval)       FAIRE_EVAL=1 ;;
+    --standalone) FAIRE_STANDALONE=1 ;;
+    --all)        FAIRE_EVAL=1; FAIRE_STANDALONE=1 ;;
+    -h|--help)    sed -n '2,15p' "$0"; exit 0 ;;
+    *) echo "argument inconnu : $arg (voir --help)"; exit 2 ;;
+  esac
+done
+
+etape() { echo -e "\n${CYAN}━━━ $1 ━━━${RAZ}"; }
+ok()    { echo -e "  ${VERT}✅${RAZ} $1"; }
+ko()    { echo -e "  ${ROUGE}❌${RAZ} $1"; ECHECS=$((ECHECS + 1)); }
+info()  { echo -e "  ${JAUNE}ℹ️${RAZ}  $1"; }
+
+# ⚠️ Sans ce préfixe, cargo = /usr/bin (1.75) et la compilation casse.
+export PATH="$HOME/.cargo/bin:$PATH"
+command -v cargo >/dev/null || { echo "❌ cargo introuvable"; exit 2; }
+
+# ── Journal d'efficacité : une ligne JSONL par exécution ──────────────────────
+# Sert au cockpit (`~/.openclaw/workspace/chordzic/cockpit.py`). Best-effort :
+# ne doit JAMAIS faire échouer la vérification.
+DEBUT=$(date +%s)
+TESTS_LOG=""
+EVAL_LOG=""
+ARGS="$*"
+journaliser() { # $1 = ok|ko
+  local dir="${XDG_STATE_HOME:-$HOME/.local/state}/chordzic"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  # « eval » est une CHAÎNE : la quoter, ou écrire null (JSON valide exigé).
+  local ev=null
+  [ -n "${EVAL_LOG:-}" ] && ev="\"$EVAL_LOG\""
+  printf '{"ts":"%s","repo":"%s","resultat":"%s","duree_s":%s,"tests":%s,"eval":%s,"args":"%s"}\n' \
+    "$(date -Is)" "$(basename "$(pwd)")" "$1" "$(( $(date +%s) - DEBUT ))" \
+    "${TESTS_LOG:-null}" "$ev" "$ARGS" >> "$dir/verify.jsonl" 2>/dev/null || true
+}
+
+echo -e "${CYAN}🔎 Vérification du backend ($(pwd)) — $(cargo --version)${RAZ}"
+
+# ── 1. Tests ──────────────────────────────────────────────────────────────────
+etape "Tests (cargo test)"
+LOG_TEST="$(mktemp /tmp/verify-cargo-test-XXXXXX.log)"
+if cargo test > "$LOG_TEST" 2>&1; then
+  grep -E "^test result:" "$LOG_TEST" | sed 's/^/     /'
+  TESTS_LOG="$(sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" | grep -oE 'test result: ok\. [0-9]+ passed' | grep -oE '[0-9]+' | head -1)"
+  ok "tous les tests passent ($TESTS_LOG tests)"
+else
+  grep -E "^(error|test result:|failures:)" "$LOG_TEST" | head -20 | sed 's/^/     /'
+  ko "tests en échec (journal complet : $LOG_TEST)"
+fi
+
+# ── 2. Compilation : zéro warning ─────────────────────────────────────────────
+etape "Compilation (0 warning exigé)"
+LOG_BUILD="$(mktemp /tmp/verify-cargo-build-XXXXXX.log)"
+if cargo build > "$LOG_BUILD" 2>&1; then
+  N_WARN="$(grep -c '^warning' "$LOG_BUILD")"
+  if [ "$N_WARN" -eq 0 ]; then
+    ok "compilation propre (0 warning)"
+  else
+    grep '^warning' "$LOG_BUILD" | head -10 | sed 's/^/     /'
+    ko "$N_WARN warning(s) de compilation"
+  fi
+else
+  grep -E "^error" "$LOG_BUILD" | head -20 | sed 's/^/     /'
+  ko "la compilation a échoué (journal : $LOG_BUILD)"
+fi
+
+# ── 3. Auto-test de l'eval (aucun serveur requis) ─────────────────────────────
+etape "Auto-test de l'eval musicale (--selftest)"
+if python3 scripts/eval_musical.py --selftest >/dev/null 2>&1; then
+  ok "les contrôles de la rubrique attrapent bien leurs fautes"
+else
+  python3 scripts/eval_musical.py --selftest >/dev/null 2>&1 || true
+  ko "un contrôle de l'eval ne détecte pas sa faute"
+fi
+
+# ── 4. Eval musicale (serveur :4000 requis) ───────────────────────────────────
+if [ "$FAIRE_EVAL" -eq 1 ]; then
+  etape "Eval musicale (rubrique, grilles de référence)"
+  if ! curl -sf --max-time 3 localhost:4000/ >/dev/null; then
+    ko "serveur injoignable sur :4000 (lancer `chordj`) — eval obligatoire en mode --eval"
+  else
+    LOG_EVAL="$(mktemp /tmp/verify-eval-XXXXXX.log)"
+    python3 scripts/eval_musical.py 2>&1 | tee "$LOG_EVAL" | sed 's/^/     /'
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+      EVAL_LOG="$(grep -oE 'SCORE : [0-9]+/[0-9]+' "$LOG_EVAL" | head -1)"
+      ok "rubrique respectée ($EVAL_LOG)"
+    else
+      ko "violations de la rubrique musicale (voir le détail ci-dessus)"
+    fi
+  fi
+fi
+
+# ── 5. Build standalone (binaire + frontend embarqué) ─────────────────────────
+if [ "$FAIRE_STANDALONE" -eq 1 ]; then
+  etape "Build standalone (--features standalone)"
+  LOG_STD="$(mktemp /tmp/verify-standalone-XXXXXX.log)"
+  if cargo build --release --features standalone > "$LOG_STD" 2>&1; then
+    ok "binaire standalone compilé"
+    info "rappel : ce build n'embarque QUE le contenu actuel de frontend_dist/"
+    info "après un build frontend : rm -rf frontend_dist && cp -r <dist> frontend_dist AVANT ce build"
+  else
+    grep -E "^error" "$LOG_STD" | head -20 | sed 's/^/     /'
+    ko "le build standalone a échoué (journal : $LOG_STD)"
+  fi
+fi
+
+# ── Bilan ─────────────────────────────────────────────────────────────────────
+echo
+if [ "$ECHECS" -eq 0 ]; then
+  journaliser ok
+  echo -e "${VERT}✅ Vérification complète : rien à signaler.${RAZ}"
+  [ "$FAIRE_EVAL" -eq 0 ] && info "eval musicale non lancée → scripts/verify.sh --all"
+  exit 0
+fi
+journaliser ko
+echo -e "${ROUGE}❌ $ECHECS contrôle(s) en échec — NE PAS LIVRER en l'état.${RAZ}"
+exit 1
