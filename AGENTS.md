@@ -98,6 +98,11 @@ dossier `tests/` externe.
    copier les fichiers ne suffit pas, :4000 continuerait de servir l'ancien hash.
    Ne jamais supprimer les fichiers « anciens » un par un (le hash CSS peut être
    identique entre deux builds ⇒ 404 CSS ⇒ page sans style).
+   ⚙️ **Utiliser `scripts/sync_frontend_dist.sh`** : il fait la copie **et** synchronise le
+   suivi git de `frontend_dist/` (assets ignorés par `.gitignore` → force-add, anciens assets
+   retirés du suivi : pas d'accumulation). L'installeur Windows compte sur `frontend_dist`
+   versionné (il n'installe pas Node) : après un build frontend, le lancer **avant** de
+   commiter.
 7. **Aucun push sans GO explicite d'Eric** (les commits locaux s'accumulent très bien).
 8. **Jamais de backticks dans `git commit -m "..."`** → `git commit -F -` / heredoc.
 9. **Toute correction de bug vient avec son test de régression** ; mise à jour de la doc
@@ -149,6 +154,9 @@ dossier `tests/` externe.
 
 - `scripts/verify.sh` — **hook de livraison** (tests, 0 warning, eval) ; `--all` = + eval
   musicale + build standalone. `scripts/install-hooks.sh` — installe le pre-push git.
+- `scripts/sync_frontend_dist.sh` — copie le build frontend dans `frontend_dist/` **et**
+  synchronise son suivi git (force-add des assets, retrait des anciens). À lancer après
+  chaque build frontend, avant de commiter.
 - `scripts/eval_musical.py` — **EVAL musicale** (rubrique : grille du groove demandé,
   ambitus ≤ 9e M, fenêtre de fondamentale, pompe reggae sans la fondamentale, jazz
   Lead/Accent vierges, déterminisme). `--selftest` vérifie que chaque contrôle a des
