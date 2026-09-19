@@ -92,6 +92,31 @@ cargo build --release --features standalone
 Prérequis : Rust ≥ 1.97 (edition 2021), FluidSynth installé avec une SoundFont
 (ex. `MuseScore_General_Full.sf3`).
 
+### ⚙️ `frontend_dist/` — indispensable au mode `standalone`
+
+Le binaire `standalone` **EMBARQUE** le dossier `frontend_dist/` (rust-embed,
+`#[folder = "frontend_dist/"]` dans `main.rs`) : il **doit exister au moment de la
+compilation**, sinon le build échoue. Ce dossier **n'est plus versionné** (c'est un
+artefact de build) : il se **génère**.
+
+```bash
+# 1. construire le frontend (dépôt chordzic-frontend)
+cd ~/Dev/chord-frontend && npm ci && npm run build
+
+# 2. le copier dans server-rs/frontend_dist ET synchroniser le suivi git s'il y a lieu
+cd ~/Dev/zic_dev/dev/play_chords/server-rs && scripts/sync_frontend_dist.sh
+
+# 3. compiler (l'ordre compte : le frontend AVANT le binaire)
+cargo build --release --features standalone
+```
+
+- **Windows** : `install_windows.ps1` fait tout (Node.js + clone du frontend + `npm ci`
+  + `npm run build` + copie, puis `cargo build`) — repli automatique sur un
+  `frontend_dist` déjà présent si Node est indisponible.
+- **Rappel** : remplacer `frontend_dist` **en bloc** (`rm -rf` puis copie), jamais
+  fichier par fichier — le hash CSS peut être identique entre deux builds.
+- `scripts/verify.sh --standalone` vérifie la présence du dossier **avant** de compiler.
+
 ## Lancement
 
 ```bash

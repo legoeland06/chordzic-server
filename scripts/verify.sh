@@ -119,14 +119,20 @@ fi
 # ── 5. Build standalone (binaire + frontend embarqué) ─────────────────────────
 if [ "$FAIRE_STANDALONE" -eq 1 ]; then
   etape "Build standalone (--features standalone)"
-  LOG_STD="$(mktemp /tmp/verify-standalone-XXXXXX.log)"
-  if cargo build --release --features standalone > "$LOG_STD" 2>&1; then
-    ok "binaire standalone compilé"
-    info "rappel : ce build n'embarque QUE le contenu actuel de frontend_dist/"
-    info "après un build frontend : rm -rf frontend_dist && cp -r <dist> frontend_dist AVANT ce build"
+  # Le binaire standalone EMBARQUE frontend_dist/ (rust-embed) : sans ce dossier,
+  # la compilation échoue. On le dit clairement AVANT de lancer cargo.
+  if [ ! -f frontend_dist/index.html ]; then
+    ko "frontend_dist/index.html manquant — le mode standalone l'embarque (rust-embed).\
+\n     Génère-le d'abord : scripts/sync_frontend_dist.sh (ou l'installeur Windows)."
   else
-    grep -E "^error" "$LOG_STD" | head -20 | sed 's/^/     /'
-    ko "le build standalone a échoué (journal : $LOG_STD)"
+    LOG_STD="$(mktemp /tmp/verify-standalone-XXXXXX.log)"
+    if cargo build --release --features standalone > "$LOG_STD" 2>&1; then
+      ok "binaire standalone compilé"
+      info "frontend embarqué : $(grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' frontend_dist/index.html | head -1)"
+    else
+      grep -E "^error" "$LOG_STD" | head -20 | sed 's/^/     /'
+      ko "le build standalone a échoué (journal : $LOG_STD)"
+    fi
   fi
 fi
 
