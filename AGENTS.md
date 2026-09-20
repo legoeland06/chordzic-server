@@ -98,11 +98,10 @@ dossier `tests/` externe.
    copier les fichiers ne suffit pas, :4000 continuerait de servir l'ancien hash.
    Ne jamais supprimer les fichiers « anciens » un par un (le hash CSS peut être
    identique entre deux builds ⇒ 404 CSS ⇒ page sans style).
-   ⚙️ **Utiliser `scripts/sync_frontend_dist.sh`** : il fait la copie **et** synchronise le
-   suivi git de `frontend_dist/` (assets ignorés par `.gitignore` → force-add, anciens assets
-   retirés du suivi : pas d'accumulation). L'installeur Windows compte sur `frontend_dist`
-   versionné (il n'installe pas Node) : après un build frontend, le lancer **avant** de
-   commiter.
+   ⚙️ **Utiliser `scripts/sync_frontend_dist.sh`** : il fait la copie en bloc et rien
+d'autre (`frontend_dist/` est un **artefact ignoré par git** — décision du 19/09/2026 —
+donc il n'y a **aucun suivi git à synchroniser** ; l'installeur Windows construit le
+frontend lui-même avec Node.js).
 7. **Aucun push sans GO explicite d'Eric** (les commits locaux s'accumulent très bien).
 8. **Jamais de backticks dans `git commit -m "..."`** → `git commit -F -` / heredoc.
 9. **Toute correction de bug vient avec son test de régression** ; mise à jour de la doc
@@ -139,9 +138,11 @@ dossier `tests/` externe.
 1. `bash scripts/verify.sh` → tests + 0 warning + auto-tests des evals.
    `bash scripts/verify.sh --all` ajoute **l'eval musicale**, les **golden snapshots**
    (serveur :4000 requis) et le **build standalone**. **Rien ne se livre si ce script échoue.**
-2. ⚙️ **Hook installé** : `.git/hooks/pre-push` (via `scripts/install-hooks.sh`) refuse
-   tout push dont `scripts/verify.sh` échoue. Retrait : `rm .git/hooks/pre-push` ;
-   contournement assumé : `git push --no-verify`.
+2. ⚙️ **Hook installé** : `.git/hooks/pre-push` (via `scripts/install-hooks.sh`) :
+   ① refuse un push contenant un SECRET (`scripts/check-secrets.py`, fichiers + historique) ;
+   ② refuse un push dont `scripts/verify.sh` échoue — **renforcé automatiquement** de
+   `--eval --snapshots` quand le serveur répond sur :4000 (sinon contrôles locaux).
+   Retrait : `rm .git/hooks/pre-push` ; contournement assumé : `git push --no-verify`.
 3. Si le frontend a changé : restaurer `frontend_dist` (voir règle 6) **avant** le build.
 4. `cargo build --release --features standalone` → copier le binaire si besoin
    (`build_standalone.sh` produit `~/.local/bin/chordzic`).
@@ -155,9 +156,13 @@ dossier `tests/` externe.
 - `scripts/verify.sh` — **hook de livraison** (tests, 0 warning, auto-tests des evals) ;
   `--all` = + eval musicale + golden snapshots + build standalone.
   `scripts/install-hooks.sh` — installe le pre-push git.
-- `scripts/sync_frontend_dist.sh` — copie le build frontend dans `frontend_dist/` **et**
-  synchronise son suivi git (force-add des assets, retrait des anciens). À lancer après
-  chaque build frontend, avant de commiter.
+- `scripts/sync_frontend_dist.sh` — copie le build frontend dans `frontend_dist/`
+  (en bloc ; artefact **non versionné**). À lancer après chaque build frontend, avant de
+  recompiler le binaire.
+- `scripts/check-secrets.py` — **garde-fou secrets** (fichiers suivis + historique `git`),
+  branché sur le `pre-push` ; `--selftest` prouve qu'il a des dents ; exceptions
+  écrites dans `.secrets-allowlist`. Leçon du 20/09/2026 : un audit « à l'œil » avait
+  manqué une clé d'API dans un script (présente dans 3 commits).
 - `scripts/eval_musical.py` — **EVAL musicale** (rubrique : grille du groove demandé,
   ambitus ≤ 9e M, fenêtre de fondamentale, pompe reggae sans la fondamentale, jazz
   Lead/Accent vierges, déterminisme). `--selftest` vérifie que chaque contrôle a des

@@ -103,7 +103,7 @@ artefact de build) : il se **génère**.
 # 1. construire le frontend (dépôt chordzic-frontend)
 cd ~/Dev/chord-frontend && npm ci && npm run build
 
-# 2. le copier dans server-rs/frontend_dist ET synchroniser le suivi git s'il y a lieu
+# 2. le copier dans server-rs/frontend_dist (artefact NON versionné : rien à commiter)
 cd ~/Dev/zic_dev/dev/play_chords/server-rs && scripts/sync_frontend_dist.sh
 
 # 3. compiler (l'ordre compte : le frontend AVANT le binaire)
