@@ -7,8 +7,9 @@
 # Ne modifie RIEN : aucun arrêt/démarrage de service, aucun commit, aucun push.
 #
 # Usage :
-#   scripts/verify.sh                  # tests + 0 warning + auto-test de l'eval
+#   scripts/verify.sh                  # tests + 0 warning + auto-tests des evals
 #   scripts/verify.sh --eval           # + eval musicale (serveur :4000 requis)
+#   scripts/verify.sh --snapshots      # + golden snapshots render-notes (:4000 requis)
 #   scripts/verify.sh --standalone     # + build release --features standalone
 #   scripts/verify.sh --all            # tout ci-dessus
 #
@@ -21,13 +22,15 @@ cd "$(dirname "$0")/.." || exit 2
 ROUGE=$'\033[0;31m'; VERT=$'\033[0;32m'; JAUNE=$'\033[1;33m'; CYAN=$'\033[0;36m'; RAZ=$'\033[0m'
 ECHECS=0
 FAIRE_EVAL=0
+FAIRE_SNAP=0
 FAIRE_STANDALONE=0
 
 for arg in "$@"; do
   case "$arg" in
     --eval)       FAIRE_EVAL=1 ;;
+    --snapshots)  FAIRE_SNAP=1 ;;
     --standalone) FAIRE_STANDALONE=1 ;;
-    --all)        FAIRE_EVAL=1; FAIRE_STANDALONE=1 ;;
+    --all)        FAIRE_EVAL=1; FAIRE_SNAP=1; FAIRE_STANDALONE=1 ;;
     -h|--help)    sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "argument inconnu : $arg (voir --help)"; exit 2 ;;
   esac
@@ -90,13 +93,17 @@ else
   ko "la compilation a échoué (journal : $LOG_BUILD)"
 fi
 
-# ── 3. Auto-test de l'eval (aucun serveur requis) ─────────────────────────────
-etape "Auto-test de l'eval musicale (--selftest)"
+# ── 3. Auto-tests des evals (aucun serveur requis) ────────────────────────────
+etape "Auto-tests des evals (--selftest)"
 if python3 scripts/eval_musical.py --selftest >/dev/null 2>&1; then
-  ok "les contrôles de la rubrique attrapent bien leurs fautes"
+  ok "rubrique musicale : les contrôles attrapent bien leurs fautes"
 else
-  python3 scripts/eval_musical.py --selftest >/dev/null 2>&1 || true
-  ko "un contrôle de l'eval ne détecte pas sa faute"
+  ko "un contrôle de l'eval musicale ne détecte pas sa faute"
+fi
+if python3 scripts/eval_snapshots.py --selftest >/dev/null 2>&1; then
+  ok "golden snapshots : la comparaison détecte toute dérive"
+else
+  ko "la comparaison des snapshots est aveugle"
 fi
 
 # ── 4. Eval musicale (serveur :4000 requis) ───────────────────────────────────
@@ -112,6 +119,24 @@ if [ "$FAIRE_EVAL" -eq 1 ]; then
       ok "rubrique respectée ($EVAL_LOG)"
     else
       ko "violations de la rubrique musicale (voir le détail ci-dessus)"
+    fi
+  fi
+fi
+
+# ── 4bis. Golden snapshots /render-notes (serveur :4000 requis) ───────────────
+if [ "$FAIRE_SNAP" -eq 1 ]; then
+  etape "Golden snapshots de /render-notes (dérive silencieuse)"
+  if ! curl -sf --max-time 3 localhost:4000/ >/dev/null; then
+    ko "serveur injoignable sur :4000 (lancer `chordj`) — snapshots obligatoires en mode --snapshots"
+  else
+    LOG_SNAP="$(mktemp /tmp/verify-snap-XXXXXX.log)"
+    python3 scripts/eval_snapshots.py 2>&1 | tee "$LOG_SNAP" | sed 's/^/     /'
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+      SNAP="$(grep -oE '[0-9]+ cas conformes' "$LOG_SNAP" | head -1)"
+      ok "aucune dérive ($SNAP)"
+      EVAL_LOG="${EVAL_LOG:+$EVAL_LOG · }$SNAP"
+    else
+      ko "dérive détectée — un rendu a changé (relire le diff, choisir : bug ou choix assumé)"
     fi
   fi
 fi

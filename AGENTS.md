@@ -136,24 +136,25 @@ dossier `tests/` externe.
 
 ## Workflow de livraison
 
-1. `bash scripts/verify.sh` → tests + 0 warning + auto-test de l'eval.
-   `bash scripts/verify.sh --all` ajoute **l'eval musicale** (serveur :4000 requis) et le
-   **build standalone**. **Rien ne se livre si ce script échoue.**
+1. `bash scripts/verify.sh` → tests + 0 warning + auto-tests des evals.
+   `bash scripts/verify.sh --all` ajoute **l'eval musicale**, les **golden snapshots**
+   (serveur :4000 requis) et le **build standalone**. **Rien ne se livre si ce script échoue.**
 2. ⚙️ **Hook installé** : `.git/hooks/pre-push` (via `scripts/install-hooks.sh`) refuse
    tout push dont `scripts/verify.sh` échoue. Retrait : `rm .git/hooks/pre-push` ;
    contournement assumé : `git push --no-verify`.
 3. Si le frontend a changé : restaurer `frontend_dist` (voir règle 6) **avant** le build.
-3. `cargo build --release --features standalone` → copier le binaire si besoin
+4. `cargo build --release --features standalone` → copier le binaire si besoin
    (`build_standalone.sh` produit `~/.local/bin/chordzic`).
-4. `chordj stop` (commande séparée) puis `chordj` ; vérifier le **hash servi** sur :4000
+5. `chordj stop` (commande séparée) puis `chordj` ; vérifier le **hash servi** sur :4000
    et, en réel, vérifier l'effet demandé (pas seulement que « ça compile »).
-5. Mettre à jour `README.md` (routes, notes de version) dans le même commit ; commit
+6. Mettre à jour `README.md` (routes, notes de version) dans le même commit ; commit
    `vX.Y.Z : <description française>`, push après GO d'Eric.
 
 ## Où est le savoir
 
-- `scripts/verify.sh` — **hook de livraison** (tests, 0 warning, eval) ; `--all` = + eval
-  musicale + build standalone. `scripts/install-hooks.sh` — installe le pre-push git.
+- `scripts/verify.sh` — **hook de livraison** (tests, 0 warning, auto-tests des evals) ;
+  `--all` = + eval musicale + golden snapshots + build standalone.
+  `scripts/install-hooks.sh` — installe le pre-push git.
 - `scripts/sync_frontend_dist.sh` — copie le build frontend dans `frontend_dist/` **et**
   synchronise son suivi git (force-add des assets, retrait des anciens). À lancer après
   chaque build frontend, avant de commiter.
@@ -163,6 +164,14 @@ dossier `tests/` externe.
   dents. Seuils en tête de fichier (tolérance de grille `TOL_GRILLE`, `AMBITUS_MAX`,
   `FONDAMENTALE_MIN/MAX`) — **toute modification de seuil se justifie par une mesure**,
   jamais pour faire passer l'eval.
+- `scripts/eval_snapshots.py` + `scripts/snapshots/*.json` — **GOLDEN SNAPSHOTS de
+  `/render-notes`** (détection de dérive silencieuse) : 11 cas de référence, **seed 0**
+  ⇒ sortie déterministe versionnée (2 847 notes figées), 13 contrôles de couverture
+  (walking, comping, nappes, drums jazz/reggae, percus, riff, gimic, lead/accent,
+  break/annotations). **Toute différence est un signal** : soit un choix assumé (on
+  régénère avec `--update`, et on RELIT le diff git), soit une régression (on corrige).
+  `--selftest` prouve que la comparaison détecte toute dérive (même 1 micro-ton).
+  **Jamais de `--update` automatique.**
 - `README.md` — présentation, features, **tableau complet des routes API**, compilation.
 - `GUIDE_UTILISATEUR.md` — guide utilisateur.
 - Grilles de référence pour la fidélité des patterns : `~/ChordZIC/grilles/`
