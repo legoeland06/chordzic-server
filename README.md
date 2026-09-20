@@ -251,6 +251,11 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.19.0 (19/09/2026)** — 🎛️ **CANAL MIDI PAR PISTE** (côté frontend : sélecteur des
+  16 canaux sous le nom de chaque colonne du mixeur, la piste ENTIÈRE déménage avec ses
+  notes + resynchronisation du moteur ; canal 1 réservé à la Percus ; canal 10 étiqueté
+  percussion). Côté serveur : **version alignée sur la release** (`Cargo.toml` 0.1.0 →
+  2.19.0) et **référence du frontend embarqué** mise à jour (`frontend_dist`).
 - **v2.18.6 (18/09/2026)** — 🎸 **HUMANISATION DU RIFF** (demande Eric : « ça manque
   d'humanisation ») : `ReggaeVars.riff_human` (0..=100, défaut 70 — curseur
   côté frontend) appliqué par `riff::expand` : feel de phrase (±5 % de temps),
