@@ -1764,14 +1764,24 @@ struct MetroReq {
     /// Fenêtre du script (visualiseur pygame) — défaut : non (clic seul).
     #[serde(default)]
     visual: bool,
+    /// Sortie audio ciblée : node.name d'un sink PipeWire (route
+    /// GET /metro-devices). Absent/vide = sortie par défaut du système.
+    #[serde(default)]
+    sink: Option<String>,
+    /// Volume du clic (0-100) — défaut 100.
+    #[serde(default)]
+    volume: Option<u8>,
     /// Résout la commande SANS rien lancer (diagnostic / tests).
     #[serde(default)]
     dry_run: bool,
 }
 
-/// POST /metro-start — lance le métronome externe (tempo + signature).
+/// POST /metro-start — lance le métronome externe (tempo + signature + volume,
+/// sur la sortie audio choisie).
 async fn metro_start(State(s): State<AppState>, Json(b): Json<MetroReq>) -> impl IntoResponse {
-    match s.metro.start(b.bpm, &b.signature, b.visual, b.dry_run) {
+    let volume = b.volume.unwrap_or(100);
+    let sink = b.sink.filter(|v| !v.trim().is_empty());
+    match s.metro.start(b.bpm, &b.signature, b.visual, sink, volume, b.dry_run) {
         Ok(i) => (StatusCode::OK, axum::Json(i)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1786,6 +1796,12 @@ async fn metro_stop(State(s): State<AppState>) -> impl IntoResponse {
 /// GET /metro-state — état du métronome (l'UI du bouton s'aligne dessus).
 async fn metro_state(State(s): State<AppState>) -> impl IntoResponse {
     axum::Json(s.metro.info())
+}
+
+/// GET /metro-devices — sorties audio proposées pour le clic (sinks PipeWire :
+/// piano, casque…). Liste vide si PipeWire indisponible → l'UI propose « défaut ».
+async fn metro_devices() -> impl IntoResponse {
+    axum::Json(serde_json::json!({ "sinks": metro::list_sinks() }))
 }
 
 /// Construit les notes à jouer/rendre depuis une requête : notes custom
@@ -3923,6 +3939,7 @@ fn build_app(state: AppState) -> Router {
         .route("/metro-start", post(metro_start))
         .route("/metro-stop", post(metro_stop))
         .route("/metro-state", get(metro_state))
+        .route("/metro-devices", get(metro_devices))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
@@ -5849,28 +5866,82 @@ mod tests {
         }
     }
 
-    /// Wrapper `tempo` présent → `tempo <bpm> <sig> <visuel>` ; absent → repli
-    /// direct sur le python du venv et le script du projet.
+    /// Lancement : python du venv + script + options ; préfixe `chrt -f <prio>`
+    /// quand le droit temps réel est accordé (même logique que le wrapper).
     #[test]
-    fn metro_commande_wrapper_et_repli_venv() {
+    fn metro_commande_et_repli_python3() {
         let tmp = std::env::temp_dir().join("metro_cmd_test");
         let _ = std::fs::create_dir_all(&tmp);
-        let wrapper = tmp.join("tempo");
-        std::fs::write(&wrapper, "#!/bin/bash\n").unwrap();
         let script = tmp.join("metro1.2.py");
         std::fs::write(&script, "").unwrap();
         let python = tmp.join("python3");
         std::fs::write(&python, "").unwrap();
 
-        let (prog, args) = metro::command_for(120.0, "4/4", true, &wrapper, &script, &python);
-        assert_eq!(prog, wrapper.to_string_lossy());
-        assert_eq!(args, vec!["120", "4/4", "yes"]);
+        // Sans RT : python du venv + script + options.
+        let (prog, args) = metro::command_for(120.0, "4/4", true, 70, 95, false, &script, &python);
+        assert_eq!(prog, python.to_string_lossy());
+        assert_eq!(args[0], script.to_string_lossy());
+        assert_eq!(&args[1..], &["120", "4/4", "yes", "--volume", "70"]);
 
-        let absent = tmp.join("pas-de-wrapper");
-        let (prog2, args2) = metro::command_for(92.5, "7/8", false, &absent, &script, &python);
-        assert_eq!(prog2, python.to_string_lossy());
-        assert_eq!(args2[0], script.to_string_lossy());
-        assert_eq!(&args2[1..], &["92.5", "7/8", "no"]);
+        // Avec RT : préfixe `chrt -f <prio>`.
+        let (prog2, args2) = metro::command_for(92.5, "7/8", false, 100, 95, true, &script, &python);
+        assert_eq!(prog2, "chrt");
+        assert_eq!(&args2[..2], &["-f", "95"]);
+        assert_eq!(args2[2], python.to_string_lossy().to_string());
+        assert_eq!(args2[3], script.to_string_lossy().to_string());
+        assert_eq!(&args2[4..], &["92.5", "7/8", "no", "--volume", "100"]);
+
+        // Volume borné à 100.
+        let (_, a3) = metro::command_for(120.0, "4/4", false, 250, 95, false, &script, &python);
+        assert_eq!(a3.last().unwrap(), "100");
+
+        // Python du venv absent → repli sur « python3 » du PATH.
+        let absent = tmp.join("pas-de-python");
+        let (prog4, _) = metro::command_for(120.0, "4/4", false, 50, 95, false, &script, &absent);
+        assert_eq!(prog4, "python3");
+    }
+
+    /// Options passées au script : volume et visuel (yes/no).
+    #[test]
+    fn metro_script_args_volume_et_visuel() {
+        assert_eq!(metro::script_args(120.0, "4/4", true, 80),
+                   vec!["120", "4/4", "yes", "--volume", "80"]);
+        assert_eq!(metro::script_args(92.5, "7/8", false, 0),
+                   vec!["92.5", "7/8", "no", "--volume", "0"]);
+    }
+
+    /// Repli DISPLAY : « X0 » dans /tmp/.X11-unix → « :0 » (fenêtre pygame).
+    #[test]
+    fn metro_repli_display() {
+        let dir = std::env::temp_dir().join("metro_x11_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(metro::x_display_from(&dir), None);
+        std::fs::write(dir.join("X0"), b"").unwrap();
+        assert_eq!(metro::x_display_from(&dir), Some(":0".to_string()));
+        std::fs::remove_file(dir.join("X0")).unwrap();
+        std::fs::write(dir.join("X2"), b"").unwrap();
+        assert_eq!(metro::x_display_from(&dir), Some(":2".to_string()));
+        // Fichiers non « X<n> » ignorés.
+        std::fs::write(dir.join(".X11-unix"), b"").unwrap();
+        assert_eq!(metro::x_display_from(&dir), Some(":2".to_string()));
+    }
+
+    /// Sinks PipeWire extraits du dump : seuls les Audio/Sink comptent.
+    #[test]
+    fn metro_parse_sinks() {
+        let dump = r#"[
+            {"id": 30, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Source", "node.name": "alsa_input.x"}}},
+            {"id": 52, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "alsa_output.casque", "node.description": "Casque"}}},
+            {"id": 88, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "alsa_output.piano"}}}
+        ]"#;
+        let sinks = metro::parse_sinks(dump);
+        assert_eq!(sinks.len(), 2);
+        assert_eq!(sinks[0].id, 52);
+        assert_eq!(sinks[0].label, "Casque");
+        // Sans description : le node.name sert de libellé.
+        assert_eq!(sinks[1].label, "alsa_output.piano");
+        assert!(metro::parse_sinks("pas du json").is_empty());
     }
 
     /// Détection dans /proc : le script ET un lanceur plausible (python/chrt/
@@ -5914,6 +5985,23 @@ mod tests {
         assert!(b3.contains("\"cmd\""), "commande résolue : {b3}");
         assert!(b3.contains("metro1.2.py") || b3.contains("/tempo"), "commande : {b3}");
         assert!(b3.contains("\"running\":false"), "dry_run ne lance rien : {b3}");
+
+        // Volume + sortie ciblée transmis à la commande.
+        let (s4, b4) = req(&app, "POST", "/metro-start",
+            Some(serde_json::json!({"bpm": 100, "signature": "3/4", "volume": 60,
+                                   "sink": "alsa_output.usb-Casque", "dry_run": true}))).await;
+        assert_eq!(s4, StatusCode::OK, "corps : {b4}");
+        assert!(b4.contains("--volume 60"), "volume : {b4}");
+        assert!(b4.contains("PIPEWIRE_NODE=alsa_output.usb-Casque"), "sink : {b4}");
+    }
+
+    /// GET /metro-devices : sorties proposées pour le clic (sinks PipeWire).
+    #[tokio::test]
+    async fn api_metro_devices_liste_les_sorties() {
+        let app = build_app(test_state());
+        let (s, b) = req(&app, "GET", "/metro-devices", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.contains("\"sinks\""), "corps : {b}");
     }
 
     /// POST /metro-stop est idempotent (200 même sans métronome en cours).
