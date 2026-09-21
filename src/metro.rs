@@ -15,19 +15,79 @@
 // ⚠️ C'est un programme AUDIO INDÉPENDANT : il ne se cale PAS sur l'horloge du
 // morceau (ce n'est pas la piste de clic du rendu — voir `click.rs`).
 //
+// SYNCHRO ENREGISTREMENT : `start_epoch_ms` fixe l'heure ABSOLUE (ms Unix) du
+// premier clic — le script ouvre sa sortie puis attend cette date (précision
+// ~1 ms, mesurée 0 ms) → le décompte REC tombe PILE sur la grille du morceau,
+// quel que soit le temps de démarrage du process.
+//
 // Un seul métronome à la fois : `start()` arrête d'abord l'instance courante,
 // y compris celle lancée à la main au clavier (`tempo 120 4/4`).
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bornes de tempo acceptées (BPM) — garde-fou contre les saisies absurdes.
 pub const BPM_MIN: f64 = 30.0;
 pub const BPM_MAX: f64 = 400.0;
 /// Priorité temps réel demandée (surchargeable par METRO_RT_PRIO).
 pub const RT_PRIO_DEFAUT: u32 = 95;
+/// Pré-roll par défaut avant le premier clic (ms) : le temps que le script
+/// démarre (python + PyAudio ≈ 150-300 ms mesuré) avant l'instant demandé.
+pub const PREROLL_MS: u64 = 900;
+/// Fichier de synchro écrit par le script (sortie prête / premier clic).
+pub fn marker_path() -> PathBuf {
+    std::env::var("METRO_MARKER")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/tmp/chordjava/metro_sync.json"))
+}
+
+/// Horodatage epoch (ms Unix).
+pub fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Synchro lue dans le marqueur du script.
+#[derive(Serialize, Clone, Default)]
+pub struct MetroSync {
+    pub ready_epoch_ms: Option<u64>,
+    pub first_click_epoch_ms: Option<u64>,
+    pub start_epoch_ms: Option<u64>,
+    pub beat_ms: Option<f64>,
+    /// Écart réel : premier clic − instant demandé (ms). 0 = pile à l'heure.
+    pub ecart_ms: Option<i64>,
+}
+
+/// Interprète le JSON du marqueur (PUR → testable).
+pub fn parse_sync(json: &str) -> Option<MetroSync> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let g = |k: &str| v.get(k).and_then(|x| x.as_u64());
+    let s = MetroSync {
+        ready_epoch_ms: g("ready_epoch_ms"),
+        first_click_epoch_ms: g("first_click_epoch_ms"),
+        start_epoch_ms: g("start_epoch_ms"),
+        beat_ms: v.get("beat_ms").and_then(|x| x.as_f64()),
+        ecart_ms: None,
+    };
+    let ecart = match (s.first_click_epoch_ms, s.start_epoch_ms) {
+        (Some(f), Some(t)) => Some(f as i64 - t as i64),
+        _ => None,
+    };
+    Some(MetroSync { ecart_ms: ecart, ..s })
+}
+
+/// Lit le marqueur du script (None si absent / illisible).
+pub fn lire_sync() -> Option<MetroSync> {
+    let p = marker_path();
+    let txt = std::fs::read_to_string(p).ok()?;
+    parse_sync(&txt)
+}
 
 /// Dossier du projet métronome.
 pub fn metronome_dir() -> PathBuf {
@@ -78,23 +138,44 @@ pub fn signature_valide(sig: &str) -> bool {
 }
 
 /// Arguments passés au script (PUR → testable).
-pub fn script_args(bpm: f64, sig: &str, visual: bool, volume: u8) -> Vec<String> {
-    vec![
+/// `start_epoch_ms` = date absolue du premier clic (synchro décompte REC) ;
+/// `marker` = fichier JSON de synchro écrit par le script.
+pub fn script_args(
+    bpm: f64,
+    sig: &str,
+    visual: bool,
+    volume: u8,
+    start_epoch_ms: Option<u64>,
+    marker: Option<&Path>,
+) -> Vec<String> {
+    let mut a = vec![
         format_bpm(bpm),
         sig.to_string(),
         if visual { "yes".to_string() } else { "no".to_string() },
         "--volume".to_string(),
         volume.min(100).to_string(),
-    ]
+    ];
+    if let Some(ms) = start_epoch_ms {
+        a.push("--start-epoch-ms".to_string());
+        a.push(ms.to_string());
+    }
+    if let Some(m) = marker {
+        a.push("--marker".to_string());
+        a.push(m.to_string_lossy().to_string());
+    }
+    a
 }
 
 /// Programme + arguments du lancement (PUR → testable sans rien lancer).
 /// `rt` = droit temps réel accordé → préfixe `chrt -f <prio>`.
+#[allow(clippy::too_many_arguments)]
 pub fn command_for(
     bpm: f64,
     sig: &str,
     visual: bool,
     volume: u8,
+    start_epoch_ms: Option<u64>,
+    marker: Option<&Path>,
     prio: u32,
     rt: bool,
     script: &Path,
@@ -106,7 +187,7 @@ pub fn command_for(
         "python3".to_string()
     };
     let mut args = vec![script.to_string_lossy().to_string()];
-    args.extend(script_args(bpm, sig, visual, volume));
+    args.extend(script_args(bpm, sig, visual, volume, start_epoch_ms, marker));
     if rt {
         let mut a = vec!["-f".to_string(), prio.to_string(), prog];
         a.extend(args);
@@ -216,6 +297,8 @@ pub struct MetroInfo {
     /// Sortie ciblée (node.name d'un sink PipeWire) — None = défaut système.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sink: Option<String>,
+    /// Métronome lancé pour un ENREGISTREMENT (décompte + clic de prise).
+    pub rec: bool,
     /// Commande résolue (renvoyée par `dry_run` — diagnostic / tests).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
@@ -226,6 +309,9 @@ pub struct MetroState {
     child: Mutex<Option<Child>>,
     /// Derniers paramètres effectivement lancés.
     last: Mutex<Option<Lance>>,
+    /// Le métronome courant a-t-il été lancé POUR un enregistrement
+    /// (décompte + clic pendant la prise) ? → il s'arrête avec la session.
+    rec_owned: AtomicBool,
 }
 
 /// Paramètres d'un lancement (pour l'état renvoyé à l'UI).
@@ -247,7 +333,26 @@ impl Default for MetroState {
 
 impl MetroState {
     pub fn new() -> Self {
-        MetroState { child: Mutex::new(None), last: Mutex::new(None) }
+        MetroState {
+            child: Mutex::new(None),
+            last: Mutex::new(None),
+            rec_owned: AtomicBool::new(false),
+        }
+    }
+
+    /// Vrai si le métronome courant appartient à une session d'enregistrement.
+    pub fn rec_owned(&self) -> bool {
+        self.rec_owned.load(Ordering::Relaxed)
+    }
+
+    /// Arrête le métronome SEULEMENT s'il appartient à une session REC
+    /// (fin de prise / stop). Un métronome lancé à la main n'est pas touché.
+    pub fn stop_si_rec(&self) -> usize {
+        if self.rec_owned.swap(false, Ordering::Relaxed) {
+            self.stop()
+        } else {
+            0
+        }
     }
 
     /// Est-ce bien le script métronome qui tourne ? (cmdline NUL-séparée de
@@ -298,6 +403,7 @@ impl MetroState {
     }
 
     /// Lance le métronome. `dry_run` résout la commande SANS rien lancer.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &self,
         bpm: f64,
@@ -305,6 +411,8 @@ impl MetroState {
         visual: bool,
         sink: Option<String>,
         volume: u8,
+        start_epoch_ms: Option<u64>,
+        rec: bool,
         dry_run: bool,
     ) -> Result<MetroInfo, String> {
         if !(BPM_MIN..=BPM_MAX).contains(&bpm) {
@@ -316,8 +424,10 @@ impl MetroState {
         let volume = volume.min(100);
         let prio = rt_prio();
         let rt = rt_disponible(prio);
+        let marker = marker_path();
         let (prog, args) = command_for(
-            bpm, sig, visual, volume, prio, rt, &script_path(), &venv_python(),
+            bpm, sig, visual, volume, start_epoch_ms, Some(&marker), prio, rt,
+            &script_path(), &venv_python(),
         );
         let mut cmdline = format!("{} {}", prog, args.join(" "));
         if let Some(s) = &sink {
@@ -332,12 +442,17 @@ impl MetroState {
                 visual,
                 volume,
                 sink,
+                rec,
                 cmd: Some(cmdline),
             });
         }
 
         // Un seul métronome à la fois (le nôtre ou celui lancé au clavier).
         self.stop();
+
+        // Marqueur de synchro : repartir d'un fichier propre (sinon l'UI
+        // lirait la synchro d'un lancement précédent).
+        let _ = std::fs::remove_file(&marker);
 
         // Journal du script (RT accordé/refusé, « VISUAL::yes », erreurs
         // éventuelles de PyAudio) — jamais dans le terminal du serveur.
@@ -381,6 +496,7 @@ impl MetroState {
         let child = cmd.spawn().map_err(|e| format!("Lancement du métronome impossible : {e}"))?;
         let pid = child.id() as i32;
         *self.child.lock().unwrap() = Some(child);
+        self.rec_owned.store(rec, Ordering::Relaxed);
         *self.last.lock().unwrap() = Some(Lance {
             bpm,
             sig: sig.to_string(),
@@ -398,6 +514,7 @@ impl MetroState {
             visual,
             volume,
             sink,
+            rec: self.rec_owned(),
             cmd: None,
         })
     }
@@ -433,6 +550,7 @@ impl MetroState {
         }
         if n > 0 {
             *self.last.lock().unwrap() = None;
+            self.rec_owned.store(false, Ordering::Relaxed);
             println!("🥁 Métronome arrêté ({n} processus)");
         }
         n
@@ -460,6 +578,7 @@ impl MetroState {
                 visual: l.visual,
                 volume: l.volume,
                 sink: l.sink.clone(),
+                rec: self.rec_owned(),
                 cmd: None,
             },
             _ => MetroInfo {
@@ -471,6 +590,7 @@ impl MetroState {
                 visual: false,
                 volume: 100,
                 sink: None,
+                rec: false,
                 cmd: None,
             },
         }

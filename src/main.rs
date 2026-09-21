@@ -535,6 +535,12 @@ struct PlayReq {
     #[serde(default)]
     rec_after_beats: Option<f64>,    // Décompte REC : active l'enregistrement
                                      // après N beats (même horloge que la lecture)
+    /// Métronome EXTERNE (metro1.2.py) pour un ENREGISTREMENT : le serveur
+    /// démarre le script à l'instant EXACT du 1er temps du décompte (pré-roll
+    /// compris) et ne joue PAS son propre clic — le métronome fait le
+    /// décompte ET continue de cliquer pendant la prise.
+    #[serde(default)]
+    metro_rec: Option<MetroRecReq>,
     /// Moteur de rendu pour /render-wav : "fluidsynth" (défaut) | "sfz" | "vst3".
     #[serde(default)]
     engine: Option<String>,
@@ -544,6 +550,23 @@ struct PlayReq {
     /// Exemple : {"9": {"engine":"sfz", "path":"/chemin/ALL.sfz"}}.
     #[serde(default)]
     instruments: Option<std::collections::HashMap<u8, serde_json::Value>>,
+}
+
+/// Paramètres du métronome externe pour un enregistrement (voir PlayReq).
+#[derive(serde::Deserialize, Serialize, Clone)]
+pub struct MetroRecReq {
+    /// Sortie audio du métronome (sink PipeWire ; vide/absent = défaut système).
+    #[serde(default)]
+    pub sink: Option<String>,
+    /// Volume du clic (0-100, défaut 100).
+    #[serde(default)]
+    pub volume: Option<u8>,
+    /// Fenêtre du script (visualiseur).
+    #[serde(default)]
+    pub visual: bool,
+    /// Pré-roll avant le premier clic (ms) — temps de démarrage du script.
+    #[serde(default)]
+    pub preroll_ms: Option<u64>,
 }
 
 /// Réponse standardisée du serveur.
@@ -720,6 +743,8 @@ async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl IntoRes
                 b.rec_after_beats,
                 s.live_input.rec.clone(),
                 b.click_in_render || b.click_separate, // clic serveur seulement si demandé (comportement play_seq)
+                s.metro.clone(),
+                b.metro_rec.clone(),
             );
         } else if let Some(ref n) = b.notes {
             let v = n.clone();
@@ -1771,6 +1796,13 @@ struct MetroReq {
     /// Volume du clic (0-100) — défaut 100.
     #[serde(default)]
     volume: Option<u8>,
+    /// Heure ABSOLUE (ms Unix) du premier clic (synchro décompte REC).
+    #[serde(default)]
+    start_epoch_ms: Option<u64>,
+    /// Le métronome appartient à une session d'enregistrement → il s'arrête
+    /// avec elle (fin de prise / stop).
+    #[serde(default)]
+    rec: Option<bool>,
     /// Résout la commande SANS rien lancer (diagnostic / tests).
     #[serde(default)]
     dry_run: bool,
@@ -1781,7 +1813,10 @@ struct MetroReq {
 async fn metro_start(State(s): State<AppState>, Json(b): Json<MetroReq>) -> impl IntoResponse {
     let volume = b.volume.unwrap_or(100);
     let sink = b.sink.filter(|v| !v.trim().is_empty());
-    match s.metro.start(b.bpm, &b.signature, b.visual, sink, volume, b.dry_run) {
+    match s.metro.start(
+        b.bpm, &b.signature, b.visual, sink, volume,
+        b.start_epoch_ms, b.rec.unwrap_or(false), b.dry_run,
+    ) {
         Ok(i) => (StatusCode::OK, axum::Json(i)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -1796,6 +1831,15 @@ async fn metro_stop(State(s): State<AppState>) -> impl IntoResponse {
 /// GET /metro-state — état du métronome (l'UI du bouton s'aligne dessus).
 async fn metro_state(State(s): State<AppState>) -> impl IntoResponse {
     axum::Json(s.metro.info())
+}
+
+/// GET /metro-sync — synchro réelle du dernier lancement (fichier marqueur du
+/// script) : heures de disponibilité et du PREMIER clic → écart mesuré.
+async fn metro_sync() -> impl IntoResponse {
+    axum::Json(serde_json::json!({
+        "sync": metro::lire_sync(),
+        "now_epoch_ms": metro::epoch_ms(),
+    }))
 }
 
 /// GET /metro-devices — sorties audio proposées pour le clic (sinks PipeWire :
@@ -2002,7 +2046,11 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
                 loop_end,
                 b.rec_after_beats,
                 s.live_input.rec.clone(),
-                true, // clic : le play-along Navig garde son métronome
+                // Clic serveur : coupé si le métronome EXTERNE fait le
+                // décompte et la prise (sinon deux métronomes en même temps).
+                b.metro_rec.is_none(),
+                s.metro.clone(),
+                b.metro_rec.clone(),
             );
             drop(guard);
             let dur = all_notes.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max)
@@ -2018,6 +2066,9 @@ async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
 /// (CC120 All Sound Off + CC123 All Notes Off + CC121 Reset Controllers).
 async fn navig_stop_midi(State(s): State<AppState>) -> impl IntoResponse {
     s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Métronome de décompte REC : il appartient à la session → on l'arrête
+    // avec elle (un métronome lancé à la main n'est pas touché).
+    s.metro.stop_si_rec();
     // État de reconnaissance d'accords remis à zéro (idem POST /stop).
     s.live_input.active.lock().unwrap().clear();
     for ch in 0..16u8 {
@@ -2055,6 +2106,8 @@ fn midi_play_custom(
     rec_after_beats: Option<f64>,
     rec_state: Arc<std::sync::Mutex<Option<live_input::RecSession>>>,
     click_enabled: bool,
+    metro: Arc<metro::MetroState>,
+    metro_rec: Option<MetroRecReq>,
 ) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -2135,6 +2188,16 @@ fn midi_play_custom(
         // s'accumulaient). Horloge UNIQUE (start.elapsed()) → clic et notes
         // parfaitement synchrones, même en boucle et après un scrub.
         let tempo_ms = tempo_us_of(tempo) / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même tempo que le SMF du rendu
+        // ── MÉTRONOME EXTERNE (décompte + clic de REC) ──
+        // Le script démarre en ~150-300 ms (python + PyAudio) : on insère un
+        // PRÉ-ROLL pour que son premier clic tombe sur le zéro de la grille,
+        // puis on lui donne cette heure ABSOLUE (--start-epoch-ms, précision
+        // mesurée ~0 ms). Le métronome remplace le clic du serveur.
+        let epoch0 = metro::epoch_ms();
+        let start_offset_ms = match &metro_rec {
+            Some(m) => m.preroll_ms.unwrap_or(metro::PREROLL_MS),
+            None => 0,
+        };
         // DÉCOMPTE REC : le clic sonne seul pendant `rec_after_beats` beats
         // (pré-roll), puis le play-along (notes) ET l'enregistrement
         // démarrent ENSEMBLE — même instant, même horloge. Le backing joue
@@ -2194,7 +2257,10 @@ fn midi_play_custom(
         macro_rules! push_ev {
             ($t_ms:expr, $ev:expr) => {{
                 seq += 1;
-                let t_us = (($t_ms) * 1000.0).round() as i64;
+                // + pré-roll : tout le plan (clic, notes, activation REC) est
+                // décalé du même offset → le zéro de la grille = epoch0 +
+                // start_offset_ms (heure donnée au métronome externe).
+                let t_us = ((($t_ms) + start_offset_ms as f64) * 1000.0).round() as i64;
                 heap.push((-t_us, seq, $ev));
             }};
         }
@@ -2260,6 +2326,41 @@ fn midi_play_custom(
         for i in 0..sorted.len() {
             plan_note!(i);
         }
+        // Métronome externe : heure du PREMIER clic du décompte (grille) →
+        // epoch absolu demandé au script. On interroge la grille de clic sans
+        // la consommer. Si le script refuse de démarrer, le clic SERVEUR reste
+        // actif (repli) : jamais d'enregistrement sans métronome.
+        let mut click_enabled = click_enabled;
+        if let Some(m) = &metro_rec {
+            let (nb, nc, no) = next_click_state(
+                b, cycle, offset_ms, loop_playback, loop_start, loop_end,
+                pass0_len_ms, loop_len_ms, total_int,
+            );
+            let beat_in_cycle = if nc == 0 { nb as f64 - start_at } else { nb as f64 - loop_start };
+            let shift = click.delay_ms.load(Ordering::Relaxed) as f64;
+            let premier_clic_ms = (no + beat_in_cycle * tempo_ms + shift).max(0.0);
+            let cible = epoch0 + start_offset_ms + premier_clic_ms.round() as u64;
+            let sig_txt = format!("{}/{}", (sig_code_v / 10).max(1), sig_code_v % 10);
+            let vol = m.volume.unwrap_or(100);
+            match metro.start(
+                tempo as f64, &sig_txt, m.visual,
+                m.sink.clone().filter(|v| !v.trim().is_empty()),
+                vol, Some(cible), true, false,
+            ) {
+                Ok(_) => {
+                    // Le métronome fait le décompte ET la prise : pas de clic
+                    // serveur (sinon deux métronomes superposés).
+                    click_enabled = false;
+                    println!(
+                        "🥁 Décompte REC par le métronome externe : 1er clic à {cible} ms \
+                         (pré-roll {start_offset_ms} ms)"
+                    );
+                }
+                Err(e) => println!("⚠️  métronome externe indisponible ({e}) → clic serveur"),
+            }
+        }
+        // Clic serveur : planifié seulement s'il n'est pas remplacé par le
+        // métronome externe (ou en repli si celui-ci n'a pas démarré).
         if click_enabled {
             plan_click!();
         }
@@ -2276,7 +2377,9 @@ fn midi_play_custom(
             // seule — le décompte (clic) et le play-along sont parfaitement
             // synchrones (plus de décalage Web Audio vs MIDI).
             if let Some(rb) = rec_after_beats {
-                if !rec_started && now >= rec_activation_ms(start_at, rb, tempo_ms) {
+                if !rec_started
+                    && now >= rec_activation_ms(start_at, rb, tempo_ms) + start_offset_ms as f64
+                {
                     rec_started = true;
                     *rec_state.lock().unwrap() = Some(live_input::RecSession::new());
                 }
@@ -2865,6 +2968,9 @@ async fn rec_midi(State(s): State<AppState>, Json(b): Json<RecMidiReq>) -> impl 
     } else {
         let started = rec.is_some(); // session activée par le décompte serveur ?
         let (notes, expr) = rec.take().map(|sess| (sess.notes, sess.expr)).unwrap_or_default();
+        drop(rec);
+        // Fin de prise : le métronome de décompte REC n'a plus lieu de tourner.
+        s.metro.stop_si_rec();
         axum::Json(serde_json::json!({ "ok": true, "notes": notes, "expr": expr, "started": started }))
     }
 }
@@ -3940,6 +4046,7 @@ fn build_app(state: AppState) -> Router {
         .route("/metro-stop", post(metro_stop))
         .route("/metro-state", get(metro_state))
         .route("/metro-devices", get(metro_devices))
+        .route("/metro-sync", get(metro_sync))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
@@ -5878,13 +5985,15 @@ mod tests {
         std::fs::write(&python, "").unwrap();
 
         // Sans RT : python du venv + script + options.
-        let (prog, args) = metro::command_for(120.0, "4/4", true, 70, 95, false, &script, &python);
+        let (prog, args) =
+            metro::command_for(120.0, "4/4", true, 70, None, None, 95, false, &script, &python);
         assert_eq!(prog, python.to_string_lossy());
         assert_eq!(args[0], script.to_string_lossy());
         assert_eq!(&args[1..], &["120", "4/4", "yes", "--volume", "70"]);
 
         // Avec RT : préfixe `chrt -f <prio>`.
-        let (prog2, args2) = metro::command_for(92.5, "7/8", false, 100, 95, true, &script, &python);
+        let (prog2, args2) =
+            metro::command_for(92.5, "7/8", false, 100, None, None, 95, true, &script, &python);
         assert_eq!(prog2, "chrt");
         assert_eq!(&args2[..2], &["-f", "95"]);
         assert_eq!(args2[2], python.to_string_lossy().to_string());
@@ -5892,21 +6001,68 @@ mod tests {
         assert_eq!(&args2[4..], &["92.5", "7/8", "no", "--volume", "100"]);
 
         // Volume borné à 100.
-        let (_, a3) = metro::command_for(120.0, "4/4", false, 250, 95, false, &script, &python);
+        let (_, a3) =
+            metro::command_for(120.0, "4/4", false, 250, None, None, 95, false, &script, &python);
         assert_eq!(a3.last().unwrap(), "100");
 
         // Python du venv absent → repli sur « python3 » du PATH.
         let absent = tmp.join("pas-de-python");
-        let (prog4, _) = metro::command_for(120.0, "4/4", false, 50, 95, false, &script, &absent);
+        let (prog4, _) =
+            metro::command_for(120.0, "4/4", false, 50, None, None, 95, false, &script, &absent);
         assert_eq!(prog4, "python3");
+    }
+
+    /// Synchro REC : date absolue du premier clic + fichier marqueur transmis.
+    #[test]
+    fn metro_args_synchro_et_marqueur() {
+        let tmp = std::env::temp_dir().join("metro_cmd_test");
+        let _ = std::fs::create_dir_all(&tmp);
+        let script = tmp.join("metro1.2.py");
+        let python = tmp.join("python3");
+        let marker = tmp.join("metro_sync.json");
+        let (_, args) = metro::command_for(
+            120.0, "4/4", false, 80, Some(1_790_000_000_000), Some(&marker), 95, false,
+            &script, &python,
+        );
+        assert!(args.contains(&"--start-epoch-ms".to_string()), "args : {args:?}");
+        let i = args.iter().position(|a| a == "--start-epoch-ms").unwrap();
+        assert_eq!(args[i + 1], "1790000000000");
+        let j = args.iter().position(|a| a == "--marker").unwrap();
+        assert_eq!(args[j + 1], marker.to_string_lossy().to_string());
+    }
+
+    /// Marqueur de synchro : écart premier clic − heure demandée.
+    #[test]
+    fn metro_parse_sync_calcule_ecart() {
+        let json = r#"{"bpm":120.0,"signature":"4/4","beat_ms":500.0,
+                       "ready_epoch_ms":1790000000400,"first_click_epoch_ms":1790000000902,
+                       "start_epoch_ms":1790000000900}"#;
+        let s = metro::parse_sync(json).expect("marqueur lisible");
+        assert_eq!(s.ecart_ms, Some(2));
+        assert_eq!(s.beat_ms, Some(500.0));
+        assert!(metro::parse_sync("pas du json").is_none());
+        // Marqueur écrit avant le premier clic : pas encore d'écart.
+        let partiel = r#"{"ready_epoch_ms":1}"#;
+        let p = metro::parse_sync(partiel).unwrap();
+        assert_eq!(p.ecart_ms, None);
+        assert_eq!(p.first_click_epoch_ms, None);
+    }
+
+    /// GET /metro-sync répond (l'UI peut afficher l'écart réel de synchro).
+    #[tokio::test]
+    async fn api_metro_sync_repond() {
+        let app = build_app(test_state());
+        let (s, b) = req(&app, "GET", "/metro-sync", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.contains("\"now_epoch_ms\""), "corps : {b}");
     }
 
     /// Options passées au script : volume et visuel (yes/no).
     #[test]
     fn metro_script_args_volume_et_visuel() {
-        assert_eq!(metro::script_args(120.0, "4/4", true, 80),
+        assert_eq!(metro::script_args(120.0, "4/4", true, 80, None, None),
                    vec!["120", "4/4", "yes", "--volume", "80"]);
-        assert_eq!(metro::script_args(92.5, "7/8", false, 0),
+        assert_eq!(metro::script_args(92.5, "7/8", false, 0, None, None),
                    vec!["92.5", "7/8", "no", "--volume", "0"]);
     }
 
