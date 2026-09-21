@@ -35,6 +35,7 @@ mod host;
 mod live_input;
 mod midi_export;
 mod midi;
+mod metro;
 mod mpe;
 mod pads;
 mod kits;
@@ -286,6 +287,10 @@ struct AppState {
     /// gardé pour un kill/wait propre au redémarrage suivant (pas de
     /// zombie). None = l'instance courante a été lancée par chordj.
     fluid_child: Arc<Mutex<Option<std::process::Child>>>,
+    /// Métronome EXTERNE (script `metro1.2.py` d'Eric, via le wrapper `tempo`)
+    /// lancé par le bouton du transport : un seul à la fois, sur le tempo et
+    /// la signature du morceau (routes /metro-start|stop|state).
+    metro: Arc<metro::MetroState>,
 }
 
 /// Ports MIDI disponibles, en cache (TTL ~250 ms) : l'énumération ALSA via
@@ -1741,6 +1746,46 @@ async fn navig_click_stop() -> impl IntoResponse {
     click::stop_click();
     click::stop_dual();
     (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true })))
+}
+
+// ─── Métronome EXTERNE « tempo » (metro1.2.py) ─────────────────────────────
+//
+// Le bouton du transport lance le métronome standalone d'Eric sur le tempo et
+// la signature DU MORCEAU (wrapper `tempo` → venv + priorité SCHED_FIFO).
+// Re-cliquer l'arrête. C'est un programme audio INDÉPENDANT : pas de synchro
+// avec l'horloge du morceau (la piste de clic du rendu, c'est `click.rs`).
+
+#[derive(serde::Deserialize)]
+struct MetroReq {
+    /// Tempo du morceau (BPM).
+    bpm: f64,
+    /// Signature rythmique du morceau (ex. « 4/4 »).
+    signature: String,
+    /// Fenêtre du script (visualiseur pygame) — défaut : non (clic seul).
+    #[serde(default)]
+    visual: bool,
+    /// Résout la commande SANS rien lancer (diagnostic / tests).
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// POST /metro-start — lance le métronome externe (tempo + signature).
+async fn metro_start(State(s): State<AppState>, Json(b): Json<MetroReq>) -> impl IntoResponse {
+    match s.metro.start(b.bpm, &b.signature, b.visual, b.dry_run) {
+        Ok(i) => (StatusCode::OK, axum::Json(i)).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": e }))).into_response(),
+    }
+}
+
+/// POST /metro-stop — arrête le métronome (le nôtre ou celui lancé au clavier).
+async fn metro_stop(State(s): State<AppState>) -> impl IntoResponse {
+    let n = s.metro.stop();
+    (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true, "stopped": n })))
+}
+
+/// GET /metro-state — état du métronome (l'UI du bouton s'aligne dessus).
+async fn metro_state(State(s): State<AppState>) -> impl IntoResponse {
+    axum::Json(s.metro.info())
 }
 
 /// Construit les notes à jouer/rendre depuis une requête : notes custom
@@ -3874,6 +3919,10 @@ fn build_app(state: AppState) -> Router {
         .route("/navig-last-wav", get(navig_last_wav))
         .route("/navig-play-midi", post(navig_play_midi))
         .route("/navig-stop-midi", post(navig_stop_midi))
+        // Métronome EXTERNE (metro1.2.py) — bouton du transport
+        .route("/metro-start", post(metro_start))
+        .route("/metro-stop", post(metro_stop))
+        .route("/metro-state", get(metro_state))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
@@ -3982,6 +4031,7 @@ async fn main() {
         pad_players: Arc::new(Mutex::new(HashMap::new())),
         last_seed: Arc::new(Mutex::new(None)),
         fluid_child: Arc::new(Mutex::new(None)),
+        metro: Arc::new(metro::MetroState::new()),
         live: Arc::new(Live {
             tracks: Mutex::new(vec![
                 LiveTrack::new(0, 51, 60),
@@ -4517,6 +4567,7 @@ mod tests {
             pad_players: Arc::new(Mutex::new(HashMap::new())),
             last_seed: Arc::new(Mutex::new(None)),
             fluid_child: Arc::new(Mutex::new(None)),
+            metro: Arc::new(metro::MetroState::new()),
             live: Arc::new(Live {
                 tracks: Mutex::new(vec![
                     LiveTrack::new(0, 51, 60),
@@ -5785,6 +5836,100 @@ mod tests {
         let nonzero = samples.iter().filter(|&&v| v != 0).count();
         assert!(nonzero > 1000, "le WAV doit contenir du son réel (nonzero={nonzero})");
     }
+    // ── Métronome EXTERNE (metro1.2.py) ────────────────────────────
+
+    /// Signature : N/M avec un dénominateur « battable » (1/2/4/8/16).
+    #[test]
+    fn metro_signature_valide_refuse_les_fantaisies() {
+        for ok in ["4/4", "3/4", "7/8", "6/8", "1/1", "5/16", "12/2"] {
+            assert!(metro::signature_valide(ok), "{ok} devrait être accepté");
+        }
+        for ko in ["", "4", "4/", "/4", "4/5", "0/4", "17/4", "4/3", "abc", "4/4/4"] {
+            assert!(!metro::signature_valide(ko), "{ko} devrait être refusé");
+        }
+    }
+
+    /// Wrapper `tempo` présent → `tempo <bpm> <sig> <visuel>` ; absent → repli
+    /// direct sur le python du venv et le script du projet.
+    #[test]
+    fn metro_commande_wrapper_et_repli_venv() {
+        let tmp = std::env::temp_dir().join("metro_cmd_test");
+        let _ = std::fs::create_dir_all(&tmp);
+        let wrapper = tmp.join("tempo");
+        std::fs::write(&wrapper, "#!/bin/bash\n").unwrap();
+        let script = tmp.join("metro1.2.py");
+        std::fs::write(&script, "").unwrap();
+        let python = tmp.join("python3");
+        std::fs::write(&python, "").unwrap();
+
+        let (prog, args) = metro::command_for(120.0, "4/4", true, &wrapper, &script, &python);
+        assert_eq!(prog, wrapper.to_string_lossy());
+        assert_eq!(args, vec!["120", "4/4", "yes"]);
+
+        let absent = tmp.join("pas-de-wrapper");
+        let (prog2, args2) = metro::command_for(92.5, "7/8", false, &absent, &script, &python);
+        assert_eq!(prog2, python.to_string_lossy());
+        assert_eq!(args2[0], script.to_string_lossy());
+        assert_eq!(&args2[1..], &["92.5", "7/8", "no"]);
+    }
+
+    /// Détection dans /proc : le script ET un lanceur plausible (python/chrt/
+    /// wrapper tempo) — un simple `cat metro1.2.py` n'est PAS un métronome.
+    #[test]
+    fn metro_cmdline_detecte_le_script() {
+        assert!(metro::MetroState::cmdline_is_metro(b"python3\0metro1.2.py\0120\04/4\0yes\0"));
+        assert!(metro::MetroState::cmdline_is_metro(b"chrt\0-f\095\0python3\0metro1.2.py\0120\04/4\0no\0"));
+        assert!(metro::MetroState::cmdline_is_metro(b"/usr/bin/tempo\0120\04/4\0yes\0"));
+        assert!(!metro::MetroState::cmdline_is_metro(b"cat\0metro1.2.py\0"));
+        assert!(!metro::MetroState::cmdline_is_metro(b"chords-server-rs\0"));
+        assert!(!metro::MetroState::cmdline_is_metro(b""));
+    }
+
+    /// GET /metro-state répond toujours (l'UI s'aligne dessus au montage).
+    #[tokio::test]
+    async fn api_metro_state_repond() {
+        let app = build_app(test_state());
+        let (s, b) = req(&app, "GET", "/metro-state", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.contains("\"running\""), "corps : {b}");
+    }
+
+    /// POST /metro-start : garde-fous AVANT tout lancement (400), et dry_run
+    /// qui résout la commande sans rien démarrer.
+    #[tokio::test]
+    async fn api_metro_start_valide_et_refuse() {
+        let app = build_app(test_state());
+        let (s, b) = req(&app, "POST", "/metro-start",
+            Some(serde_json::json!({"bpm": 120, "signature": "4/4/x"}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "corps : {b}");
+        assert!(b.contains("Signature"), "corps : {b}");
+
+        let (s2, b2) = req(&app, "POST", "/metro-start",
+            Some(serde_json::json!({"bpm": 5, "signature": "4/4"}))).await;
+        assert_eq!(s2, StatusCode::BAD_REQUEST, "corps : {b2}");
+
+        let (s3, b3) = req(&app, "POST", "/metro-start",
+            Some(serde_json::json!({"bpm": 120, "signature": "4/4", "visual": true, "dry_run": true}))).await;
+        assert_eq!(s3, StatusCode::OK, "corps : {b3}");
+        assert!(b3.contains("\"cmd\""), "commande résolue : {b3}");
+        assert!(b3.contains("metro1.2.py") || b3.contains("/tempo"), "commande : {b3}");
+        assert!(b3.contains("\"running\":false"), "dry_run ne lance rien : {b3}");
+    }
+
+    /// POST /metro-stop est idempotent (200 même sans métronome en cours).
+    #[tokio::test]
+    async fn api_metro_stop_idempotent() {
+        // ⚠️ Sur le poste de dev, ne JAMAIS stopper un métronome réellement en
+        // cours (Eric peut jouer pendant les tests) : on saute ce cas.
+        if !metro::MetroState::metro_pids().is_empty() {
+            return;
+        }
+        let app = build_app(test_state());
+        let (s, b) = req(&app, "POST", "/metro-stop", None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.contains("\"ok\":true"), "corps : {b}");
+    }
+
 }
 
 #[cfg(test)]
