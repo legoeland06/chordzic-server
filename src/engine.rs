@@ -522,13 +522,13 @@ pub fn render_wav_with_engine(
             .unwrap_or(Engine::FluidSynth); // piste sans instrument → FluidSynth
         let wav = match &engine {
             Engine::FluidSynth => {
-                let smf = crate::render::generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo as u16);
+                let smf = crate::render::generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo as u16, cfg.use432);
                 crate::render::render_wav_raw(&smf, soundfont, duration_sec)?
             }
             Engine::Sfz(p) => render_sfz(&notes, tempo, p.as_str(), duration_sec)?,
             Engine::Vst3(p) => render_vst3(&notes, tempo, p.as_str(), duration_sec)?,
             Engine::Sf2(p) => {
-                let smf = crate::render::generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo as u16);
+                let smf = crate::render::generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo as u16, cfg.use432);
                 crate::render::render_wav_raw(&smf, p.as_str(), duration_sec)?
             }
         };

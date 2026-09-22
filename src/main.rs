@@ -516,6 +516,11 @@ struct PlayReq {
     /// gamme à leur voicing. `false` (défaut) = approche standard.
     #[serde(default)]
     diatonic_ext: bool,
+    /// ACCORDAGE A=432 Hz (Eric 22/09/2026) : le RENDU FluidSynth applique un
+    /// RPN « Channel Fine Tuning » (−31,77 cents) sur chaque canal mélodique →
+    /// A = 432 Hz au lieu de 440. `false` (défaut) = 440 Hz.
+    #[serde(default)]
+    use432: bool,
     #[serde(default)]
     start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
     #[serde(default)]
@@ -933,6 +938,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
             minor: t.minor,
         }),
         diatonic_ext: b.diatonic_ext,
+        use432: b.use432,
     };
 
     (notes_arrays, beats, rcfg)
@@ -1235,7 +1241,7 @@ async fn render_wav(
         }
 
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16);
+        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
         let tb = merged.iter()
             .map(|n| n.start_time + n.duration)
             .fold(0.0, f64::max);
@@ -2685,7 +2691,7 @@ async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> impl I
             });
         }
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16);
+        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
         let tb = merged.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max);
         (smf, tb, merged)
     } else {

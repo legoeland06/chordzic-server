@@ -229,6 +229,49 @@ pub struct RenderCfg {
     /// la 9e (puis la 6e) DIATONIQUE de la gamme. `false` = approche standard
     /// (notes de l'accord uniquement).
     pub diatonic_ext: bool,
+    /// ACCORDAGE A=432 Hz (Eric 22/09/2026) : quand `true`, le RENDU FluidSynth
+    /// est accordé A=432 via un RPN « Channel Fine Tuning » (0x0001) de
+    /// −31,77 cents sur chaque canal mélodique → la lecture navigateur ET les
+    /// exports (WAV/MP3/MIDI) sonnent en 432. Paramètre d'ACCORDAGE (et non
+    /// Pitch Bend) : indépendant de la plage de bend du synthé, roulé dans le
+    /// fichier rendu.
+    pub use432: bool,
+}
+
+/// Valeur 14 bits du RPN « Channel Fine Tuning » (0x0001).
+/// 8192 (0x2000) = 440 Hz (aucun changement). A=432 → ratio 432/440 =
+/// −31,77 cents → 8192 × (1 − 31,77/100) ≈ 5589.
+#[allow(dead_code)] // valeur de référence documentée (aucune modification de l'accordage)
+pub const FINE_TUNING_440: u16 = 8192;
+pub const FINE_TUNING_432: u16 = 5589;
+
+/// Écrit la séquence RPN « Channel Fine Tuning » (0x0001) sur un canal (tick 0) :
+/// sélection du RPN (CC 101/100), entrée de données MSB/LSB (CC 6/38), RPN null.
+fn push_fine_tuning(evs: &mut Vec<Ev>, ch: u8, val: u16) {
+    let msb = ((val >> 7) & 0x7F) as u8;
+    let lsb = (val & 0x7F) as u8;
+    e(evs, 0, &[0xB0 | ch, 101, 0]);   // RPN MSB = 0
+    e(evs, 0, &[0xB0 | ch, 100, 1]);   // RPN LSB = 1 → Fine Tuning
+    e(evs, 0, &[0xB0 | ch, 6, msb]);   // Data Entry MSB
+    e(evs, 0, &[0xB0 | ch, 38, lsb]);  // Data Entry LSB
+    e(evs, 0, &[0xB0 | ch, 101, 127]); // RPN null
+    e(evs, 0, &[0xB0 | ch, 100, 127]);
+}
+
+/// Canaux MÉLODIQUES d'un rendu : tous les canaux porteurs de notes, SAUF le
+/// kit de batterie (canal 9) et les pistes marquées `drums` (percussions sur un
+/// autre canal, ex. Percus) — l'accordage n'a pas de sens pour la percussion.
+fn melodic_channels(notes: &[CustomNote], tracks: &[TrackCfg]) -> Vec<u8> {
+    let mut chans: Vec<u8> = notes.iter().map(|n| n.channel).collect();
+    for t in tracks {
+        if !t.drums && t.channel != CH_DRUMS {
+            chans.push(t.channel);
+        }
+    }
+    chans.retain(|c| *c != CH_DRUMS);
+    chans.sort_unstable();
+    chans.dedup();
+    chans
 }
 
 /// Tonalité du morceau : `tonic` = classe de hauteur (0 = C), `minor` = mode.
@@ -512,6 +555,7 @@ impl Default for RenderCfg {
             kits: Default::default(),
             tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -1024,6 +1068,14 @@ pub fn generate_smf_fmt0(
             }
         }
     }
+    // ── Accordage A=432 Hz (option) : RPN Fine Tuning sur chaque canal
+    //    mélodique (le kit de batterie — canal 9 — n'est jamais accordé).
+    if cfg.use432 {
+        for ch in melodic_channels(&notes, &cfg.tracks) {
+            push_fine_tuning(&mut evs, ch, FINE_TUNING_432);
+        }
+    }
+
     for n in &notes {
         let start_tick = (n.start_time * tpb as f64).round() as u32;
         let end_tick = ((n.start_time + n.duration) * tpb as f64).round() as u32;
@@ -2948,7 +3000,7 @@ pub fn render_tracks_individual(
         }
 
         // SMF de la piste seule (program change + notes du canal)
-        let smf = generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo);
+        let smf = generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo, cfg.use432);
         // 🥁 Kit de batterie PERSO : TOUTE piste de percussion (canal 9 ET
         // pistes `drums: true`, ex. la piste Percus du canal 1) est MIXÉE
         // depuis les échantillons du kit (v1.1) au lieu d'être synthétisée
@@ -3121,7 +3173,7 @@ pub fn generate_click_smf(tempo: u16, beats_per_bar: u64, total_beats: f64, acce
         3 => vec![TrackCfg { channel: 15, program: 116, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() }],
         _ => vec![], // métronome GM : kit drums natif, pas de program change
     };
-    generate_smf_from_custom(&notes, &tracks, tempo)
+    generate_smf_from_custom(&notes, &tracks, tempo, false)
 }
 
 /// Mélange deux WAV 16-bit (même fréquence d'échantillonnage) :
@@ -3182,6 +3234,7 @@ pub fn generate_smf_from_custom(
     notes: &[CustomNote],
     tracks: &[TrackCfg],
     tempo: u16,
+    use432: bool,
 ) -> Vec<u8> {
     let tpb = TICKS_PER_BEAT;
     let tempo_us = (60_000_000u64 / tempo.max(1) as u64) as u32;
@@ -3223,6 +3276,13 @@ pub fn generate_smf_from_custom(
 
     // Trier les notes par start_time
     audible.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap_or(std::cmp::Ordering::Equal));
+
+    // ── Accordage A=432 Hz (option) : RPN Fine Tuning sur chaque canal mélodique.
+    if use432 {
+        for ch in melodic_channels(&audible, tracks) {
+            push_fine_tuning(&mut evs, ch, FINE_TUNING_432);
+        }
+    }
 
     for n in &audible {
         let start_tick = (n.start_time * tpb as f64).round() as u32;
@@ -3337,6 +3397,7 @@ mod tests {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
@@ -3360,6 +3421,7 @@ mod tests {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
@@ -3610,6 +3672,7 @@ mod tests {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3696,7 +3759,7 @@ mod tests {
             CustomNote { channel: 1, start_time: 0.5,  pitch: 67, duration: 0.5, velocity: 90 },
             CustomNote { channel: 5, start_time: 1.0,  pitch: 72, duration: 0.5, velocity: 80 },
         ];
-        let smf = generate_smf_from_custom(&notes, &tracks, 120);
+        let smf = generate_smf_from_custom(&notes, &tracks, 120, false);
         let evs = parse_smf_notes(&smf);
         // Aucune note ne reste sur les canaux drums de saisie (1, 5).
         assert!(evs.iter().all(|&(ch, _, _)| ch != 1 && ch != 5),
@@ -3716,7 +3779,7 @@ mod tests {
         // Piste drums MUTÉE : ses notes sont filtrées (silence).
         let mut muted = tracks.clone();
         muted[1].mute = true; // piste Percus canal 1 muette
-        let smf2 = generate_smf_from_custom(&notes, &muted, 120);
+        let smf2 = generate_smf_from_custom(&notes, &muted, 120, false);
         let evs2 = parse_smf_notes(&smf2);
         assert!(!evs2.iter().any(|&(ch, p, _)| ch == 9 && p == 64),
             "une piste drums muette ne doit pas sonner");
@@ -3736,6 +3799,7 @@ mod tests {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3769,6 +3833,7 @@ mod tests_courtes {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
@@ -3777,6 +3842,37 @@ mod tests_courtes {
                 TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
         }
+    }
+
+    /// Accordage A=432 (Eric 22/09/2026) : le SMF rendu contient la séquence
+    /// RPN « Channel Fine Tuning » (CC 101/100/6/38) sur les canaux MÉLODIQUES,
+    /// JAMAIS sur le kit de batterie (canal 9), et rien quand l'option est
+    /// éteinte.
+    #[test]
+    fn accordage_432_rpn_dans_le_smf() {
+        let notes_arrays = vec![vec![60u8, 64, 67]];
+        let beats = vec![4.0f64];
+
+        let mut cfg = cfg_test();
+        cfg.use432 = false;
+        let off = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        assert!(!off.windows(2).any(|w| w[0] == 0xB0 && w[1] == 101), "440 : aucun RPN attendu");
+
+        cfg.use432 = true;
+        let on = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let msb = ((FINE_TUNING_432 >> 7) & 0x7F) as u8;
+        let lsb = (FINE_TUNING_432 & 0x7F) as u8;
+        let has = |smf: &[u8], ch: u8, ctl: u8, val: u8|
+            smf.windows(3).any(|w| w[0] == 0xB0 | ch && w[1] == ctl && w[2] == val);
+        for ch in [CH_LEAD, CH_BASS, CH_STR, CH_ACC] {
+            assert!(has(&on, ch, 101, 0), "ch {ch}: RPN MSB");
+            assert!(has(&on, ch, 100, 1), "ch {ch}: RPN LSB");
+            assert!(has(&on, ch, 6, msb), "ch {ch}: data entry MSB");
+            assert!(has(&on, ch, 38, lsb), "ch {ch}: data entry LSB");
+            assert!(has(&on, ch, 101, 127), "ch {ch}: RPN null");
+        }
+        // Le kit de batterie n'est jamais accordé.
+        assert!(!has(&on, CH_DRUMS, 100, 1), "canal 9 ne doit pas être accordé");
     }
 
     /// Notation 8: (croche = 0,5 temps) : lead plaqué, basse tenue bc, drums
@@ -5484,6 +5580,7 @@ mod tests_courtes {
             }],
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
@@ -5540,6 +5637,7 @@ mod tests_courtes {
             }],
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ],
@@ -5580,6 +5678,7 @@ mod tests_triolets {
             structure: Vec::new(),
             reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
+            use432: false,
             tracks: vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
