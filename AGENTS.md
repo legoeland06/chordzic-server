@@ -40,7 +40,12 @@ muet ; l'auto-détection est préférable), `REC_COMP_MS` (compensation latence 
 
 ```
 src/
-├── main.rs         # routes HTTP, AppState, cache de session (last_seed)
+├── main.rs         # TABLE DE ROUTAGE (67 routes), cache de session (last_seed),
+│                   # helpers MIDI/notes — en cours d'allègement : le détail des
+│                   # handlers part dans `routes/`
+├── state.rs        # AppState (état global partagé, champs pub(crate))
+├── routes/         # un module par domaine de routes (handlers pub(crate)) :
+│                   #   metro.rs = clic + métronome + navig-click (24/09/2026)
 ├── render.rs       # generate_notes = l'ORCHESTRATEUR (283 l. après l'extraction du
 │                   #   24/09/2026 ; 1160 l. avant) + UNE fonction par famille de piste :
 │                   #   notes_lead, notes_riff, notes_gimic, notes_stab, notes_basse,

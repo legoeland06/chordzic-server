@@ -276,6 +276,10 @@ normalisation anti-saturation, cycle de vie des grilles.
     famille de piste (`notes_lead`, `notes_riff`, `notes_par_temps`,
     `notes_gimic`, `notes_stab`, `notes_basse`, `notes_nappes`, `notes_drums`,
     `notes_percus`, `filtrer_breaks`, `pickup_break`).
+  * **découpage de `main.rs` (en cours)** : `AppState` sort dans **`state.rs`**
+    (champs `pub(crate)`) et les handlers partent dans **`routes/`** (un module
+    par domaine ; premier extrait : `routes/metro.rs` = clic + métronome +
+    navig-click, 9 routes). `main.rs` ne garde que la TABLE DE ROUTAGE.
   * Compteur de tests : **336** (330 → 336 selon les commits ; `AGENTS.md` et
     ce README font foi à chaque livraison).
 

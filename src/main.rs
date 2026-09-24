@@ -40,7 +40,9 @@ mod mpe;
 mod pads;
 mod kits;
 mod patterns;
+mod state;
 mod presets;
+mod routes;
 mod reggae;
 mod render;
 mod riff;
@@ -65,9 +67,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tower_http::cors::CorsLayer;
 use patterns::{groove_code, pat};
+use state::{AppState, MidiLink};
+use routes::metro::{get_click, metro_devices, metro_start, metro_state, metro_stop, metro_sync, navig_click_start, navig_click_stop, post_click};
 use midi::{
     apply_tracks, init_midi, note_midi, play_notes, rch, pb, cc, pc, no_mv, ChordEv, Live, LiveTrack,
-    MidiHandle, TrackCfg as MidiTrackCfg,
+    TrackCfg as MidiTrackCfg,
 };
 
 // ─── Frontend embarqué (mode standalone) ────────────────────────────────
@@ -227,72 +231,6 @@ fn find_soundfont() -> Option<String> {
 
 // ─── État global ────────────────────────────────────────────────────────
 
-/// Connexion MIDI vivante : handle midir + nom du port connecté.
-/// Le nom contient le PID du client ALSA (ex: "FLUID Synth (1452036):…")
-/// → il change à chaque redémarrage de FluidSynth, ce qui permet de
-/// détecter une connexion devenue muette.
-struct MidiLink {
-    handle: MidiHandle,
-    port: String,
-}
-
-impl Clone for MidiLink {
-    fn clone(&self) -> Self {
-        MidiLink {
-            handle: Arc::clone(&self.handle),
-            port: self.port.clone(),
-        }
-    }
-}
-
-/// État partagé du serveur, injecté dans chaque route via Axum State.
-#[derive(Clone)]
-struct AppState {
-    /// Connexion MIDI vers FluidSynth (None si pas de port).
-    /// Arc<Mutex<…>> pour permettre la RECONNEXION automatique depuis les
-    /// handlers (la connexion meurt si FluidSynth redémarre).
-    midi: Arc<Mutex<Option<MidiLink>>>,
-    /// Génération de lecture MIDI (mode Navig) : chaque play incrémente,
-    /// chaque thread vérifie que SA génération est toujours la courante avant
-    /// de jouer → un stop/relance invalide proprement les anciennes lectures.
-    midi_gen: Arc<std::sync::atomic::AtomicU64>,
-    live: Arc<Live>,            // État live mutable partagé entre threads HTTP et audio
-    soundfont: Option<String>,  // Chemin vers la SoundFont (pour render-wav)
-    click: Arc<click::ClickState>, // Config du clic (mode rendu uniquement)
-    /// Compensation de latence de l'entrée AUDIO (ms) — appliquée à la pose
-    /// des prises de pistes audio (mode Navig) : le signal du piano arrive au
-    /// navigateur avec quelques ms de délai matériel (USB/PipeWire) ; le clip
-    /// est décalé PLUS TÔT de cette valeur pour rester calé sur la grille.
-    audio_in_latency_ms: Arc<std::sync::atomic::AtomicU32>,
-    /// Derniers WAV rendus pour la lecture SÉPARÉE (main, clic) + durée totale :
-    /// un scrub (start_at) relance la lecture depuis l'offset SANS re-rendre
-    /// (FluidSynth ≈ 3 s — le clic lane doit être instantané comme en MIDI).
-    rendered_dual: Arc<Mutex<Option<(String, String, f64)>>>,
-    /// Entrée MIDI live (notes tenues sur le clavier du pianiste) — sert la
-    /// reconnaissance d'accords en mode Live (route GET /live-input).
-    live_input: Arc<live_input::LiveInputState>,
-    /// Moteur live (monitoring des notes du pianiste) — source au choix :
-    /// thru MIDI (Roland GM, défaut), VST3 (Surge XT → audio USB →
-    /// haut-parleurs du Roland) ou FluidSynth (SoundFont GM, son PC).
-    live_instrument: Arc<live_instrument::LiveInstrumentState>,
-    /// Lectures serveur des pads en cours (fichier → process ffplay) —
-    /// route POST /pad-trigger (retrigger) ; POST /pad-stop coupe tout.
-    pad_players: Arc<Mutex<HashMap<String, std::process::Child>>>,
-    /// Dernier seed musical EFFECTIF utilisé par un rendu (render-notes /
-    /// render-wav) : le live (play) le réutilise quand la requête n'en
-    /// fournit pas → le mode Live joue EXACTEMENT ce que le mode Navig
-    /// affiche (PianoRoll) et entend (WAV), au lieu d'un groove aléatoire
-    /// différent à chaque lecture.
-    last_seed: Arc<Mutex<Option<u64>>>,
-    /// Process FluidSynth LIVE lancé par le serveur (changement de banque) :
-    /// gardé pour un kill/wait propre au redémarrage suivant (pas de
-    /// zombie). None = l'instance courante a été lancée par chordj.
-    fluid_child: Arc<Mutex<Option<std::process::Child>>>,
-    /// Métronome EXTERNE (script `metro1.2.py` d'Eric, via le wrapper `tempo`)
-    /// lancé par le bouton du transport : un seul à la fois, sur le tempo et
-    /// la signature du morceau (routes /metro-start|stop|state).
-    metro: Arc<metro::MetroState>,
-}
 
 /// Ports MIDI disponibles, en cache (TTL ~250 ms) : l'énumération ALSA via
 /// PipeWire est coûteuse (~ms) et le flux MPE envoie ~180 messages/s — la
@@ -1710,164 +1648,6 @@ async fn get_reggae_vars() -> impl IntoResponse {
     }))
 }
 
-async fn get_click(State(s): State<AppState>) -> impl IntoResponse {
-    let c = click::load(&s.click);
-    let cfg = serde_json::json!({
-        "volume": c.volume,
-        "accent": c.accent,
-        "sound": c.sound,
-        "sound_name": click::sound_name(c.sound),
-        "in_render": c.in_render,
-        "out_device": c.out_device,
-        "delay_ms": c.delay_ms,
-        "sounds": [
-            { "id": 0, "name": "Métronome GM" },
-            { "id": 1, "name": "Woodblock" },
-            { "id": 2, "name": "Agogo" },
-            { "id": 3, "name": "Taiko" },
-        ],
-    });
-    (StatusCode::OK, axum::Json(cfg))
-}
-
-#[derive(serde::Deserialize)]
-struct ClickReq {
-    volume: Option<u8>,
-    accent: Option<bool>,
-    sound: Option<u8>,
-    in_render: Option<bool>,
-    out_device: Option<String>,
-    delay_ms: Option<i32>,
-}
-
-/// POST /click — met à jour la config de la piste de clic.
-async fn post_click(State(s): State<AppState>, Json(b): Json<ClickReq>) -> impl IntoResponse {
-    let st = &s.click;
-    if let Some(v) = b.volume {
-        st.volume.store(v.min(100), std::sync::atomic::Ordering::Relaxed);
-    }
-    if let Some(v) = b.accent {
-        st.accent.store(v, std::sync::atomic::Ordering::Relaxed);
-    }
-    if let Some(v) = b.sound {
-        st.sound.store(v.min(3), std::sync::atomic::Ordering::Relaxed);
-    }
-    if let Some(v) = b.in_render {
-        st.in_render.store(v, std::sync::atomic::Ordering::Relaxed);
-    }
-    if let Some(d) = b.out_device {
-        let d2 = if d.is_empty() { None } else { Some(d) };
-        *st.out_device.lock().unwrap() = d2;
-    }
-    if let Some(v) = b.delay_ms {
-        st.delay_ms.store(v.clamp(-200, 200), std::sync::atomic::Ordering::Relaxed);
-    }
-    (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true })))
-}
-
-#[derive(serde::Deserialize)]
-struct ClickStartReq {
-    file: String,           // nom du fichier /rendered/<file> (clic)
-    device: Option<String>, // sortie dédiée (None = défaut)
-    start_in_ms: u64,       // délai avant lecture (handshake avec le navigateur)
-}
-
-/// POST /navig-click-start — le serveur joue le clic séparé sur la sortie
-/// choisie, synchronisé avec le démarrage du navigateur (start_in_ms).
-async fn navig_click_start(State(s): State<AppState>, Json(b): Json<ClickStartReq>) -> impl IntoResponse {
-    let dir = std::env::temp_dir().join("chordj_rendered");
-    let path = dir.join(&b.file);
-    if !path.exists() {
-        return (StatusCode::NOT_FOUND, "Clic introuvable").into_response();
-    }
-    let delay = s.click.delay_ms.load(std::sync::atomic::Ordering::Relaxed);
-    match click::play_click_wav(path.to_str().unwrap_or(""), b.device, b.start_in_ms, delay) {
-        Ok(()) => (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("Clic : {}", e)).into_response(),
-    }
-}
-
-/// POST /navig-click-stop — arrête le clic séparé (ou la lecture double canaux).
-async fn navig_click_stop() -> impl IntoResponse {
-    click::stop_click();
-    click::stop_dual();
-    (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true })))
-}
-
-// ─── Métronome EXTERNE « tempo » (metro1.2.py) ─────────────────────────────
-//
-// Le bouton du transport lance le métronome standalone d'Eric sur le tempo et
-// la signature DU MORCEAU (wrapper `tempo` → venv + priorité SCHED_FIFO).
-// Re-cliquer l'arrête. C'est un programme audio INDÉPENDANT : pas de synchro
-// avec l'horloge du morceau (la piste de clic du rendu, c'est `click.rs`).
-
-#[derive(serde::Deserialize)]
-struct MetroReq {
-    /// Tempo du morceau (BPM).
-    bpm: f64,
-    /// Signature rythmique du morceau (ex. « 4/4 »).
-    signature: String,
-    /// Fenêtre du script (visualiseur pygame) — défaut : non (clic seul).
-    #[serde(default)]
-    visual: bool,
-    /// Sortie audio ciblée : node.name d'un sink PipeWire (route
-    /// GET /metro-devices). Absent/vide = sortie par défaut du système.
-    #[serde(default)]
-    sink: Option<String>,
-    /// Volume du clic (0-100) — défaut 100.
-    #[serde(default)]
-    volume: Option<u8>,
-    /// Heure ABSOLUE (ms Unix) du premier clic (synchro décompte REC).
-    #[serde(default)]
-    start_epoch_ms: Option<u64>,
-    /// Le métronome appartient à une session d'enregistrement → il s'arrête
-    /// avec elle (fin de prise / stop).
-    #[serde(default)]
-    rec: Option<bool>,
-    /// Résout la commande SANS rien lancer (diagnostic / tests).
-    #[serde(default)]
-    dry_run: bool,
-}
-
-/// POST /metro-start — lance le métronome externe (tempo + signature + volume,
-/// sur la sortie audio choisie).
-async fn metro_start(State(s): State<AppState>, Json(b): Json<MetroReq>) -> impl IntoResponse {
-    let volume = b.volume.unwrap_or(100);
-    let sink = b.sink.filter(|v| !v.trim().is_empty());
-    match s.metro.start(
-        b.bpm, &b.signature, b.visual, sink, volume,
-        b.start_epoch_ms, b.rec.unwrap_or(false), b.dry_run,
-    ) {
-        Ok(i) => (StatusCode::OK, axum::Json(i)).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": e }))).into_response(),
-    }
-}
-
-/// POST /metro-stop — arrête le métronome (le nôtre ou celui lancé au clavier).
-async fn metro_stop(State(s): State<AppState>) -> impl IntoResponse {
-    let n = s.metro.stop();
-    (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true, "stopped": n })))
-}
-
-/// GET /metro-state — état du métronome (l'UI du bouton s'aligne dessus).
-async fn metro_state(State(s): State<AppState>) -> impl IntoResponse {
-    axum::Json(s.metro.info())
-}
-
-/// GET /metro-sync — synchro réelle du dernier lancement (fichier marqueur du
-/// script) : heures de disponibilité et du PREMIER clic → écart mesuré.
-async fn metro_sync() -> impl IntoResponse {
-    axum::Json(serde_json::json!({
-        "sync": metro::lire_sync(),
-        "now_epoch_ms": util::epoch_ms(),
-    }))
-}
-
-/// GET /metro-devices — sorties audio proposées pour le clic (sinks PipeWire :
-/// piano, casque…). Liste vide si PipeWire indisponible → l'UI propose « défaut ».
-async fn metro_devices() -> impl IntoResponse {
-    axum::Json(serde_json::json!({ "sinks": metro::list_sinks() }))
-}
 
 /// Construit les notes à jouer/rendre depuis une requête : notes custom
 /// (piano roll) fusionnées avec la génération classique, ou génération seule.
