@@ -41,8 +41,12 @@ muet ; l'auto-détection est préférable), `REC_COMP_MS` (compensation latence 
 ```
 src/
 ├── main.rs         # routes HTTP, AppState, cache de session (last_seed)
-├── render.rs       # generate_notes : l'ORCHESTRATEUR (toutes les pistes), voicings,
-│                   # KeyMap (tonalité par section), annotations_catalog
+├── render.rs       # generate_notes = l'ORCHESTRATEUR (283 l. après l'extraction du
+│                   #   24/09/2026 ; 1160 l. avant) + UNE fonction par famille de piste :
+│                   #   notes_lead, notes_riff, notes_gimic, notes_stab, notes_basse,
+│                   #   notes_nappes, notes_drums, notes_percus, notes_par_temps,
+│                   #   filtrer_breaks (BREAKs) et pickup_break (relance) ;
+│                   #   voicings, KeyMap (tonalité par section), annotations_catalog
 ├── patterns.rs     # hits reggae/jazz/percus (socles + variation par seed)
 ├── walking.rs      # ligne de walking bass, detect_key_tonality, approches diatoniques
 ├── riff.rs         # banque de phrases de RIFF + humanisation (expand)

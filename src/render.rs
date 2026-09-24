@@ -2194,6 +2194,525 @@ fn notes_basse(
     out
 }
 
+/// LEAD (canal 0) sur la mesure courante : pompe du style (`lead_rhythm`),
+/// skank reggae transposé une octave plus bas, APPIU LEAD au contretemps d'un
+/// temps fort (jamais simultané avec un appui Accent, >= 2 mesures d'écart).
+/// Piste Jazz = VIERGE (règle Eric).
+///
+/// `last_appui` par `&mut` : mémoire de la dernière mesure d'appui.
+/// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_lead(
+    cfg: &RenderCfg, sf: &StructFlags, lead_mute: bool, lead_vol: u8,
+    lead_voicing: &[u8], harm_voicing: &[u8], short_chord: bool,
+    reggae_chop: f64, bc: f64, abs_beats: f64, nq: u32, bpb: f64,
+    binaire: bool, appui_hash: u64, appui_lead: bool, gap_ok: bool,
+    mes_cour: u32, last_appui: &mut Option<u32>,
+) -> Vec<CustomNote> {
+    let mut out: Vec<CustomNote> = Vec::new();
+// ── Lead — pompe skank : staccato sur contretemps ──
+// Start = beat + 0.5 (contretemps 8ème), durée 0.25 (1/16 staccato).
+// En REGGAE (fidèle à R.json, canal 0) : la pompe est sur le 3e
+// TRIOLET (beat + 2/3) avec une durée de 1/12 — pas le contretemps.
+// Accord < 1 temps : plaqué au début (le contretemps déborderait).
+// JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
+// la walking bass, le comping piano et la drums faire le travail.
+if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
+    && !sf.vamp && !sf.stab && !sf.riff
+{
+    let lv = sc(lead_vol, 127);
+    let reggae_pompe = cfg.pattern == "reggae";
+    // REGGAE (binaire ET ternaire) : la pompe lead est transposée
+    // UNE OCTAVE PLUS BAS (demande Eric) — le skank descend dans le
+    // registre grave, comme la basse. Les notes déjà basses (< A1)
+    // restent telles quelles. Les autres styles gardent l'octave.
+    let lead_pitch = |n: u8| if reggae_pompe && n >= 33 { n - 12 } else { n };
+    if short_chord {
+        // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16 staccato
+        // sur les accords courts des autres styles.
+        let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
+        let dur = if reggae_pompe { reggae_chop } else { bc.min(0.25) };
+        out.extend(CustomNote::plaque(CH_LEAD, abs_beats, &hauteurs, dur, lv));
+    } else {
+        for b in 0..nq {
+            // APPIU LEAD : la Lead reste TOUJOURS en contretemps
+            // (règle Eric) — sa version longue est posée au
+            // CONTRETEMPS d'un temps fort (t1 ou t3 selon le hash),
+            // tenue 1 DEMI-TEMPS (0.5) au lieu du staccato court
+            // (l'Accent, lui, tient 1 temps plein). Remplace la
+            // pompe de ce temps. Jamais simultané avec l'appui
+            // Accent (un seul kind par mesure) ni trop proche
+            // (≥ 2 mesures entre deux appuis, règle Eric).
+            let beat_mes = ((abs_beats + b as f64) % bpb) as u32;
+            let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
+            if appui_lead && gap_ok && beat_mes == appui_beat {
+                let off = if binaire { 0.5 } else { 2.0 / 3.0 };
+                // REGGAE : même longueur FIXE que la pompe (le plaqué
+                // « tenu » n'existe que pour les autres styles).
+                let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
+                let d = base.min(bc - b as f64 - off).max(0.0);
+                if d > 0.0 {
+                    let hauteurs: Vec<u8> = harm_voicing.iter().map(|&n| lead_pitch(n)).collect();
+                    out.extend(CustomNote::plaque(CH_LEAD, abs_beats + b as f64 + off, &hauteurs, d, lv));
+                }
+                *last_appui = Some(mes_cour);
+                continue; // pas de pompe staccato sur ce temps
+            }
+            // Rythme du style (`lead_rhythm`) : chaque style a SA pompe
+            // — rock = croches de guitare, pop = plaqué, bossa = syncopé,
+            // onedrop/reggae = skank… (demande Eric 13/09 : le lead ne
+            // doit plus sonner reggae dans tous les styles).
+            for &(off, dur) in lead_rhythm(&cfg.pattern, binaire) {
+                let off = swing(off, binaire);
+                let start = abs_beats + b as f64 + off;
+                let d = dur.min(bc - b as f64 - off).max(0.0);
+                if d <= 0.0 { continue; }
+                let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
+                out.extend(CustomNote::plaque(CH_LEAD, start, &hauteurs, d, lv));
+            }
+        }
+    }
+}
+    out
+}
+
+/// RIFF (annotation `<RIFF>` / `** RIFF`) — PHRASE de LEAD tirée de
+/// `riff.rs` (1, 2 ou 4 mesures) : réserve PAR MESURE (voicing regroupé +
+/// degrés de SA tonalité), fill/breath -> phrase allégée, fin de phrase ->
+/// MONTÉE, approche diatonique avant l'accord suivant. Remplace la pompe.
+///
+/// `riff_free` par `&mut` : la phrase RÉSERVE les mesures qu'elle couvre.
+/// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_riff(
+    cfg: &RenderCfg, sf: &StructFlags, notes_arrays: &[Vec<u8>], beats: &[f64],
+    keymap: &KeyMap, chord_starts: &[f64], chord: &[u8], ci: usize,
+    mes_cour: u32, abs_beats: f64, short_chord: bool, lead_mute: bool,
+    lead_vol: u8, host_seed: u64, binaire: bool, bpb: f64,
+    riff_free: &mut usize,
+) -> Vec<CustomNote> {
+    let mut out: Vec<CustomNote> = Vec::new();
+    let mut rf = *riff_free;
+// ── RIFF (annotation `<RIFF> … </RIFF>` ou `** RIFF`) — PHRASE de
+// LEAD tirée dans la banque `riff.rs` (arpèges, pédales, syncopes,
+// question-réponse, montées, allégées, doubles-croches, triolets…).
+// Le MOTIF dure 1, 2 ou 4 mesures (tirage PAR PHRASE, plus par
+// mesure) ; FILL/respiration → phrase ALLÉGÉE, fin de phrase / de
+// plage / veille de section → MONTÉE (crescendo), et quand il reste
+// un demi-temps libre avant l'accord suivant : APPROCHE diatonique
+// (chromatique si la tonalité est inconnue). Remplace la pompe.
+if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord
+    && ci >= rf
+{
+    let caps = riff_caps(notes_arrays, &chord_starts, cfg, bpb, ci);
+    // Réserve PAR MESURE de la CAPACITÉ : chaque mesure porte SON
+    // accord (voicing regroupé) + les degrés de SA tonalité
+    // (modulations). La phrase puisera mesure par mesure.
+    let pools: Vec<Vec<u8>> = (0..caps)
+        .map(|k| {
+            let m = mes_cour + k as u32;
+            let ch: &[u8] = notes_arrays
+                .get(ci + k)
+                .filter(|n| n.len() > 1)
+                .map(|n| &n[1..])
+                .unwrap_or(&[]);
+            riff_pool(ch, keymap.at(m))
+        })
+        .collect();
+    // Réserve COMMUNE (borne basse/aiguë + indices disponibles) :
+    // l'indice d'un pas doit exister dans la mesure o\u00f9 il tombe.
+    let pool_min = pools.iter().map(|p| p.len()).min().unwrap_or(0);
+    let pool_lo = pools.iter().filter_map(|p| p.first().copied()).min().unwrap_or(60);
+    let pool_hi = pools.iter().filter_map(|p| p.last().copied()).max().unwrap_or(60);
+    // Générateur-HÔTE (comme le piano) : le lead respire pendant un
+    // fill/breath et monte en fin de phrase.
+    let host_ev = crate::host::host_events_v(host_seed, mes_cour, &cfg.reggae);
+    let simple = host_ev.fill || host_ev.breath || sf.build;
+    let base_ctx = crate::riff::RiffCtx {
+        binaire,
+        bars: caps as u8,
+        pool_len: pool_min,
+        pool_lo,
+        pool_hi,
+        simple,
+        final_bar: false,
+        variety: cfg.reggae.riff_variety,
+        seed: host_seed,
+        phrase_idx: (abs_beats / bpb).floor() as u32,
+    };
+    let (mut phrase, mut oct) = crate::riff::pick(&base_ctx);
+    // FIN de phrase : la phrase tombe sur la fin de la plage RIFF, une
+    // veille de section ou une fin de phrase du générateur-hôte → on
+    // préfère une MONTÉE (crescendo), à longueur identique.
+    if !simple && riff_final_boundary(cfg, host_seed, mes_cour + phrase.bars as u32, bpb) {
+        let (p2, o2) = crate::riff::pick(&crate::riff::RiffCtx {
+            final_bar: true,
+            bars: phrase.bars,
+            ..base_ctx
+        });
+        phrase = p2;
+        oct = o2;
+    }
+    // Durée RÉELLE de la phrase (sa longueur, pas la capacité).
+    let phrase_bars = phrase.bars as usize;
+    let span_beats: f64 = (0..phrase_bars)
+        .map(|k| beats.get(ci + k).copied().unwrap_or(0.0))
+        .sum();
+    let lv = sc(lead_vol, 127);
+    // Seed d'HUMANISATION de la phrase (stable : la lecture Live rejoue
+    // exactement le même jeu que le Navig).
+    let hseed = mix64(host_seed ^ ((base_ctx.phrase_idx as u64).wrapping_mul(0x517C_C1B7_2722_0A95)));
+    // Les pas sont répartis sur les mesures : chacun puise dans la
+    // réserve de SA mesure (la phrase se transpose sur les accords).
+    let mut last_off = -1.0f64;
+    for (mes_k, pool) in pools.iter().enumerate() {
+        let m0 = mes_k as f64 * bpb;
+        let m1 = m0 + beats.get(ci + mes_k).copied().unwrap_or(bpb);
+        for (off, pitch, vel, dur) in crate::riff::expand(
+            phrase, pool, oct, lv, binaire, span_beats, cfg.reggae.riff_human, hseed,
+        ) {
+            if off < m0 - 1e-9 || off >= m1 - 1e-9 {
+                continue; // pas hors de CETTE mesure (autre réserve)
+            }
+            last_off = last_off.max(off);
+            out.push(CustomNote::note(
+                CH_LEAD, abs_beats + off, pitch,
+                dur.min((m1 - off).max(0.03125)), vel,
+            ));
+        }
+    }
+    // La phrase couvre `phrase.bars` mesures : la suite attend.
+    rf = ci + phrase.bars.max(1) as usize;
+    // APPROCHE du dernier demi-temps vers l'accord SUIVANT — quand il
+    // change (ou en montée finale) et si la place est libre (aucun pas
+    // de la phrase sur ce demi-temps). La cible = la FONDAMENTALE du
+    // voicing de l'accord suivant (même registre que le riff), et la
+    // note = le degré diatonique juste en dessous (demi-ton si la
+    // tonalité est inconnue) : elle AMÈNE l'accord suivant.
+    let next_ci = ci + phrase.bars.max(1) as usize;
+    let next: Option<&Vec<u8>> = notes_arrays.get(next_ci).filter(|n| !n.is_empty());
+    let same = notes_arrays.get(next_ci) == notes_arrays.get(ci);
+    if let Some(nx) = next {
+        if (!same || phrase.kind == crate::riff::RiffKind::Montee)
+            && span_beats - last_off > 0.5 + 1e-9
+        {
+            let m_next = mes_cour + phrase_bars as u32;
+            let ton_next = keymap.at(m_next);
+            let next_chord: &[u8] = if nx.len() > 1 { &nx[1..] } else { &[] };
+            let target = riff_pool(next_chord, ton_next)
+                .first()
+                .copied()
+                .unwrap_or(60);
+            let p = ton_next
+                .and_then(|t| t.step_below(target))
+                .unwrap_or_else(|| target.saturating_sub(1));
+            out.push(CustomNote::note(CH_LEAD, abs_beats + span_beats - 0.5, p, 0.5, (lv as i16 + 6).clamp(1, 127) as u8));
+        }
+    }
+}
+    *riff_free = rf;
+    out
+}
+
+/// Coups « PAR TEMPS » de la mesure : pattern de batterie EXACT du style
+/// (rock / pop / bossa / onedrop… — jazz et reggae sont générés hors boucle
+/// par `notes_drums`) + l'ACCENT sur les temps 2 & 4.
+///
+/// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_par_temps(
+    cfg: &RenderCfg, sf: &StructFlags, slots: u32, abs_beats: f64,
+    bpb: u32, binaire: bool, short_chord: bool, drums_mute: bool,
+    drums_vol: u8, acc_mute: bool, acc_vol: u8, harm_voicing: &[u8],
+    seed: u64, reggae_chop: f64, bc: f64, acc_sur_temps: bool,
+    appui_acc: bool, gap_ok: bool, mes_cour: u32,
+    last_appui: &mut Option<u32>,
+) -> Vec<CustomNote> {
+    let mut out: Vec<CustomNote> = Vec::new();
+// ── Drums + Accent : par temps ────────────
+for b in 0..slots {
+    // Beat absolu pour le pattern (wrap à bpb)
+    let bar_beat = (abs_beats as u32 + b) % bpb;
+    let t0 = abs_beats + b as f64;   // Début du temps
+    // Contretemps : croche BINAIRE (t+0.5) ou 3e TRIOLET de croche
+    // (t+2/3) selon le GROOVE — le hi-hat swingue comme la pompe lead.
+    let up = t0 + if binaire { 0.5 } else { 2.0 / 3.0 };
+    // Accord < 1 temps : pas de contretemps (il déborderait de l'accord)
+    let play_up = !short_chord;
+
+    // ── Drums — pattern exact comme drum_hit() ──────────
+    if !drums_mute && !sf.drums_muted() {
+        let dv = sc(drums_vol, 127);
+
+        // Pre-calculs des vélocités scalées (identiques au SMF)
+        let hh_beat = sc(dv, 80);   // HH sur temps (fort)
+        let hh_eighth = sc(dv, 65); // HH sur croche (doux)
+        let hh55 = sc(dv, 55);
+        let hh45 = sc(dv, 45);
+        let hh40 = sc(dv, 10);      // HH ghost
+
+        // Durée drums : 1/16 (0.25 beat) — one-shot
+        let mut hit = |p: u8, v: u8, at: f64| {
+            // Humanisation : vélocité ±8 (timing inchangé pour ne pas
+            // déborder des accords courts).
+            let (vd, _) = drum_jitter(seed, bar_beat as u8, (at * 12.0) as u8, p);
+            out.push(CustomNote::drums(at, p, 0.25, v.saturating_add_signed(vd)));
+        };
+
+        match cfg.pattern.as_str() {
+            "reggae" => {
+                // Drums reggae générés hors boucle (jazz_hits/
+                // reggae_hits) — voir plus haut.
+            }
+            "jazz" => {
+                // Drums jazz générés hors boucle (jazz_hits/
+                // reggae_hits) — voir plus haut.
+            }
+            "pop" => {
+                match bar_beat % 4 {
+                    0 => {
+                        hit(KICK, sc(dv, 85), t0);
+                        hit(HH, sc(dv, 50), t0);
+                    }
+                    1 => {
+                        hit(SNARE, sc(dv, 70), t0);
+                        hit(HH, sc(dv, 50), t0);
+                    }
+                    2 => { hit(KICK, sc(dv, 75), t0); }
+                    3 => {
+                        hit(SNARE, sc(dv, 65), t0);
+                        hit(HH, sc(dv, 50), t0);
+                    }
+                    _ => {}
+                }
+                if play_up { hit(HH, sc(dv, 45), up); }
+            }
+            "bossa" => {
+                match bar_beat % 4 {
+                    0 => {
+                        hit(KICK, sc(dv, 55), t0);
+                        hit(HH, hh45, t0);
+                    }
+                    1 => {
+                        hit(SNARE, sc(dv, 30), t0);
+                        hit(HH, hh45, t0);
+                    }
+                    2 => {
+                        hit(KICK, sc(dv, 60), t0);
+                        hit(HH, hh45, t0);
+                    }
+                    3 => {
+                        hit(KICK, sc(dv, 50), t0);
+                        hit(HH, hh45, t0);
+                    }
+                    _ => {}
+                }
+                if play_up { hit(HH, hh40, up); }
+            }
+            "onedrop" => {
+                match bar_beat % 4 {
+                    0 => {
+                        hit(KICK, sc(dv, 90), t0);
+                        hit(HH, hh55, t0);
+                    }
+                    1 => { hit(HH, hh40, t0); }
+                    2 => {
+                        hit(KICK, sc(dv, 90), t0);
+                        hit(RIM, sc(dv, 65), t0);
+                        hit(HH, hh45, t0);
+                    }
+                    3 => { hit(HH, hh55, t0); }
+                    _ => {}
+                }
+                if play_up { hit(HH, hh40, up); }
+            }
+            // Pattern par défaut : ROCK
+            _ => {
+                match bar_beat % 4 {
+                    0 => {
+                        hit(KICK, sc(dv, 90), t0);
+                        hit(HH, hh_beat, t0);
+                    }
+                    1 => {
+                        hit(SNARE, sc(dv, 75), t0);
+                        hit(HH, hh_beat, t0);
+                    }
+                    2 => {
+                        hit(KICK, sc(dv, 80), t0);
+                        hit(HH, hh_beat, t0);
+                    }
+                    3 => {
+                        hit(SNARE, sc(dv, 70), t0);
+                        hit(HH, hh_beat, t0);
+                    }
+                    _ => {}
+                }
+                if play_up { hit(HH, hh_eighth, up); }
+            }
+        }
+        // GROOVE TERNAIRE — SHUFFLE du hi-hat : 1er triolet de croche
+        // (ghost) en plus du contretemps décalé au 3e triolet (`up`).
+        // Rend le groove ternaire audible sur TOUS les styles
+        // (rock/pop/onedrop/bossa), demande Eric 13/09.
+        if !binaire && play_up && cfg.pattern != "reggae" && cfg.pattern != "jazz" {
+            hit(HH, sc(dv, 35), t0 + 1.0 / 3.0);
+        }
+    }
+
+    // ── Accent (temps 2&4) ──────────────────────
+    // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
+    // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
+    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+        && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
+    {
+        let av = sc(acc_vol, 127);
+        // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
+        // lieu du coup sec 1/8) — jamais simultané avec l'appui
+        // Lead (un seul kind par mesure) ni trop proche (≥ 2
+        // mesures entre deux appuis, règle Eric).
+        let tenu = appui_acc && gap_ok && bar_beat == 1;
+        if tenu {
+            *last_appui = Some(mes_cour);
+        }
+        // REGGAE : longueur FIXE (1/12 ou 1/16) — plus de coup sec
+        // 1/8 ni d'accord tenu 1 temps (demande Eric 10/09).
+        let reggae_acc = cfg.pattern == "reggae";
+        let dur = if reggae_acc {
+            reggae_chop
+        } else if tenu {
+            1.0f64.min(bc - b as f64)
+        } else {
+            0.125
+        };
+        out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
+    }
+    // Événement Accent « sur le temps » : un accord posé sur le
+    // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
+    // de phrase, règle Eric). Indépendant des appuis (position
+    // différente : temps 1).
+    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+        && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
+    {
+        let av = sc(acc_vol, 127);
+        // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
+        let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
+        out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
+    }
+}
+    out
+}
+
+/// FILTRE FINAL des BREAKs de structure : retire des instruments MÉLODIQUES
+/// les notes tombant dans une mesure « break » (batterie/percussions
+/// conservées), avec les cas BREAK CYMBAL / reprise DÉPOUILLÉE / SHOT.
+/// Indispensable car certaines lignes (walking/basse reggae d'un RUN) sont
+/// générées au-delà de la mesure courante.
+///
+/// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
+fn filtrer_breaks(out: &mut Vec<CustomNote>, cfg: &RenderCfg, beats_per_bar: u32) {
+// ── BREAKs de structure — FILTRE FINAL : les notes des instruments
+// mélodiques tombant dans une mesure « break » sont retirées (la
+// batterie et les percussions restent). Indispensable car certaines
+// lignes (walking bass / basse reggae d'un RUN d'accords identiques)
+// sont générées au-delà de la mesure courante.
+if !cfg.structure.is_empty() {
+    let bpb = beats_per_bar as f64;
+    let crash_pitch = section_crash().0;
+    let is_drum_ch = |ch: u8| ch == CH_DRUMS
+        || cfg.tracks.iter().any(|t| t.channel == ch && t.drums);
+    out.retain(|n| {
+        let m = (n.start_time / bpb).floor() as u32;
+        let sf = cfg.struct_flags(m, bpb);
+        if is_drum_ch(n.channel) {
+            // BREAK CYMBAL : seuls le crash et la caisse claire SUR LES
+            // POSITIONS ENTIÈRES (le motif) survivent.
+            if sf.break_cymbal {
+                let rel = n.start_time - (m as f64 * bpb);
+                return (n.pitch == SNARE || n.pitch == crash_pitch)
+                    && rel >= -1e-6 && rel.fract().abs() < 1e-6;
+            }
+            // Reprise DÉPOUILLÉE (mesure suivant un BREAK CYMBAL) : aucune
+            // cymbale — charley (42/44/46), ride (51/53/59), crash (49/57),
+            // china (52), splash (55).
+            if sf.no_cymbals {
+                return !matches!(n.pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59);
+            }
+            // Seul le CRASH structurel d'un SHOT survit à la coupure.
+            if sf.drums_muted() {
+                return sf.shot && n.pitch == crash_pitch;
+            }
+            return true;
+        }
+        !sf.melodic_muted()
+    });
+}
+}
+
+/// PICKUP de BREAK — relance DIATONIQUE posée APRÈS le filtre final (le BREAK
+/// coupe les mélodiques, l'approche vient ensuite) : sur le dernier demi-temps
+/// de chaque mesure de BREAK, vers la note la plus grave de l'accord qui SUIT.
+/// Tonalité de la mesure via l'assistant d'harmonie ou la détection par
+/// section ; sans tonalité -> BREAK muet (comportement historique).
+///
+/// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
+fn pickup_break(
+    out: &mut Vec<CustomNote>,
+    cfg: &RenderCfg,
+    notes_arrays: &[Vec<u8>],
+    beats: &[f64],
+    keymap: &KeyMap,
+    beats_per_bar: u32,
+) {
+// ── PICKUP de BREAK (tonalité connue) — ajouté APRÈS le filtre final : le
+// BREAK coupe les mélodiques, l'approche doit donc être posée ensuite.
+// Une approche DIATONIQUE sur le dernier demi-temps de chaque mesure de
+// BREAK, menant à la note la plus grave de l'accord qui SUIT (figure de
+// relance). Demande Eric 15/09/2026 : la tonalité de l'assistant d'harmonie
+// sert au générateur de breaks. Sans tonalité → BREAK muet (historique).
+if !cfg.structure.is_empty() {
+    let lead_muted = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map_or(true, |t| t.mute);
+    let lead_vol_v = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map(|t| t.volume).unwrap_or(70);
+    if !lead_muted {
+        let bpb = beats_per_bar as f64;
+        // Début (en beats) de chaque accord + fin du morceau.
+        let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
+        let mut acc = 0.0;
+        for b in beats {
+            starts.push(acc);
+            acc += *b;
+        }
+        let total = acc;
+        let nb_mes = (total / bpb).ceil() as u32;
+        for m in 0..nb_mes {
+            // Tonalité DE CETTE MESURE (assistant d'harmonie OU détection
+            // par section) : la relance s'adapte aux modulations. Aucune
+            // tonalité déductible → BREAK muet (comportement historique).
+            let Some(t) = keymap.at(m) else { continue };
+            if !cfg.struct_flags(m, bpb).brk {
+                continue;
+            }
+            let m_start = m as f64 * bpb;
+            let m_end = (m_start + bpb).min(total);
+            // Accord qui SUIT la mesure (celui vers lequel on relance).
+            let next_chord = starts
+                .iter()
+                .position(|&s| s >= m_end - 1e-9)
+                .and_then(|i| notes_arrays.get(i))
+                .and_then(|n| n.iter().copied().min())
+                .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
+            if let Some(target) = next_chord {
+                if let Some(p) = t.step_below(target) {
+                    let start = m_end - 0.5;
+                    if start + 1e-9 >= m_start {
+                        out.push(CustomNote::note(CH_LEAD, start, p, 0.5, sc(lead_vol_v, 127)));
+                    }
+                }
+            }
+        }
+    }
+}
+}
+
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -2355,187 +2874,21 @@ pub fn generate_notes(
         let voicing: Vec<u8> = voicing_regroupe(chord);
         let lead_voicing: &[u8] = if cfg.pattern == "reggae" { chord } else { &voicing };
 
-        // ── Lead — pompe skank : staccato sur contretemps ──
-        // Start = beat + 0.5 (contretemps 8ème), durée 0.25 (1/16 staccato).
-        // En REGGAE (fidèle à R.json, canal 0) : la pompe est sur le 3e
-        // TRIOLET (beat + 2/3) avec une durée de 1/12 — pas le contretemps.
-        // Accord < 1 temps : plaqué au début (le contretemps déborderait).
-        // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
-        // la walking bass, le comping piano et la drums faire le travail.
-        if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
-            && !sf.vamp && !sf.stab && !sf.riff
-        {
-            let lv = sc(lead_vol, 127);
-            let reggae_pompe = cfg.pattern == "reggae";
-            // REGGAE (binaire ET ternaire) : la pompe lead est transposée
-            // UNE OCTAVE PLUS BAS (demande Eric) — le skank descend dans le
-            // registre grave, comme la basse. Les notes déjà basses (< A1)
-            // restent telles quelles. Les autres styles gardent l'octave.
-            let lead_pitch = |n: u8| if reggae_pompe && n >= 33 { n - 12 } else { n };
-            if short_chord {
-                // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16 staccato
-                // sur les accords courts des autres styles.
-                let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
-                let dur = if reggae_pompe { reggae_chop } else { bc.min(0.25) };
-                out.extend(CustomNote::plaque(CH_LEAD, abs_beats, &hauteurs, dur, lv));
-            } else {
-                for b in 0..nq {
-                    // APPIU LEAD : la Lead reste TOUJOURS en contretemps
-                    // (règle Eric) — sa version longue est posée au
-                    // CONTRETEMPS d'un temps fort (t1 ou t3 selon le hash),
-                    // tenue 1 DEMI-TEMPS (0.5) au lieu du staccato court
-                    // (l'Accent, lui, tient 1 temps plein). Remplace la
-                    // pompe de ce temps. Jamais simultané avec l'appui
-                    // Accent (un seul kind par mesure) ni trop proche
-                    // (≥ 2 mesures entre deux appuis, règle Eric).
-                    let beat_mes = ((abs_beats + b as f64) % beats_per_bar as f64) as u32;
-                    let appui_beat = if (appui_hash >> 24) & 1 == 0 { 0 } else { 2 };
-                    if appui_lead && gap_ok && beat_mes == appui_beat {
-                        let off = if binaire { 0.5 } else { 2.0 / 3.0 };
-                        // REGGAE : même longueur FIXE que la pompe (le plaqué
-                        // « tenu » n'existe que pour les autres styles).
-                        let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
-                        let d = base.min(bc - b as f64 - off).max(0.0);
-                        if d > 0.0 {
-                            let hauteurs: Vec<u8> = harm_voicing.iter().map(|&n| lead_pitch(n)).collect();
-                            out.extend(CustomNote::plaque(CH_LEAD, abs_beats + b as f64 + off, &hauteurs, d, lv));
-                        }
-                        last_appui = Some(mes_cour);
-                        continue; // pas de pompe staccato sur ce temps
-                    }
-                    // Rythme du style (`lead_rhythm`) : chaque style a SA pompe
-                    // — rock = croches de guitare, pop = plaqué, bossa = syncopé,
-                    // onedrop/reggae = skank… (demande Eric 13/09 : le lead ne
-                    // doit plus sonner reggae dans tous les styles).
-                    for &(off, dur) in lead_rhythm(&cfg.pattern, binaire) {
-                        let off = swing(off, binaire);
-                        let start = abs_beats + b as f64 + off;
-                        let d = dur.min(bc - b as f64 - off).max(0.0);
-                        if d <= 0.0 { continue; }
-                        let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
-                        out.extend(CustomNote::plaque(CH_LEAD, start, &hauteurs, d, lv));
-                    }
-                }
-            }
-        }
+        // ── Lead — pompe du style + appui Lead. Voir `notes_lead`.
+        out.extend(notes_lead(
+            cfg, &sf, lead_mute, lead_vol, &lead_voicing, &harm_voicing,
+            short_chord, reggae_chop, bc, abs_beats, nq, beats_per_bar as f64,
+            binaire, appui_hash, appui_lead, gap_ok, mes_cour, &mut last_appui,
+        ));
 
-        // ── RIFF (annotation `<RIFF> … </RIFF>` ou `** RIFF`) — PHRASE de
-        // LEAD tirée dans la banque `riff.rs` (arpèges, pédales, syncopes,
-        // question-réponse, montées, allégées, doubles-croches, triolets…).
-        // Le MOTIF dure 1, 2 ou 4 mesures (tirage PAR PHRASE, plus par
-        // mesure) ; FILL/respiration → phrase ALLÉGÉE, fin de phrase / de
-        // plage / veille de section → MONTÉE (crescendo), et quand il reste
-        // un demi-temps libre avant l'accord suivant : APPROCHE diatonique
-        // (chromatique si la tonalité est inconnue). Remplace la pompe.
-        if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord
-            && ci >= riff_free
-        {
-            let caps = riff_caps(notes_arrays, &chord_starts, cfg, beats_per_bar as f64, ci);
-            // Réserve PAR MESURE de la CAPACITÉ : chaque mesure porte SON
-            // accord (voicing regroupé) + les degrés de SA tonalité
-            // (modulations). La phrase puisera mesure par mesure.
-            let pools: Vec<Vec<u8>> = (0..caps)
-                .map(|k| {
-                    let m = mes_cour + k as u32;
-                    let ch: &[u8] = notes_arrays
-                        .get(ci + k)
-                        .filter(|n| n.len() > 1)
-                        .map(|n| &n[1..])
-                        .unwrap_or(&[]);
-                    riff_pool(ch, keymap.at(m))
-                })
-                .collect();
-            // Réserve COMMUNE (borne basse/aiguë + indices disponibles) :
-            // l'indice d'un pas doit exister dans la mesure o\u00f9 il tombe.
-            let pool_min = pools.iter().map(|p| p.len()).min().unwrap_or(0);
-            let pool_lo = pools.iter().filter_map(|p| p.first().copied()).min().unwrap_or(60);
-            let pool_hi = pools.iter().filter_map(|p| p.last().copied()).max().unwrap_or(60);
-            // Générateur-HÔTE (comme le piano) : le lead respire pendant un
-            // fill/breath et monte en fin de phrase.
-            let host_ev = crate::host::host_events_v(host_seed, mes_cour, &cfg.reggae);
-            let simple = host_ev.fill || host_ev.breath || sf.build;
-            let base_ctx = crate::riff::RiffCtx {
-                binaire,
-                bars: caps as u8,
-                pool_len: pool_min,
-                pool_lo,
-                pool_hi,
-                simple,
-                final_bar: false,
-                variety: cfg.reggae.riff_variety,
-                seed: host_seed,
-                phrase_idx: (abs_beats / beats_per_bar as f64).floor() as u32,
-            };
-            let (mut phrase, mut oct) = crate::riff::pick(&base_ctx);
-            // FIN de phrase : la phrase tombe sur la fin de la plage RIFF, une
-            // veille de section ou une fin de phrase du générateur-hôte → on
-            // préfère une MONTÉE (crescendo), à longueur identique.
-            if !simple && riff_final_boundary(cfg, host_seed, mes_cour + phrase.bars as u32, beats_per_bar as f64) {
-                let (p2, o2) = crate::riff::pick(&crate::riff::RiffCtx {
-                    final_bar: true,
-                    bars: phrase.bars,
-                    ..base_ctx
-                });
-                phrase = p2;
-                oct = o2;
-            }
-            // Durée RÉELLE de la phrase (sa longueur, pas la capacité).
-            let phrase_bars = phrase.bars as usize;
-            let span_beats: f64 = (0..phrase_bars)
-                .map(|k| beats.get(ci + k).copied().unwrap_or(0.0))
-                .sum();
-            let lv = sc(lead_vol, 127);
-            // Seed d'HUMANISATION de la phrase (stable : la lecture Live rejoue
-            // exactement le même jeu que le Navig).
-            let hseed = mix64(host_seed ^ ((base_ctx.phrase_idx as u64).wrapping_mul(0x517C_C1B7_2722_0A95)));
-            // Les pas sont répartis sur les mesures : chacun puise dans la
-            // réserve de SA mesure (la phrase se transpose sur les accords).
-            let mut last_off = -1.0f64;
-            for (mes_k, pool) in pools.iter().enumerate() {
-                let m0 = mes_k as f64 * beats_per_bar as f64;
-                let m1 = m0 + beats.get(ci + mes_k).copied().unwrap_or(beats_per_bar as f64);
-                for (off, pitch, vel, dur) in crate::riff::expand(
-                    phrase, pool, oct, lv, binaire, span_beats, cfg.reggae.riff_human, hseed,
-                ) {
-                    if off < m0 - 1e-9 || off >= m1 - 1e-9 {
-                        continue; // pas hors de CETTE mesure (autre réserve)
-                    }
-                    last_off = last_off.max(off);
-                    out.push(CustomNote::note(
-                        CH_LEAD, abs_beats + off, pitch,
-                        dur.min((m1 - off).max(0.03125)), vel,
-                    ));
-                }
-            }
-            // La phrase couvre `phrase.bars` mesures : la suite attend.
-            riff_free = ci + phrase.bars.max(1) as usize;
-            // APPROCHE du dernier demi-temps vers l'accord SUIVANT — quand il
-            // change (ou en montée finale) et si la place est libre (aucun pas
-            // de la phrase sur ce demi-temps). La cible = la FONDAMENTALE du
-            // voicing de l'accord suivant (même registre que le riff), et la
-            // note = le degré diatonique juste en dessous (demi-ton si la
-            // tonalité est inconnue) : elle AMÈNE l'accord suivant.
-            let next_ci = ci + phrase.bars.max(1) as usize;
-            let next: Option<&Vec<u8>> = notes_arrays.get(next_ci).filter(|n| !n.is_empty());
-            let same = notes_arrays.get(next_ci) == notes_arrays.get(ci);
-            if let Some(nx) = next {
-                if (!same || phrase.kind == crate::riff::RiffKind::Montee)
-                    && span_beats - last_off > 0.5 + 1e-9
-                {
-                    let m_next = mes_cour + phrase_bars as u32;
-                    let ton_next = keymap.at(m_next);
-                    let next_chord: &[u8] = if nx.len() > 1 { &nx[1..] } else { &[] };
-                    let target = riff_pool(next_chord, ton_next)
-                        .first()
-                        .copied()
-                        .unwrap_or(60);
-                    let p = ton_next
-                        .and_then(|t| t.step_below(target))
-                        .unwrap_or_else(|| target.saturating_sub(1));
-                    out.push(CustomNote::note(CH_LEAD, abs_beats + span_beats - 0.5, p, 0.5, (lv as i16 + 6).clamp(1, 127) as u8));
-                }
-            }
-        }
+
+        // ── RIFF (`<RIFF>` / `** RIFF`) — phrase de lead. Voir `notes_riff`.
+        out.extend(notes_riff(
+            cfg, &sf, notes_arrays, beats, &keymap, &chord_starts, &chord, ci,
+            mes_cour, abs_beats, short_chord, lead_mute, lead_vol, host_seed,
+            binaire, beats_per_bar as f64, &mut riff_free,
+        ));
+
 
         // ── PICKUP de BREAK (tonalité connue) — le BREAK se tait, puis une
         // APPROCHE DIATONIQUE relance sur la fin de la mesure (demi-temps
@@ -2611,266 +2964,26 @@ pub fn generate_notes(
             binaire, sub, beats_per_bar as f64, abs_beats, bc,
         ));
 
-        // ── Drums + Accent : par temps ────────────
-        for b in 0..slots {
-            // Beat absolu pour le pattern (wrap à beats_per_bar)
-            let bar_beat = (abs_beats as u32 + b) % beats_per_bar;
-            let t0 = abs_beats + b as f64;   // Début du temps
-            // Contretemps : croche BINAIRE (t+0.5) ou 3e TRIOLET de croche
-            // (t+2/3) selon le GROOVE — le hi-hat swingue comme la pompe lead.
-            let up = t0 + if binaire { 0.5 } else { 2.0 / 3.0 };
-            // Accord < 1 temps : pas de contretemps (il déborderait de l'accord)
-            let play_up = !short_chord;
+        // ── Drums + Accent : coups par temps (pattern du style + accent 2&4).
+        out.extend(notes_par_temps(
+            cfg, &sf, slots, abs_beats, beats_per_bar, binaire, short_chord,
+            drums_mute, drums_vol, acc_mute, acc_vol, &harm_voicing, seed,
+            reggae_chop, bc, acc_sur_temps, appui_acc, gap_ok,
+            mes_cour, &mut last_appui,
+        ));
 
-            // ── Drums — pattern exact comme drum_hit() ──────────
-            if !drums_mute && !sf.drums_muted() {
-                let dv = sc(drums_vol, 127);
-
-                // Pre-calculs des vélocités scalées (identiques au SMF)
-                let hh_beat = sc(dv, 80);   // HH sur temps (fort)
-                let hh_eighth = sc(dv, 65); // HH sur croche (doux)
-                let hh55 = sc(dv, 55);
-                let hh45 = sc(dv, 45);
-                let hh40 = sc(dv, 10);      // HH ghost
-
-                // Durée drums : 1/16 (0.25 beat) — one-shot
-                let mut hit = |p: u8, v: u8, at: f64| {
-                    // Humanisation : vélocité ±8 (timing inchangé pour ne pas
-                    // déborder des accords courts).
-                    let (vd, _) = drum_jitter(seed, bar_beat as u8, (at * 12.0) as u8, p);
-                    out.push(CustomNote::drums(at, p, 0.25, v.saturating_add_signed(vd)));
-                };
-
-                match cfg.pattern.as_str() {
-                    "reggae" => {
-                        // Drums reggae générés hors boucle (jazz_hits/
-                        // reggae_hits) — voir plus haut.
-                    }
-                    "jazz" => {
-                        // Drums jazz générés hors boucle (jazz_hits/
-                        // reggae_hits) — voir plus haut.
-                    }
-                    "pop" => {
-                        match bar_beat % 4 {
-                            0 => {
-                                hit(KICK, sc(dv, 85), t0);
-                                hit(HH, sc(dv, 50), t0);
-                            }
-                            1 => {
-                                hit(SNARE, sc(dv, 70), t0);
-                                hit(HH, sc(dv, 50), t0);
-                            }
-                            2 => { hit(KICK, sc(dv, 75), t0); }
-                            3 => {
-                                hit(SNARE, sc(dv, 65), t0);
-                                hit(HH, sc(dv, 50), t0);
-                            }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, sc(dv, 45), up); }
-                    }
-                    "bossa" => {
-                        match bar_beat % 4 {
-                            0 => {
-                                hit(KICK, sc(dv, 55), t0);
-                                hit(HH, hh45, t0);
-                            }
-                            1 => {
-                                hit(SNARE, sc(dv, 30), t0);
-                                hit(HH, hh45, t0);
-                            }
-                            2 => {
-                                hit(KICK, sc(dv, 60), t0);
-                                hit(HH, hh45, t0);
-                            }
-                            3 => {
-                                hit(KICK, sc(dv, 50), t0);
-                                hit(HH, hh45, t0);
-                            }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, hh40, up); }
-                    }
-                    "onedrop" => {
-                        match bar_beat % 4 {
-                            0 => {
-                                hit(KICK, sc(dv, 90), t0);
-                                hit(HH, hh55, t0);
-                            }
-                            1 => { hit(HH, hh40, t0); }
-                            2 => {
-                                hit(KICK, sc(dv, 90), t0);
-                                hit(RIM, sc(dv, 65), t0);
-                                hit(HH, hh45, t0);
-                            }
-                            3 => { hit(HH, hh55, t0); }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, hh40, up); }
-                    }
-                    // Pattern par défaut : ROCK
-                    _ => {
-                        match bar_beat % 4 {
-                            0 => {
-                                hit(KICK, sc(dv, 90), t0);
-                                hit(HH, hh_beat, t0);
-                            }
-                            1 => {
-                                hit(SNARE, sc(dv, 75), t0);
-                                hit(HH, hh_beat, t0);
-                            }
-                            2 => {
-                                hit(KICK, sc(dv, 80), t0);
-                                hit(HH, hh_beat, t0);
-                            }
-                            3 => {
-                                hit(SNARE, sc(dv, 70), t0);
-                                hit(HH, hh_beat, t0);
-                            }
-                            _ => {}
-                        }
-                        if play_up { hit(HH, hh_eighth, up); }
-                    }
-                }
-                // GROOVE TERNAIRE — SHUFFLE du hi-hat : 1er triolet de croche
-                // (ghost) en plus du contretemps décalé au 3e triolet (`up`).
-                // Rend le groove ternaire audible sur TOUS les styles
-                // (rock/pop/onedrop/bossa), demande Eric 13/09.
-                if !binaire && play_up && cfg.pattern != "reggae" && cfg.pattern != "jazz" {
-                    hit(HH, sc(dv, 35), t0 + 1.0 / 3.0);
-                }
-            }
-
-            // ── Accent (temps 2&4) ──────────────────────
-            // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
-            // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-            if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
-                && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
-            {
-                let av = sc(acc_vol, 127);
-                // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
-                // lieu du coup sec 1/8) — jamais simultané avec l'appui
-                // Lead (un seul kind par mesure) ni trop proche (≥ 2
-                // mesures entre deux appuis, règle Eric).
-                let tenu = appui_acc && gap_ok && bar_beat == 1;
-                if tenu {
-                    last_appui = Some(mes_cour);
-                }
-                // REGGAE : longueur FIXE (1/12 ou 1/16) — plus de coup sec
-                // 1/8 ni d'accord tenu 1 temps (demande Eric 10/09).
-                let reggae_acc = cfg.pattern == "reggae";
-                let dur = if reggae_acc {
-                    reggae_chop
-                } else if tenu {
-                    1.0f64.min(bc - b as f64)
-                } else {
-                    0.125
-                };
-                out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
-            }
-            // Événement Accent « sur le temps » : un accord posé sur le
-            // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
-            // de phrase, règle Eric). Indépendant des appuis (position
-            // différente : temps 1).
-            if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
-                && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
-            {
-                let av = sc(acc_vol, 127);
-                // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
-                let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
-                out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
-            }
-        }
 
         // Position absolue pour le prochain accord
         abs_beats += bc;
     }
 
-    // ── BREAKs de structure — FILTRE FINAL : les notes des instruments
-    // mélodiques tombant dans une mesure « break » sont retirées (la
-    // batterie et les percussions restent). Indispensable car certaines
-    // lignes (walking bass / basse reggae d'un RUN d'accords identiques)
-    // sont générées au-delà de la mesure courante.
-    if !cfg.structure.is_empty() {
-        let bpb = beats_per_bar as f64;
-        let crash_pitch = section_crash().0;
-        let is_drum_ch = |ch: u8| ch == CH_DRUMS
-            || cfg.tracks.iter().any(|t| t.channel == ch && t.drums);
-        out.retain(|n| {
-            let m = (n.start_time / bpb).floor() as u32;
-            let sf = cfg.struct_flags(m, bpb);
-            if is_drum_ch(n.channel) {
-                // BREAK CYMBAL : seuls le crash et la caisse claire SUR LES
-                // POSITIONS ENTIÈRES (le motif) survivent.
-                if sf.break_cymbal {
-                    let rel = n.start_time - (m as f64 * bpb);
-                    return (n.pitch == SNARE || n.pitch == crash_pitch)
-                        && rel >= -1e-6 && rel.fract().abs() < 1e-6;
-                }
-                // Reprise DÉPOUILLÉE (mesure suivant un BREAK CYMBAL) : aucune
-                // cymbale — charley (42/44/46), ride (51/53/59), crash (49/57),
-                // china (52), splash (55).
-                if sf.no_cymbals {
-                    return !matches!(n.pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59);
-                }
-                // Seul le CRASH structurel d'un SHOT survit à la coupure.
-                if sf.drums_muted() {
-                    return sf.shot && n.pitch == crash_pitch;
-                }
-                return true;
-            }
-            !sf.melodic_muted()
-        });
-    }
+    // ── BREAKs de structure — FILTRE FINAL (voir `filtrer_breaks`).
+    filtrer_breaks(&mut out, cfg, beats_per_bar);
 
-    // ── PICKUP de BREAK (tonalité connue) — ajouté APRÈS le filtre final : le
-    // BREAK coupe les mélodiques, l'approche doit donc être posée ensuite.
-    // Une approche DIATONIQUE sur le dernier demi-temps de chaque mesure de
-    // BREAK, menant à la note la plus grave de l'accord qui SUIT (figure de
-    // relance). Demande Eric 15/09/2026 : la tonalité de l'assistant d'harmonie
-    // sert au générateur de breaks. Sans tonalité → BREAK muet (historique).
-    if !cfg.structure.is_empty() {
-        let lead_muted = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map_or(true, |t| t.mute);
-        let lead_vol_v = cfg.tracks.iter().find(|t| t.channel == CH_LEAD).map(|t| t.volume).unwrap_or(70);
-        if !lead_muted {
-            let bpb = beats_per_bar as f64;
-            // Début (en beats) de chaque accord + fin du morceau.
-            let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
-            let mut acc = 0.0;
-            for b in beats {
-                starts.push(acc);
-                acc += *b;
-            }
-            let total = acc;
-            let nb_mes = (total / bpb).ceil() as u32;
-            for m in 0..nb_mes {
-                // Tonalité DE CETTE MESURE (assistant d'harmonie OU détection
-                // par section) : la relance s'adapte aux modulations. Aucune
-                // tonalité déductible → BREAK muet (comportement historique).
-                let Some(t) = keymap.at(m) else { continue };
-                if !cfg.struct_flags(m, bpb).brk {
-                    continue;
-                }
-                let m_start = m as f64 * bpb;
-                let m_end = (m_start + bpb).min(total);
-                // Accord qui SUIT la mesure (celui vers lequel on relance).
-                let next_chord = starts
-                    .iter()
-                    .position(|&s| s >= m_end - 1e-9)
-                    .and_then(|i| notes_arrays.get(i))
-                    .and_then(|n| n.iter().copied().min())
-                    .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
-                if let Some(target) = next_chord {
-                    if let Some(p) = t.step_below(target) {
-                        let start = m_end - 0.5;
-                        if start + 1e-9 >= m_start {
-                            out.push(CustomNote::note(CH_LEAD, start, p, 0.5, sc(lead_vol_v, 127)));
-                        }
-                    }
-                }
-            }
-        }
-    }
+
+    // ── PICKUP de BREAK — relance après le filtre (voir `pickup_break`).
+    pickup_break(&mut out, cfg, notes_arrays, beats, &keymap, beats_per_bar);
+
 
     out
 }
