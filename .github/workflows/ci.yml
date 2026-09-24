@@ -41,11 +41,13 @@ jobs:
       # FluidSynth avec la SoundFont du PRODUIT : le paquet Debian
       # `musescore-general-soundfont` fournit exactement le fichier cherché par
       # find_soundfont() → /usr/share/sounds/sf3/MuseScore_General_Full.sf3.
+      # vst3-host (via la crate `xcb`) linke -lxcb → libxcb1-dev.
       - name: Dépendances système
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libasound2-dev pkg-config fluidsynth musescore-general-soundfont
+            libasound2-dev pkg-config libxcb1-dev \
+            fluidsynth musescore-general-soundfont
 
       - name: Vérification de livraison
         run: bash scripts/verify.sh
