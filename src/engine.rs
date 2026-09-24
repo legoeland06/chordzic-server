@@ -494,16 +494,7 @@ pub fn render_wav_with_engine(
         cfg.tracks.iter().filter(|t| !t.mute).cloned().collect();
     let has_ch9 = tracks.iter().any(|t| t.channel == 9);
     if !has_ch9 && all_notes.iter().any(|n| n.channel == 9) {
-        tracks.push(crate::render::TrackCfg {
-            channel: 9,
-            program: 1,
-            volume: 127,
-            mute: false,
-            drums: false,
-            bank_msb: 0,
-            bank_lsb: 0,
-            fx: Default::default(),
-        });
+        tracks.push(crate::render::TrackCfg::melodic(9, 1, 127));
     }
 
     let mut rendered: Vec<RenderedTrack> = Vec::new();

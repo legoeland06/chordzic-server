@@ -82,9 +82,16 @@ dossier `tests/` externe.
   défauts et presets sont servis par le moteur — le panneau frontend se construit à partir
   de là (3 tests garde-fou : complétude, bornes, défauts = historique). Ajouter un
   paramètre = 1 champ + 1 clé + 1 métadonnée.
+- **Constructeurs plutôt que littéraux** : une piste se construit par
+  `TrackCfg::melodic(canal, program, volume)` / `TrackCfg::drums(canal, program,
+  volume)` + setters chaînables (`.mute(..)`, `.percus(..)`, `.bank(msb, lsb)`,
+  `.fx(..)`) — jamais de littéral `TrackCfg { .. }` dans le code applicatif. Un test
+  garde-fou compare les `Debug` complets (un champ ajouté à la struct casse le test
+  tant qu'il n'est pas traité). Idem pour les notes : `CustomNote::note(...)`,
+  `CustomNote::drums(...)`, `CustomNote::plaque(...)`.
 - **0 warning** à la compilation : `cargo build` doit être silencieux (le code mort se
   supprime, ou passe en `#[cfg(test)]` s'il n'est utilisé que par les tests).
-- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 329,
+- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 336,
   à mettre à jour dans README + ce fichier).
 - Correspondance Live ≡ Navig : la lecture passe par le **même** `build_all_notes` /
   `generate_notes` que le rendu (ne jamais réécrire un chemin de lecture parallèle —

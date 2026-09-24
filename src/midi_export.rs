@@ -251,8 +251,7 @@ pub fn safe_file_stem(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dsp::Fx;
-    use crate::render::TrackCfg;
+        use crate::render::TrackCfg;
     use std::collections::HashMap;
 
     fn note(ch: u8, start: f64, pitch: u8) -> CustomNote {
@@ -260,7 +259,7 @@ mod tests {
     }
 
     fn t(ch: u8, drums: bool, mute: bool) -> TrackCfg {
-        TrackCfg { channel: ch, program: 33, volume: 80, mute, drums, bank_msb: 0, bank_lsb: 0, fx: Fx::default() }
+        TrackCfg::melodic(ch, 33, 80).percus(drums).mute(mute)
     }
 
     /// Table des libellés (canal → nom) — ce que le frontend envoie.

@@ -260,6 +260,24 @@ normalisation anti-saturation, cycle de vie des grilles.
   sanitisation de nom). Le compteur de tag temporaire est désormais **global**
   (unicité garantie entre tous les types de travaux). **Aucun changement de
   comportement** (329 tests verts, 0 warning). Tests : +6 (329 au total).
+  🔗 **Suite du même audit (24/09, plus tard dans la journée)** — toujours sans
+  changement de comportement (11 golden snapshots / 2 847 notes **inchangés**,
+  eval musicale 22/22) :
+  * **builder `RenderCfg`** + `render_cfg_from_req` : **un seul** mapping
+    `PlayReq → RenderCfg` (test garde-fou par sérialisation JSON : tout champ
+    oublié fait échouer le test) ;
+  * **constructeurs `CustomNote::note/drums/plaque`** : les 33 littéraux et
+    8 boucles de plaqué remplacés (5 champs numériques du même type — une
+    inversion ne compile plus) ;
+  * **constructeurs `TrackCfg::melodic/drums`** + setters chaînables
+    (`.mute`, `.percus`, `.bank`, `.fx`) : **14 littéraux** remplacés (rendu par
+    défaut, repli API directe, mapping du payload, moteur WAV, tests) ;
+  * **découpage de `generate_notes`** : 1 160 → **283 lignes**, une fonction par
+    famille de piste (`notes_lead`, `notes_riff`, `notes_par_temps`,
+    `notes_gimic`, `notes_stab`, `notes_basse`, `notes_nappes`, `notes_drums`,
+    `notes_percus`, `filtrer_breaks`, `pickup_break`).
+  * Compteur de tests : **336** (330 → 336 selon les commits ; `AGENTS.md` et
+    ce README font foi à chaque livraison).
 
 - **v2.19.0 (19/09/2026)** — 🎛️ **CANAL MIDI PAR PISTE** (côté frontend : sélecteur des
   16 canaux sous le nom de chaque colonne du mixeur, la piste ENTIÈRE déménage avec ses

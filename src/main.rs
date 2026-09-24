@@ -900,27 +900,26 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
         // Liste EXACTE des pistes actives envoyée par le frontend (dynamique :
         // ajout/suppression de pistes). Les canaux absents sont traités comme
         // muets par generate_notes (lookup `map_or(false)`).
-        tcfg.iter().map(|tc| render::TrackCfg {
-            channel: tc.channel,
-            program: tc.program.unwrap_or(0),
-            volume: tc.volume.unwrap_or(100),
-            mute: tc.mute.unwrap_or(false),
-            drums: tc.drums.unwrap_or(false),
-            bank_msb: tc.bank_msb.unwrap_or(0),
-            bank_lsb: tc.bank_lsb.unwrap_or(0),
-            fx: tc.effects.unwrap_or_default(),
-        }).collect()
+        tcfg.iter()
+            .map(|tc| {
+                render::TrackCfg::melodic(tc.channel, tc.program.unwrap_or(0), tc.volume.unwrap_or(100))
+                    .percus(tc.drums.unwrap_or(false))
+                    .mute(tc.mute.unwrap_or(false))
+                    .bank(tc.bank_msb.unwrap_or(0), tc.bank_lsb.unwrap_or(0))
+                    .fx(tc.effects.unwrap_or_default())
+            })
+            .collect()
     } else {
         // Anciens clients / API directe : 6 rôles par défaut avec flags simples
         vec![
-            render::TrackCfg { channel: 0, program: b.inst_val, volume: 60, mute: !b.arps, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
-            render::TrackCfg { channel: 2, program: 33, volume: 70, mute: !b.bass, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
-            render::TrackCfg { channel: 3, program: 48, volume: 60, mute: !b.nappes, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
-            render::TrackCfg { channel: 9, program: 1, volume: 90, mute: !b.drums, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
-            render::TrackCfg { channel: 4, program: 2, volume: 50, mute: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: false },
+            render::TrackCfg::melodic(0, b.inst_val, 60).mute(!b.arps),
+            render::TrackCfg::melodic(2, 33, 70).mute(!b.bass),
+            render::TrackCfg::melodic(3, 48, 60).mute(!b.nappes),
+            render::TrackCfg::melodic(9, 1, 90).mute(!b.drums),
+            render::TrackCfg::melodic(4, 2, 50),
             // PERCUS : piste drums canal ≠ 9 — générée en reggae/jazz
             // (volume 80 — vélocité globale doublée au rendu).
-            render::TrackCfg { channel: 1, program: 0, volume: 80, mute: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(), drums: true },
+            render::TrackCfg::drums(1, 0, 80),
         ]
     };
 

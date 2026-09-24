@@ -537,6 +537,62 @@ pub struct TrackCfg {
     pub fx: crate::dsp::Fx,  // Effets par piste (reverb/chorus/delay/drive)
 }
 
+/// Constructeurs de piste (refacto 24/09/2026).
+///
+/// Avant : quatorze littéraux `TrackCfg { .. }` recopiaient les mêmes sept
+/// champs (dont `bank_msb: 0, bank_lsb: 0, fx: Default::default()` à chaque
+/// fois) — un champ ajouté à la struct obligeait à repasser partout, et deux
+/// littéraux pouvaient diverger en silence. Les setters chaînables couvrent
+/// le mapping des requêtes (champs optionnels du payload front).
+impl TrackCfg {
+    /// Piste MÉLODIQUE : instrument GM (`program`), volume, non muette, sans kit.
+    pub fn melodic(channel: u8, program: u16, volume: u8) -> Self {
+        Self {
+            channel,
+            program,
+            volume,
+            mute: false,
+            drums: false,
+            bank_msb: 0,
+            bank_lsb: 0,
+            fx: crate::dsp::Fx::default(),
+        }
+    }
+
+    /// Piste de PERCUSSION (kit drums) portée par `channel` (≠ 9 : la
+    /// « Percus »). `program` = kit (0 = Standard) ; kits alternatifs via
+    /// `.bank(msb, lsb)`.
+    pub fn drums(channel: u8, program: u16, volume: u8) -> Self {
+        Self { drums: true, ..Self::melodic(channel, program, volume) }
+    }
+
+    /// Mode percussion ON/OFF (chaînable) — pour le mapping d'un payload où
+    /// `drums` n'est pas connu à la construction.
+    pub fn percus(mut self, on: bool) -> Self {
+        self.drums = on;
+        self
+    }
+
+    /// Piste muette ou non (le rendu ignore les pistes muettes).
+    pub fn mute(mut self, mute: bool) -> Self {
+        self.mute = mute;
+        self
+    }
+
+    /// Bank select drums (CC0 MSB / CC32 LSB) — kits alternatifs (ex. Roland).
+    pub fn bank(mut self, msb: u8, lsb: u8) -> Self {
+        self.bank_msb = msb;
+        self.bank_lsb = lsb;
+        self
+    }
+
+    /// Effets par piste (reverb/chorus/delay/drive).
+    pub fn fx(mut self, fx: crate::dsp::Fx) -> Self {
+        self.fx = fx;
+        self
+    }
+}
+
 impl Default for RenderCfg {
     fn default() -> Self {
         Self {
@@ -550,16 +606,16 @@ impl Default for RenderCfg {
             diatonic_ext: false,
             use432: false,
             tracks: vec![
-                TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 2, program: 33, volume: 70, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 3, program: 48, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 9, program: 1, volume: 90, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 4, program: 2, volume: 50, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg::melodic(0, 51, 60),
+                TrackCfg::melodic(2, 33, 70),
+                TrackCfg::melodic(3, 48, 60),
+                TrackCfg::melodic(9, 1, 90),
+                TrackCfg::melodic(4, 2, 50),
                 // PERCUS : piste drums sur un canal ≠ 9 — générée
                 // automatiquement en reggae/jazz (cycle de 8 mesures
                 // ternaire/binaire, bongos/congas/cabasa/cowbell/vibraslap).
                 // Volume aligné sur la basse (70).
-                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg::drums(1, 0, 80),
             ],
         }
     }
@@ -3212,10 +3268,7 @@ fn render_tracks_list(cfg: &RenderCfg, all_notes: &[CustomNote]) -> Vec<TrackCfg
     let mut tracks: Vec<TrackCfg> = cfg.tracks.iter().filter(|t| !t.mute).cloned().collect();
     let has_ch9 = tracks.iter().any(|t| t.channel == CH_DRUMS);
     if !has_ch9 && all_notes.iter().any(|n| n.channel == CH_DRUMS) {
-        tracks.push(TrackCfg {
-            channel: CH_DRUMS, program: 1, volume: 127, mute: false,
-            drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(),
-        });
+        tracks.push(TrackCfg::melodic(CH_DRUMS, 1, 127));
     }
     tracks
 }
@@ -3415,9 +3468,9 @@ pub fn generate_click_smf(tempo: u16, beats_per_bar: u64, total_beats: f64, acce
 
     // Piste synthétique pour le program change des sons mélodiques
     let tracks: Vec<TrackCfg> = match sound {
-        1 => vec![TrackCfg { channel: 15, program: 115, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() }],
-        2 => vec![TrackCfg { channel: 15, program: 114, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() }],
-        3 => vec![TrackCfg { channel: 15, program: 116, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() }],
+        1 => vec![TrackCfg::melodic(15, 115, 127)],
+        2 => vec![TrackCfg::melodic(15, 114, 127)],
+        3 => vec![TrackCfg::melodic(15, 116, 127)],
         _ => vec![], // métronome GM : kit drums natif, pas de program change
     };
     generate_smf_from_custom(&notes, &tracks, tempo, false)
@@ -6406,5 +6459,38 @@ mod tests_triolets {
         assert!(f2.no_cymbals && !f2.break_cymbal);
         assert_eq!(cfg.struct_flags(0, 4.0), StructFlags::default());
         assert_eq!(cfg.struct_flags(3, 4.0), StructFlags::default());
+    }
+
+    /// GARDE-FOU des constructeurs de `TrackCfg` (refacto 24/09/2026).
+    ///
+    /// Le premier assert compare les **débug** complets : `melodic` doit poser
+    /// TOUS les champs (un champ ajouté à la struct casse le test tant qu'il
+    /// n'est pas traité dans le constructeur). Les suivants vérifient que
+    /// chaque setter ne touche QUE son champ.
+    #[test]
+    fn constructeurs_trackcfg_posent_tous_les_champs() {
+        let attendu = TrackCfg {
+            channel: 3, program: 48, volume: 60, mute: false, drums: false,
+            bank_msb: 0, bank_lsb: 0, fx: crate::dsp::Fx::default(),
+        };
+        assert_eq!(format!("{:?}", TrackCfg::melodic(3, 48, 60)), format!("{attendu:?}"));
+
+        // `drums` = `melodic` + le drapeau percussion.
+        let d = TrackCfg::drums(1, 0, 80);
+        assert_eq!(format!("{:?}", d), format!("{:?}", TrackCfg::melodic(1, 0, 80).percus(true)));
+        assert!(d.drums && d.channel == 1 && d.program == 0 && d.volume == 80 && !d.mute);
+
+        // Chaînage : chaque setter ne touche que son champ.
+        let chaine = TrackCfg::melodic(5, 4, 70)
+            .percus(true)
+            .mute(true)
+            .bank(128, 1)
+            .fx(crate::dsp::Fx { reverb: 40, ..Default::default() });
+        assert_eq!((chaine.channel, chaine.program, chaine.volume), (5, 4, 70));
+        assert!(chaine.drums && chaine.mute);
+        assert_eq!((chaine.bank_msb, chaine.bank_lsb), (128, 1));
+        assert_ne!(chaine.fx, crate::dsp::Fx::default());
+        assert_eq!(chaine.fx.reverb, 40);
+        assert_eq!(chaine.fx.chorus, 0);
     }
 }
