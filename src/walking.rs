@@ -30,9 +30,7 @@ pub const MAX_NOTE: u8 = 42;
 // inaudible et hors plage du soundfont. Douce et très courte, elle sonne
 // comme une corde étouffée (ghost note).
 pub const DEAD_NOTE_OCTAVE_DOWN: u8 = 12;    // Transposition : note de la ligne − 1 octave
-pub const DEAD_NOTE_DURATION: f64 = 0.125;   // Très courte (triple-croche ≈ 36 ticks @288)
 pub const DEAD_NOTE_OFFSET: f64 = 1.0 / 3.0; // 1 triolet de croche (96 ticks @288) avant la noire
-pub const DEAD_NOTE_VEL: u8 = 127;           // Vélocité MAXIMALE : la ghost claque au même niveau que les notes de walking — elle ne peut pas être plus forte en MIDI ; le caractère « sourd » vient de la durée très courte + la hauteur grave
 // Règle (Eric) : avant chaque ghost, le bassiste LÂCHE la note précédente
 // un peu plus tôt — elle ne peut pas être une noire pleine. Durée fixe :
 // 1 noire − 1 triolet de croches = 2/3 de temps (192 ticks @288). La note

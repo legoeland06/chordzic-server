@@ -15,7 +15,7 @@
 /// Paramètres de variabilité du reggae. `Default` = comportement historique.
 /// Désérialisable : le frontend peut envoyer un objet partiel (les champs
 /// absents reprennent les défauts historiques).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub struct ReggaeVars {
     // ── Générateur-hôte : structure de phrase ────────────────────────────
@@ -61,6 +61,17 @@ pub struct ReggaeVars {
     /// Facteur de variété de la basse (×100) : 0 = sobre (drop + temps 1
     /// seulement), 100 = historique (R.json), >100 = plus libre. Défaut 100.
     pub bass_variety: u32,
+    /// NOTES SOURDES (ghost) de la basse : une mesure sur N reçoit une
+    /// ghost (2 = une sur deux, HISTORIQUE ; 1 = toutes les mesures ;
+    /// 0 = aucune). Défaut 2.
+    pub bass_ghost_every: u32,
+    /// Vélocité de la ghost (0..=127). Défaut 127 (historique : elle claque
+    /// au niveau des notes de la ligne — le caractère « sourd » vient de la
+    /// durée très courte et de la hauteur grave).
+    pub bass_ghost_vel: u32,
+    /// Durée de la ghost, en TEMPS (0.125 = triple-croche ≈ 36 ticks @288,
+    /// HISTORIQUE).
+    pub bass_ghost_dur: f64,
 
     // ── Variabilité des MOTIFS (fill / riff / breaks) ────────────────────
     /// Nombre de variantes de FILL actives (1..=5). Défaut 5 (toutes).
@@ -103,6 +114,9 @@ impl Default for ReggaeVars {
             china_rate: 8,
             splash_rate: 8,
             bass_variety: 100,
+            bass_ghost_every: 2,
+            bass_ghost_vel: 127,
+            bass_ghost_dur: 0.125,
             fill_variety: 5,
             riff_variety: 8,
             riff_human: 70,
@@ -131,6 +145,9 @@ pub const HISTORICAL: ReggaeVars = ReggaeVars {
     china_rate: 8,
     splash_rate: 8,
     bass_variety: 100,
+    bass_ghost_every: 2,
+    bass_ghost_vel: 127,
+    bass_ghost_dur: 0.125,
     fill_variety: 5,
     riff_variety: 8,
     riff_human: 70,
@@ -148,6 +165,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 8, open_t1_rate: 5,
         ghost_rate_a: 10, ghost_rate_b: 20, kick_ghost_rate: 30,
         ride_bell_rate: 4, china_rate: 2, splash_rate: 3, bass_variety: 50,
+        bass_ghost_every: 3, bass_ghost_vel: 96, bass_ghost_dur: 0.125,
         fill_variety: 1, riff_variety: 1, riff_human: 25, break_variety: 1, break2_variety: 1,
         gimic_variety: 1,
     }),
@@ -158,6 +176,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 40, open_t1_rate: 30,
         ghost_rate_a: 50, ghost_rate_b: 80, kick_ghost_rate: 88,
         ride_bell_rate: 25, china_rate: 20, splash_rate: 25, bass_variety: 150,
+        bass_ghost_every: 2, bass_ghost_vel: 127, bass_ghost_dur: 0.125,
         fill_variety: 4, riff_variety: 6, riff_human: 85, break_variety: 4, break2_variety: 3,
         gimic_variety: 3,
     }),
@@ -167,6 +186,7 @@ pub const PRESETS: &[(&str, &str, ReggaeVars)] = &[
         open_end_rate: 70, open_t1_rate: 55,
         ghost_rate_a: 80, ghost_rate_b: 100, kick_ghost_rate: 100,
         ride_bell_rate: 50, china_rate: 45, splash_rate: 50, bass_variety: 220,
+        bass_ghost_every: 1, bass_ghost_vel: 127, bass_ghost_dur: 0.0625,
         fill_variety: 5, riff_variety: 8, riff_human: 100, break_variety: 5, break2_variety: 4,
         gimic_variety: 4,
     }),
