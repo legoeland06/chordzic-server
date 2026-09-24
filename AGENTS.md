@@ -145,6 +145,16 @@ frontend lui-même avec Node.js).
    ② refuse un push dont `scripts/verify.sh` échoue — **renforcé automatiquement** de
    `--eval --snapshots` quand le serveur répond sur :4000 (sinon contrôles locaux).
    Retrait : `rm .git/hooks/pre-push` ; contournement assumé : `git push --no-verify`.
+2bis. ☁️ **CI GitHub Actions** : `.github/workflows/ci.yml` rejoue **le même
+   `scripts/verify.sh`** sur chaque push `main` / PR / manuel (tests + 0 warning +
+   auto-tests des evals) — le hook local peut être contourné (`--no-verify`), la CI
+   non. Elle installe les dépendances système nécessaires : `libasound2-dev` (cpal/
+   midir), `libxcb1-dev` (vst3-host lie -lxcb), `fluidsynth` +
+   `musescore-general-soundfont` (rendus de test), **`ffmpeg`** (décodage des
+   échantillons de kits). Les contrôles exigeant :4000 (eval musicale, golden
+   snapshots, build standalone) restent **locaux** ; les tests qui dépendent d'une
+   ressource NON livrée avec le code (Surge XT, banques système) **sautent**
+   proprement au lieu d'échouer.
 3. Si le frontend a changé : restaurer `frontend_dist` (voir règle 6) **avant** le build.
 4. `cargo build --release --features standalone` → copier le binaire si besoin
    (`build_standalone.sh` produit `~/.local/bin/chordzic`).
