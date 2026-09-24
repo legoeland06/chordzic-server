@@ -4862,8 +4862,12 @@ mod tests {
         }
     }
 
-    /// GET /vst3-presets liste les presets Surge XT (patches_factory) —
-    /// test d'intégration : la machine de dev a Surge XT installé.
+    /// GET /vst3-presets liste les presets Surge XT (patches_factory).
+    ///
+    /// ⚠️ Surge XT n'est PAS livré avec le code : sur une machine sans Surge
+    /// (runner de CI, autre poste) la liste est vide → le test est SAUTÉ, pas
+    /// cassé. Quand Surge est présent (poste de dev), les assertions serrées
+    /// s'appliquent et attrapent une régression d'inventaire.
     #[tokio::test]
     async fn api_vst3_presets_liste_les_presets_surge() {
         let _guard = live_instrument::HOME_LOCK.lock().unwrap(); // $HOME partagé
@@ -4872,6 +4876,10 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let arr = v.as_array().expect("liste JSON");
+        if arr.is_empty() {
+            eprintln!("vst3-presets : Surge XT absent de cette machine → test sauté");
+            return;
+        }
         assert!(arr.len() >= 600, "attendu ≥ 600 presets, trouvé {}", arr.len());
         let cats: std::collections::HashSet<&str> = arr
             .iter()

@@ -1,0 +1,46 @@
+# CI — rejoue le hook de livraison (scripts/verify.sh) sur chaque push.
+#
+# Complément DISTANT du `pre-push` local : le hook local peut être contourné
+# (`git push --no-verify`), la CI non. Elle rejoue les mêmes contrôles :
+#   ① tests (cargo test)  ② 0 warning  ③ auto-tests des evals.
+# (Les contrôles qui exigent un serveur :4000 — eval musicale, golden
+#  snapshots, build standalone — ne sont PAS rejoués ici : ils restent locaux.)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: verify.sh (tests + 0 warning + selftests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Outillage Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo (registry + target)
+        uses: Swatinem/rust-cache@v2
+
+      # cpal / midir (ALSA) : libasound2-dev. Les rendus de test appellent
+      # FluidSynth avec la SoundFont du PRODUIT : le paquet Debian
+      # `musescore-general-soundfont` fournit exactement le fichier cherché par
+      # find_soundfont() → /usr/share/sounds/sf3/MuseScore_General_Full.sf3.
+      - name: Dépendances système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config fluidsynth musescore-general-soundfont
+
+      - name: Vérification de livraison
+        run: bash scripts/verify.sh
