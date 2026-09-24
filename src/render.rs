@@ -1761,6 +1761,167 @@ fn notes_drums(
     out
 }
 
+/// GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5) ADAPTÉE à
+/// l'accord contextuel : les notes suivent l'harmonie de la mesure (voir
+/// `gimic_figure`). Piste absente ou muette = rien.
+///
+/// Extraite de `generate_notes` (refacto du 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_gimic(
+    cfg: &RenderCfg,
+    sf: &StructFlags,
+    pian_mute: bool,
+    pian_vol: u8,
+    host_seed: u64,
+    mes_cour: u32,
+    bass_note: u8,
+    chord: &[u8],
+    bc: f64,
+    bpb: f64,
+    binaire: bool,
+    abs_beats: f64,
+) -> Vec<CustomNote> {
+    let mut out = Vec::new();
+    // ── GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5)
+    // ADAPTÉE à l'accord contextuel : les notes suivent l'harmonie de la
+    // mesure (voir `gimic_figure`). Piste absente ou muette = rien.
+    if !pian_mute && sf.gimic && !sf.melodic_muted() {
+        let pv = sc(pian_vol, 127);
+        let bar = bc.min(bpb).max(1.0);
+        let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
+        for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant, binaire) {
+            out.push(CustomNote {
+                channel: CH_PIANO, start_time: abs_beats + off,
+                pitch, duration: 0.0625, velocity: pv,
+            });
+        }
+    }
+
+
+    out
+}
+
+/// STAB (annotation `** STAB`) — un unique accord COURT et ACCENTUÉ sur le
+/// temps 1 (canal Accent), puis silence : remplace comping et pompe.
+///
+/// Extraite de `generate_notes` (refacto du 24/09/2026) — logique identique.
+fn notes_stab(
+    sf: &StructFlags,
+    acc_mute: bool,
+    acc_vol: u8,
+    harm_voicing: &[u8],
+    chord: &[u8],
+    abs_beats: f64,
+) -> Vec<CustomNote> {
+    let mut out = Vec::new();
+    // ── STAB (annotation `** STAB`) — un unique accord COURT et ACCENTUÉ
+    // sur le temps 1 (canal Accent), puis silence : remplace comping et
+    // pompe de la mesure.
+    if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
+        let av = sc(acc_vol, 127);
+        for &n in harm_voicing {
+            out.push(CustomNote {
+                channel: CH_ACC, start_time: abs_beats, pitch: n,
+                duration: 0.125, velocity: av,
+            });
+        }
+    }
+
+
+    out
+}
+
+/// Nappes (canal 3) sur la mesure courante : piano GM (program 0) = accords
+/// PLAQUÉS façon comping (espacement min, pas de plaqué en 2e partie avant un
+/// changement, pickup possible) ; autres instruments = accord TENU.
+/// En reggae, les nappes ne jouent que sur les accords courts.
+///
+/// Extraite de `generate_notes` (refacto du 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_nappes(
+    cfg: &RenderCfg,
+    sf: &StructFlags,
+    str_mute: bool,
+    str_vol: u8,
+    str_is_piano: bool,
+    harm_voicing: &[u8],
+    seed: u64,
+    host_seed: u64,
+    ci: usize,
+    notes: &[u8],
+    notes_arrays: &[Vec<u8>],
+    bc: f64,
+    abs_beats: f64,
+    bpb: f64,
+    last_piano_abs: &mut Option<f64>,
+) -> Vec<CustomNote> {
+    let mut out = Vec::new();
+    // ── Nappes — piano GM (program 0) : accords PLAQUÉS façon comping ──
+    // Le pianiste plaque majoritairement sur le temps 1 de la mesure,
+    // parfois sur un autre temps, parfois sur le 3e triolet de croche
+    // (t + 2/3 — comme la ghost du contrebassiste, mais indépendant).
+    // Les autres instruments (nappes tenues) gardent l'ancien
+    // comportement. En reggae, les nappes ne jouent que sur les accords
+    // courts.
+    let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0;
+    if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
+        let sv = sc(str_vol, 127);
+        let is_piano = str_is_piano;
+        if is_piano {
+            if bc < 2.0 {
+                // Règle 2 (Eric) : accords de MOINS de 2 temps → toutes
+                // les règles de comping disparaissent, plaqué simple sur
+                // le premier temps.
+                let dur = 0.5f64.min(bc);
+                if dur > 0.0 {
+                    for &n in harm_voicing {
+                        out.push(CustomNote {
+                            channel: CH_STR, start_time: abs_beats,
+                            pitch: n, duration: dur, velocity: sv,
+                        });
+                    }
+                    *last_piano_abs = Some(abs_beats);
+                }
+            } else {
+                // Comping complet : espacement min entre plaqués, pas de
+                // plaqué en 2e partie avant un changement d'accord, PICKUP
+                // possible (1 triolet de croche avant le temps 1), durées
+                // sec (0.5) ou maintenues (> 1 temps).
+                let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
+                // Générateur-hôte : événements de la mesure courante (fill,
+                // début/fin de phrase, breath) — le piano y réagit comme
+                // les drums (respiration pendant un fill, plaqué au temps 1
+                // sur un repère fort).
+                let mes_abs = (abs_beats / bpb).floor() as u32;
+                let host_ev = crate::host::host_events_v(host_seed, mes_abs, &cfg.reggae);
+                if let Some((pos, dur)) = piano_plaque(
+                    seed, ci, *last_piano_abs, abs_beats, next_diff, bc, host_ev,
+                ) {
+                    if dur > 0.0 {
+                        for &n in harm_voicing {
+                            out.push(CustomNote {
+                                channel: CH_STR, start_time: abs_beats + pos,
+                                pitch: n, duration: dur, velocity: sv,
+                            });
+                        }
+                        *last_piano_abs = Some(abs_beats + pos);
+                    }
+                }
+            }
+        } else {
+            for &n in harm_voicing {
+                out.push(CustomNote {
+                    channel: CH_STR, start_time: abs_beats, pitch: n,
+                    duration: bc, velocity: sv,
+                });
+            }
+        }
+    }
+
+
+    out
+}
+
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -2127,34 +2288,15 @@ pub fn generate_notes(
         // 15/09/2026 : la tonalité de l'assistant d'harmonie sert au
         // générateur de breaks. Sans tonalité → aucun ajout (comportement
         // historique du BREAK, qui reste muet).
-        // ── GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5)
-        // ADAPTÉE à l'accord contextuel : les notes suivent l'harmonie de la
-        // mesure (voir `gimic_figure`). Piste absente ou muette = rien.
-        if !pian_mute && sf.gimic && !sf.melodic_muted() {
-            let pv = sc(pian_vol, 127);
-            let bar = bc.min(beats_per_bar as f64).max(1.0);
-            let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
-            for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant, binaire) {
-                out.push(CustomNote {
-                    channel: CH_PIANO, start_time: abs_beats + off,
-                    pitch, duration: 0.0625, velocity: pv,
-                });
-            }
-        }
-
-        // ── STAB (annotation `** STAB`) — un unique accord COURT et ACCENTUÉ
-        // sur le temps 1 (canal Accent), puis silence : remplace comping et
-        // pompe de la mesure.
-        if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
-            let av = sc(acc_vol, 127);
-            for &n in &harm_voicing {
-                out.push(CustomNote {
-                    channel: CH_ACC, start_time: abs_beats, pitch: n,
-                    duration: 0.125, velocity: av,
-                });
-            }
-        }
-
+        // ── GIMIC (annotation `** GIMIC`) — figure de piano adaptée à
+        //    l'accord. Voir `notes_gimic`.
+        out.extend(notes_gimic(
+            cfg, &sf, pian_mute, pian_vol, host_seed, mes_cour, bass_note,
+            &chord, bc, beats_per_bar as f64, binaire, abs_beats,
+        ));
+        // ── STAB (annotation `** STAB`) — accord court et accentué. Voir
+        //    `notes_stab`.
+        out.extend(notes_stab(&sf, acc_mute, acc_vol, &harm_voicing, &chord, abs_beats));
         // Run d'accords IDENTIQUES consécutifs (multiplication « 1:Fm7x8 ») :
         // partagé entre la walking bass et la basse reggae — la ligne est
         // générée sur la LONGUEUR TOTALE du run (fondamentale ancrée à la 1re
@@ -2423,68 +2565,14 @@ pub fn generate_notes(
             }
         }
 
-        // ── Nappes — piano GM (program 0) : accords PLAQUÉS façon comping ──
-        // Le pianiste plaque majoritairement sur le temps 1 de la mesure,
-        // parfois sur un autre temps, parfois sur le 3e triolet de croche
-        // (t + 2/3 — comme la ghost du contrebassiste, mais indépendant).
-        // Les autres instruments (nappes tenues) gardent l'ancien
-        // comportement. En reggae, les nappes ne jouent que sur les accords
-        // courts.
-        let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0;
-        if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
-            let sv = sc(str_vol, 127);
-            let is_piano = str_cfg.map_or(false, |t| t.program == 0);
-            if is_piano {
-                if bc < 2.0 {
-                    // Règle 2 (Eric) : accords de MOINS de 2 temps → toutes
-                    // les règles de comping disparaissent, plaqué simple sur
-                    // le premier temps.
-                    let dur = 0.5f64.min(bc);
-                    if dur > 0.0 {
-                        for &n in &harm_voicing {
-                            out.push(CustomNote {
-                                channel: CH_STR, start_time: abs_beats,
-                                pitch: n, duration: dur, velocity: sv,
-                            });
-                        }
-                        last_piano_abs = Some(abs_beats);
-                    }
-                } else {
-                    // Comping complet : espacement min entre plaqués, pas de
-                    // plaqué en 2e partie avant un changement d'accord, PICKUP
-                    // possible (1 triolet de croche avant le temps 1), durées
-                    // sec (0.5) ou maintenues (> 1 temps).
-                    let next_diff = notes_arrays.get(ci + 1).map_or(false, |n| n != notes);
-                    // Générateur-hôte : événements de la mesure courante (fill,
-                    // début/fin de phrase, breath) — le piano y réagit comme
-                    // les drums (respiration pendant un fill, plaqué au temps 1
-                    // sur un repère fort).
-                    let mes_abs = (abs_beats / beats_per_bar as f64).floor() as u32;
-                    let host_ev = crate::host::host_events_v(host_seed, mes_abs, &cfg.reggae);
-                    if let Some((pos, dur)) = piano_plaque(
-                        seed, ci, last_piano_abs, abs_beats, next_diff, bc, host_ev,
-                    ) {
-                        if dur > 0.0 {
-                            for &n in &harm_voicing {
-                                out.push(CustomNote {
-                                    channel: CH_STR, start_time: abs_beats + pos,
-                                    pitch: n, duration: dur, velocity: sv,
-                                });
-                            }
-                            last_piano_abs = Some(abs_beats + pos);
-                        }
-                    }
-                }
-            } else {
-                for &n in &harm_voicing {
-                    out.push(CustomNote {
-                        channel: CH_STR, start_time: abs_beats, pitch: n,
-                        duration: bc, velocity: sv,
-                    });
-                }
-            }
-        }
-
+        // ── Nappes (canal 3) — comping piano ou accord tenu. Voir
+        //    `notes_nappes`.
+        out.extend(notes_nappes(
+            cfg, &sf, str_mute, str_vol,
+            str_cfg.map_or(false, |t| t.program == 0),
+            &harm_voicing, seed, host_seed, ci, notes, notes_arrays,
+            bc, abs_beats, beats_per_bar as f64, &mut last_piano_abs,
+        ));
         // ── Drums JAZZ / REGGAE + STRUCTURE — pattern du style par seed
         //    (jazz/reggae) + fill / crash / build / break. Voir `notes_drums`.
         out.extend(notes_drums(
