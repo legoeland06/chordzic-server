@@ -1573,6 +1573,194 @@ fn break_cymbal_variant(seed: u64, mes_abs: u32, variety: u32) -> &'static [(f64
     V[(h % v) as usize]
 }
 
+/// Notes de la piste PERCUS pour LA mesure courante (bongos, congas, cabasa,
+/// cowbell, vibraslap, agogo — le pattern de référence créé par Eric dans
+/// `coolre.json`), générée par seed comme la drums jazz/reggae : cycle de
+/// 8 mesures en ternaire ou binaire, allégée pendant les FILL/BREATH,
+/// humanisée par le jitter. Les notes gardent le canal de la piste
+/// (PianoRoll) ; le SMF les redirige vers le canal drums natif 9.
+///
+/// Extraite de `generate_notes` (refacto du 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_percus(
+    cfg: &RenderCfg,
+    sf: &StructFlags,
+    percus_mute: bool,
+    percus_ch: u8,
+    percus_vol: u8,
+    seed: u64,
+    host_seed: u64,
+    binaire: bool,
+    sub: f64,
+    bpb: f64,
+    abs_beats: f64,
+    bc: f64,
+) -> Vec<CustomNote> {
+    let mut out = Vec::new();
+    if percus_mute || sf.drums_muted() || !(cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+        return out;
+    }
+    let pvol = sc(percus_vol, 127);
+    let mes_debut = (abs_beats / bpb).floor() * bpb;
+    let mes_abs = (mes_debut / bpb) as u32;
+    let hits = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
+    for &(pt, pp, hv, hd) in &hits {
+        let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+        let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
+        if start < abs_beats + bc {
+            out.push(CustomNote {
+                channel: percus_ch, start_time: start,
+                pitch: pp, duration: hd as f64 / sub,
+                // Vélocité globale DOUBLÉE (demande Eric : la percus
+                // était trop discrète) — clampée à 127.
+                velocity: (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
+            });
+        }
+    }
+    out
+}
+
+/// Notes de BATTERIE (canal 9) d'une mesure : le pattern du style (jazz /
+/// reggae par seed) + les événements de STRUCTURE (fill de transition, crash
+/// d'attaque de section, BUILD, BREAK, BREAK CYMBAL) — mêmes hits pour tous
+/// les styles. Positions en triolets de croche, humanisées par le seed
+/// (vélocité ±8, timing ±1/48, clampé à l'accord courant).
+///
+/// Extraite de `generate_notes` (refacto du 24/09/2026) — logique identique.
+#[allow(clippy::too_many_arguments)]
+fn notes_drums(
+    cfg: &RenderCfg,
+    sf: &StructFlags,
+    drums_mute: bool,
+    drums_vol: u8,
+    seed: u64,
+    host_seed: u64,
+    binaire: bool,
+    sub: f64,
+    bpb: f64,
+    abs_beats: f64,
+    bc: f64,
+    mes_cour: u32,
+) -> Vec<CustomNote> {
+    let mut out = Vec::new();
+    // ── Drums JAZZ / REGGAE — générés par seed, mesure par mesure :
+    // le SOCLE du style est fixe (ride sur les temps / one-drop), mais
+    // la RYTHMIQUE JOUE (charley reggae, ride+snare+crash jazz) et des
+    // percussions discrètes colorent le pattern (ghost snare, china,
+    // splash, ride-bell…). Positions en triolets de croche (12 par
+    // mesure), générées hors de la boucle par temps (elles ne tombent
+    // pas sur les temps entiers). La mesure du pattern = mesure ABSOLUE
+    // de la grille (mod 8) ; les coups hors de l'accord courant sont
+    // filtrés. Vélocités et durées originales, humanisées par le seed
+    // (vélocité ±8, timing ±1/48 — début clampé à l'accord).
+    // ── STRUCTURE — batterie : fill de transition (fin de section ou
+    // annotation FILL) + crash d'attaque de section. Mêmes hits pour
+    // TOUS les styles (le pattern par temps reste inchangé par ailleurs).
+    if !drums_mute && (sf.fill || sf.section_start || sf.build || sf.drop || sf.shot || sf.break_cymbal || sf.brk) {
+        let dv = sc(drums_vol, 127);
+        let mes_debut = (abs_beats / bpb).floor() * bpb;
+        // BREAK : variante AJOUTÉE à la batterie (roulement, toms, crash…).
+        if sf.brk {
+            for &(off, p, v) in break_variant(host_seed, mes_cour, cfg.reggae.break_variety) {
+                let at = abs_beats + off;
+                if at < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: at, pitch: p,
+                        duration: 0.25, velocity: sc(dv, v),
+                    });
+                }
+            }
+        }
+        // BREAK CYMBAL (variante reggae, `<BREAK2>` / `** BREAK CYMBAL`) :
+        // motif (crash + caisse claire) tiré par mesure ; le reste de la
+        // batterie de la mesure est coupé par le filtre final.
+        if sf.break_cymbal {
+            for &(off, p, v) in break_cymbal_variant(host_seed, mes_cour, cfg.reggae.break2_variety) {
+                let at = abs_beats + off;
+                if at < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: at, pitch: p,
+                        duration: 0.25, velocity: sc(dv, v),
+                    });
+                }
+            }
+        }
+        if sf.fill && !sf.drums_muted() {
+            for &(pt, pp, pv, pd) in fill_variant(host_seed, mes_cour, binaire, cfg.reggae.fill_variety) {
+                let start = (mes_debut + pt as f64 / sub).max(abs_beats);
+                if start < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: start, pitch: pp,
+                        duration: pd as f64 / sub, velocity: sc(dv, pv),
+                    });
+                }
+            }
+        }
+        // BUILD (annotation `** BUILD`) : montée — densification de
+        // caisse claire / toms en crescendo sur la mesure.
+        if sf.build && !sf.drums_muted() {
+            for &(pt, pp, pv, pd) in &drum_build_hits(binaire) {
+                let start = (mes_debut + pt as f64 / sub).max(abs_beats);
+                if start < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: start, pitch: pp,
+                        duration: pd as f64 / sub, velocity: sc(dv, pv),
+                    });
+                }
+            }
+        }
+        if (sf.section_start || sf.drop || sf.shot) && !sf.no_drums {
+            let (cp, cv, cd) = section_crash();
+            out.push(CustomNote {
+                channel: CH_DRUMS, start_time: abs_beats, pitch: cp,
+                duration: cd as f64 / sub, velocity: sc(dv, cv),
+            });
+        }
+    }
+
+    if !drums_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+        let dv = sc(drums_vol, 127);
+        let mes_debut = (abs_beats / bpb).floor() * bpb;
+        let mes_abs = (mes_debut / bpb) as u32;
+        let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
+            jazz_hits(seed, host_seed, mes_abs, binaire)
+        } else {
+            reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
+        };
+        for &(pt, pp, pv, pd) in &hits {
+            let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+            let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
+            if start < abs_beats + bc {
+                out.push(CustomNote {
+                    channel: CH_DRUMS, start_time: start,
+                    pitch: pp, duration: pd as f64 / sub,
+                    velocity: sc(dv, pv.saturating_add_signed(vd)),
+                });
+            }
+        }
+        // ── ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae
+        // BINAIRE uniquement : la « richesse » des lignes relevées (ex.
+        // sansTitreder.json mes. 1). Grille 16es → division par 4.0
+        // (indépendante du `sub` 8es des hits principaux).
+        if cfg.pattern == "reggae" && binaire {
+            for &(pt, pp, pv, pd) in
+                &crate::patterns::reggae_hh16_ornaments(seed, host_seed, mes_abs, &cfg.reggae)
+            {
+                let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+                let start = (mes_debut + pt as f64 / 4.0 + td).max(abs_beats);
+                if start < abs_beats + bc {
+                    out.push(CustomNote {
+                        channel: CH_DRUMS, start_time: start, pitch: pp,
+                        duration: pd as f64 / 4.0,
+                        velocity: sc(dv, pv.saturating_add_signed(vd)),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn generate_notes(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
@@ -2297,123 +2485,12 @@ pub fn generate_notes(
             }
         }
 
-        // ── Drums JAZZ / REGGAE — générés par seed, mesure par mesure :
-        // le SOCLE du style est fixe (ride sur les temps / one-drop), mais
-        // la RYTHMIQUE JOUE (charley reggae, ride+snare+crash jazz) et des
-        // percussions discrètes colorent le pattern (ghost snare, china,
-        // splash, ride-bell…). Positions en triolets de croche (12 par
-        // mesure), générées hors de la boucle par temps (elles ne tombent
-        // pas sur les temps entiers). La mesure du pattern = mesure ABSOLUE
-        // de la grille (mod 8) ; les coups hors de l'accord courant sont
-        // filtrés. Vélocités et durées originales, humanisées par le seed
-        // (vélocité ±8, timing ±1/48 — début clampé à l'accord).
-        // ── STRUCTURE — batterie : fill de transition (fin de section ou
-        // annotation FILL) + crash d'attaque de section. Mêmes hits pour
-        // TOUS les styles (le pattern par temps reste inchangé par ailleurs).
-        if !drums_mute && (sf.fill || sf.section_start || sf.build || sf.drop || sf.shot || sf.break_cymbal || sf.brk) {
-            let dv = sc(drums_vol, 127);
-            let bpb = beats_per_bar as f64;
-            let mes_debut = (abs_beats / bpb).floor() * bpb;
-            // BREAK : variante AJOUTÉE à la batterie (roulement, toms, crash…).
-            if sf.brk {
-                for &(off, p, v) in break_variant(host_seed, mes_cour, cfg.reggae.break_variety) {
-                    let at = abs_beats + off;
-                    if at < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: at, pitch: p,
-                            duration: 0.25, velocity: sc(dv, v),
-                        });
-                    }
-                }
-            }
-            // BREAK CYMBAL (variante reggae, `<BREAK2>` / `** BREAK CYMBAL`) :
-            // motif (crash + caisse claire) tiré par mesure ; le reste de la
-            // batterie de la mesure est coupé par le filtre final.
-            if sf.break_cymbal {
-                for &(off, p, v) in break_cymbal_variant(host_seed, mes_cour, cfg.reggae.break2_variety) {
-                    let at = abs_beats + off;
-                    if at < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: at, pitch: p,
-                            duration: 0.25, velocity: sc(dv, v),
-                        });
-                    }
-                }
-            }
-            if sf.fill && !sf.drums_muted() {
-                for &(pt, pp, pv, pd) in fill_variant(host_seed, mes_cour, binaire, cfg.reggae.fill_variety) {
-                    let start = (mes_debut + pt as f64 / sub).max(abs_beats);
-                    if start < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: start, pitch: pp,
-                            duration: pd as f64 / sub, velocity: sc(dv, pv),
-                        });
-                    }
-                }
-            }
-            // BUILD (annotation `** BUILD`) : montée — densification de
-            // caisse claire / toms en crescendo sur la mesure.
-            if sf.build && !sf.drums_muted() {
-                for &(pt, pp, pv, pd) in &drum_build_hits(binaire) {
-                    let start = (mes_debut + pt as f64 / sub).max(abs_beats);
-                    if start < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: start, pitch: pp,
-                            duration: pd as f64 / sub, velocity: sc(dv, pv),
-                        });
-                    }
-                }
-            }
-            if (sf.section_start || sf.drop || sf.shot) && !sf.no_drums {
-                let (cp, cv, cd) = section_crash();
-                out.push(CustomNote {
-                    channel: CH_DRUMS, start_time: abs_beats, pitch: cp,
-                    duration: cd as f64 / sub, velocity: sc(dv, cv),
-                });
-            }
-        }
-
-        if !drums_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
-            let dv = sc(drums_vol, 127);
-            let bpb = beats_per_bar as f64;
-            let mes_debut = (abs_beats / bpb).floor() * bpb;
-            let mes_abs = (mes_debut / bpb) as u32;
-            let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
-                jazz_hits(seed, host_seed, mes_abs, binaire)
-            } else {
-                reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
-            };
-            for &(pt, pp, pv, pd) in &hits {
-                let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-                let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
-                if start < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: start,
-                        pitch: pp, duration: pd as f64 / sub,
-                        velocity: sc(dv, pv.saturating_add_signed(vd)),
-                    });
-                }
-            }
-            // ── ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae
-            // BINAIRE uniquement : la « richesse » des lignes relevées (ex.
-            // sansTitreder.json mes. 1). Grille 16es → division par 4.0
-            // (indépendante du `sub` 8es des hits principaux).
-            if cfg.pattern == "reggae" && binaire {
-                for &(pt, pp, pv, pd) in
-                    &crate::patterns::reggae_hh16_ornaments(seed, host_seed, mes_abs, &cfg.reggae)
-                {
-                    let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-                    let start = (mes_debut + pt as f64 / 4.0 + td).max(abs_beats);
-                    if start < abs_beats + bc {
-                        out.push(CustomNote {
-                            channel: CH_DRUMS, start_time: start, pitch: pp,
-                            duration: pd as f64 / 4.0,
-                            velocity: sc(dv, pv.saturating_add_signed(vd)),
-                        });
-                    }
-                }
-            }
-        }
+        // ── Drums JAZZ / REGGAE + STRUCTURE — pattern du style par seed
+        //    (jazz/reggae) + fill / crash / build / break. Voir `notes_drums`.
+        out.extend(notes_drums(
+            cfg, &sf, drums_mute, drums_vol, seed, host_seed, binaire,
+            sub, beats_per_bar as f64, abs_beats, bc, mes_cour,
+        ));
 
         // ── PERCUS — piste percussion (drums sur un canal ≠ 9, ex.
         // « Percus » canal 1 de coolre.json) : générée par seed, mesure par
@@ -2423,26 +2500,10 @@ pub fn generate_notes(
         // pendant les FILLS/BREATH, humanisée par le jitter. Les notes
         // gardent le canal de la piste (PianoRoll) ; le SMF les redirige
         // vers le canal drums natif 9 (le kit sonne).
-        if !percus_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
-            let pvol = sc(percus_vol, 127);
-            let bpb = beats_per_bar as f64;
-            let mes_debut = (abs_beats / bpb).floor() * bpb;
-            let mes_abs = (mes_debut / bpb) as u32;
-            let hits = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
-            for &(pt, pp, hv, hd) in &hits {
-                let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-                let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
-                if start < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: percus_ch, start_time: start,
-                        pitch: pp, duration: hd as f64 / sub,
-                        // Vélocité globale DOUBLÉE (demande Eric : la percus
-                        // était trop discrète) — clampée à 127.
-                        velocity: (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
-                    });
-                }
-            }
-        }
+        out.extend(notes_percus(
+            cfg, &sf, percus_mute, percus_ch, percus_vol, seed, host_seed,
+            binaire, sub, beats_per_bar as f64, abs_beats, bc,
+        ));
 
         // ── Drums + Accent : par temps ────────────
         for b in 0..slots {
