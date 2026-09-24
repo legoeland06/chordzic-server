@@ -37,17 +37,17 @@ jobs:
       - name: Cache cargo (registry + target)
         uses: Swatinem/rust-cache@v2
 
-      # cpal / midir (ALSA) : libasound2-dev. Les rendus de test appellent
-      # FluidSynth avec la SoundFont du PRODUIT : le paquet Debian
-      # `musescore-general-soundfont` fournit exactement le fichier cherché par
-      # find_soundfont() → /usr/share/sounds/sf3/MuseScore_General_Full.sf3.
-      # vst3-host (via la crate `xcb`) linke -lxcb → libxcb1-dev.
+      # cpal / midir (ALSA) : libasound2-dev. vst3-host (crate `xcb`) linke
+      # -lxcb → libxcb1-dev. Rendu de test : FluidSynth + la SoundFont du
+      # PRODUIT (musescore-general-soundfont fournit exactement le fichier
+      # cherché par find_soundfont()). Les kits de drums DÉCODENT leurs
+      # échantillons via ffmpeg → ffmpeg obligatoire.
       - name: Dépendances système
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config libxcb1-dev \
-            fluidsynth musescore-general-soundfont
+            fluidsynth musescore-general-soundfont ffmpeg
 
       - name: Vérification de livraison
         run: bash scripts/verify.sh

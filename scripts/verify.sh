@@ -75,10 +75,11 @@ if cargo test > "$LOG_TEST" 2>&1; then
 else
   # ⚠️ Dé-coloriser AVANT de filtrer : GitHub Actions force
   # CARGO_TERM_COLOR=always → chaque ligne commence par du code ANSI et un
-  # `grep '^error'` ne matcherait RIEN (échec illisible en CI).
+  # `grep '^error'` ne matcherait RIEN (échec illisible en CI). On montre le
+  # bloc `failures:` COMPLET (messages d'assertion inclus) : un filtre étroit
+  # les perdait.
   sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" \
-    | grep -E "^(error|warning: unused|warning: unreachable|test result: FAILED|failures:|---- |thread )" \
-    | head -20 | sed 's/^/     /'
+    | sed -n '/^failures:/,/^test result:/p' | head -60 | sed 's/^/     /'
   # La CAUSE d'un échec de LINK (`cc`/`ld`) n'est pas en tête mais en QUEUE
   # du journal (« cannot find -lxxx ») : on montre la fin du log.
   sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" | tail -12 | sed 's/^/     … /'
