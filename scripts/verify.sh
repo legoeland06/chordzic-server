@@ -73,7 +73,12 @@ if cargo test > "$LOG_TEST" 2>&1; then
   TESTS_LOG="$(sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" | grep -oE 'test result: ok\. [0-9]+ passed' | grep -oE '[0-9]+' | head -1)"
   ok "tous les tests passent ($TESTS_LOG tests)"
 else
-  grep -E "^(error|test result:|failures:)" "$LOG_TEST" | head -20 | sed 's/^/     /'
+  # ⚠️ Dé-coloriser AVANT de filtrer : GitHub Actions force
+  # CARGO_TERM_COLOR=always → chaque ligne commence par du code ANSI et un
+  # `grep '^error'` ne matcherait RIEN (échec illisible en CI).
+  sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" \
+    | grep -E "^(error|warning: unused|warning: unreachable|test result: FAILED|failures:|---- |thread )" \
+    | head -30 | sed 's/^/     /'
   ko "tests en échec (journal complet : $LOG_TEST)"
 fi
 
@@ -89,7 +94,8 @@ if cargo build > "$LOG_BUILD" 2>&1; then
     ko "$N_WARN warning(s) de compilation"
   fi
 else
-  grep -E "^error" "$LOG_BUILD" | head -20 | sed 's/^/     /'
+  sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_BUILD" \
+    | grep -E "^(error|warning)" | head -30 | sed 's/^/     /'
   ko "la compilation a échoué (journal : $LOG_BUILD)"
 fi
 

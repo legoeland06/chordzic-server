@@ -22,6 +22,11 @@ jobs:
     name: verify.sh (tests + 0 warning + selftests)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Sorties cargo NON colorées : le rapport d'échec de verify.sh filtre les
+    # lignes `^error` / `^warning` (des codes ANSI en tête les rendraient
+    # invisibles en CI).
+    env:
+      CARGO_TERM_COLOR: never
 
     steps:
       - uses: actions/checkout@v4
