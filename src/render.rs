@@ -101,7 +101,7 @@ const RIM: u8 = 37;      // Rimshot
 /// `depth` = profondeur d'imbrication (0 = niveau le plus externe). En cas de
 /// chevauchement, la balise la PLUS INTERNE (depth la plus grande) écrase les
 /// flags concurrents des balises qui la contiennent (règle Eric 14/09/2026).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct StructEv {
     pub beat: f64,
     /// Balise de section (ex. "Couplet") — None si c'est une annotation.
@@ -174,6 +174,10 @@ impl StructFlags {
 
 /// Configuration complète d'un rendu batch.
 /// Les champs correspondent aux paramètres envoyés depuis le frontend.
+///
+/// `Serialize` sert au test garde-fou du mapping des requêtes (comparaison
+/// champ par champ avec les défauts) et au débogage.
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct RenderCfg {
     pub tempo: u32,                 // BPM (120 par défaut)
     pub pattern: String,            // Pattern drums : "rock"|"reggae"|"jazz"|"pop"|"bossa"|"onedrop"
@@ -264,7 +268,7 @@ fn melodic_channels(notes: &[CustomNote], tracks: &[TrackCfg]) -> Vec<u8> {
 }
 
 /// Tonalité du morceau : `tonic` = classe de hauteur (0 = C), `minor` = mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Tonality {
     pub tonic: u8,
     pub minor: bool,
@@ -518,7 +522,7 @@ pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bo
 
 /// Configuration d'une piste pour le render.
 /// Similaire à midi::TrackCfg mais sans Option (valeurs requises).
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct TrackCfg {
     pub channel: u8,    // Canal MIDI
     pub program: u16,   // Program change (instrument GM)
@@ -559,6 +563,40 @@ impl Default for RenderCfg {
             ],
         }
     }
+}
+
+/// Constructeur fluide de `RenderCfg` (pattern **Builder**) : évite de
+/// répéter les quinze champs à chaque construction (mapping des requêtes,
+/// tests) tout en gardant des DÉFAUTS cohérents pour tout champ non réglé.
+///
+/// `RenderCfg::builder().tempo(133).pattern("reggae").build()`
+pub struct RenderCfgBuilder {
+    cfg: RenderCfg,
+}
+
+impl RenderCfgBuilder {
+    pub fn tempo(mut self, v: u32) -> Self { self.cfg.tempo = v; self }
+    pub fn pattern(mut self, v: impl Into<String>) -> Self { self.cfg.pattern = v.into(); self }
+    pub fn groove(mut self, v: impl Into<String>) -> Self { self.cfg.groove = v.into(); self }
+    pub fn walking(mut self, v: bool) -> Self { self.cfg.walking = v; self }
+    pub fn sig(mut self, v: impl Into<String>) -> Self { self.cfg.sig = v.into(); self }
+    pub fn lead_inst(mut self, v: u16) -> Self { self.cfg.lead_inst = v; self }
+    pub fn tracks(mut self, v: Vec<TrackCfg>) -> Self { self.cfg.tracks = v; self }
+    pub fn seed(mut self, v: Option<u64>) -> Self { self.cfg.seed = v; self }
+    pub fn structure(mut self, v: Vec<StructEv>) -> Self { self.cfg.structure = v; self }
+    pub fn reggae(mut self, v: crate::reggae::ReggaeVars) -> Self { self.cfg.reggae = v; self }
+    pub fn kit(mut self, v: Option<String>) -> Self { self.cfg.kit = v; self }
+    pub fn kits(mut self, v: std::collections::HashMap<u8, String>) -> Self { self.cfg.kits = v; self }
+    pub fn tonality(mut self, v: Option<Tonality>) -> Self { self.cfg.tonality = v; self }
+    pub fn diatonic_ext(mut self, v: bool) -> Self { self.cfg.diatonic_ext = v; self }
+    pub fn use432(mut self, v: bool) -> Self { self.cfg.use432 = v; self }
+    /// Termine la construction.
+    pub fn build(self) -> RenderCfg { self.cfg }
+}
+
+impl RenderCfg {
+    /// Démarre un `RenderCfg` depuis les DÉFAUTS (voir `RenderCfgBuilder`).
+    pub fn builder() -> RenderCfgBuilder { RenderCfgBuilder { cfg: RenderCfg::default() } }
 }
 
 /// Nature d'une annotation `** …` du champ d'édition : instruction musicale
@@ -4017,21 +4055,20 @@ mod tests_courtes {
     use super::*;
 
     fn cfg_test() -> RenderCfg {
-        RenderCfg {
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
-            seed: Some(0), // déterministe pour les tests
-            structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
-            diatonic_ext: false,
-            use432: false,
-            tracks: vec![
+        // Builder : seuls les champs UTILES au test sont nommés, le reste
+        // garde les défauts cohérents (voir `RenderCfgBuilder`).
+        RenderCfg::builder()
+            .tempo(120).pattern("rock").groove("ternaire").walking(true)
+            .sig("4/4").lead_inst(51)
+            .seed(Some(0)) // déterministe pour les tests
+            .tracks(vec![
                 TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
                 TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            ],
-        }
+            ])
+            .build()
     }
 
     /// Accordage A=432 (Eric 22/09/2026) : le SMF rendu contient la séquence
@@ -5804,18 +5841,15 @@ mod tests_courtes {
     fn riff_diatonique_avec_tonalite() {
         let grid = vec![vec![60u8, 64, 67]];
         let beats = vec![4.0];
-        let mk = |ton: Option<Tonality>| RenderCfg {
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false,
-            sig: "4/4".into(), lead_inst: 51, seed: Some(7), structure: vec![StructEv {
-                beat: 0.0, mark: Some("RIFF".into()), ..Default::default()
-            }],
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
-            diatonic_ext: false,
-            use432: false,
-            tracks: vec![
+        let mk = |ton: Option<Tonality>| RenderCfg::builder()
+            .walking(false)
+            .seed(Some(7))
+            .structure(vec![StructEv { beat: 0.0, mark: Some("RIFF".into()), ..Default::default() }])
+            .tonality(ton)
+            .tracks(vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            ],
-        };
+            ])
+            .build();
         let pcs = |ns: &[CustomNote]| {
             let mut v: Vec<u8> = ns.iter().filter(|n| n.channel == CH_LEAD).map(|n| n.pitch % 12).collect();
             v.sort_unstable();
@@ -5861,18 +5895,15 @@ mod tests_courtes {
     fn break_avec_tonalite_ajoute_une_approche() {
         let grid = vec![vec![60u8, 64, 67], vec![65, 69, 72]];
         let beats = vec![4.0, 4.0];
-        let mk = |ton: Option<Tonality>| RenderCfg {
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false,
-            sig: "4/4".into(), lead_inst: 51, seed: Some(3), structure: vec![StructEv {
-                beat: 0.0, mark: Some("BREAK".into()), ..Default::default()
-            }],
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: ton,
-            diatonic_ext: false,
-            use432: false,
-            tracks: vec![
+        let mk = |ton: Option<Tonality>| RenderCfg::builder()
+            .walking(false)
+            .seed(Some(3))
+            .structure(vec![StructEv { beat: 0.0, mark: Some("BREAK".into()), ..Default::default() }])
+            .tonality(ton)
+            .tracks(vec![
                 TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            ],
-        };
+            ])
+            .build();
         // Sans tonalité FOURNIE : la tonalité est DÉTECTÉE sur les accords
         // du morceau → la relance est quand même posée (demande Eric : la ou
         // les tonalités du morceau servent au générateur).

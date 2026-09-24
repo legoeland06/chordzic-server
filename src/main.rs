@@ -885,7 +885,18 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         beats.push(e.beats);
     }
 
-    let tracks_cfg: Vec<render::TrackCfg> = if let Some(ref tcfg) = b.tracks {
+    let rcfg = render_cfg_from_req(b);
+
+    (notes_arrays, beats, rcfg)
+}
+
+
+/// **Mapping UNIQUE `PlayReq` → `RenderCfg`** (pistes, structure et les quinze
+/// champs de génération). Un seul endroit à toucher quand un paramètre de
+/// rendu est ajouté ; le test `render_cfg_from_req_alimente_tous_les_champs`
+/// échoue si un champ du `RenderCfg` reste au défaut après le mapping.
+fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
+    let tracks: Vec<render::TrackCfg> = if let Some(ref tcfg) = b.tracks {
         // Liste EXACTE des pistes actives envoyée par le frontend (dynamique :
         // ajout/suppression de pistes). Les canaux absents sont traités comme
         // muets par generate_notes (lookup `map_or(false)`).
@@ -921,28 +932,27 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         depth: e.depth,
     }).collect();
 
-    let rcfg = render::RenderCfg {
-        tempo: b.tempo,
-        pattern: b.pattern.clone(),
-        groove: b.groove.clone(),
-        walking: b.walking.unwrap_or(false),
-        sig: b.sig.clone(),
-        lead_inst: b.inst_val,
-        seed: b.seed,
-        structure,
-        reggae: b.reggae,
-        kit: b.kit.clone(),
-        kits: b.kits.clone(),
-        tracks: tracks_cfg,
-        tonality: b.tonality.as_ref().map(|t| render::Tonality {
+
+    render::RenderCfg::builder()
+        .tempo(b.tempo)
+        .pattern(b.pattern.clone())
+        .groove(b.groove.clone())
+        .walking(b.walking.unwrap_or(false))
+        .sig(b.sig.clone())
+        .lead_inst(b.inst_val)
+        .seed(b.seed)
+        .structure(structure)
+        .reggae(b.reggae)
+        .kit(b.kit.clone())
+        .kits(b.kits.clone())
+        .tracks(tracks)
+        .tonality(b.tonality.as_ref().map(|t| render::Tonality {
             tonic: t.tonic % 12,
             minor: t.minor,
-        }),
-        diatonic_ext: b.diatonic_ext,
-        use432: b.use432,
-    };
-
-    (notes_arrays, beats, rcfg)
+        }))
+        .diatonic_ext(b.diatonic_ext)
+        .use432(b.use432)
+        .build()
 }
 
 /// Seed musical EFFECTIF pour un rendu — DANS LES DEUX CAS stocké comme
@@ -4441,6 +4451,48 @@ mod tests {
 
     /// Conversion start_at (beats) → secondes pour navig-play (offset de
     /// lecture du rendu WAV, main + clic alignés).
+    /// GARDE-FOU du mapping `PlayReq` → `RenderCfg` (`render_cfg_from_req`) :
+    /// un `PlayReq` dont TOUS les champs sources sont distincts des défauts doit
+    /// produire un `RenderCfg` dont CHAQUE champ diffère des défauts. Un champ
+    /// resté au défaut = **champ oublié dans le mapping** (le bug que ce test
+    /// existe pour attraper).
+    ///
+    /// La comparaison passe par la SÉRIALISATION JSON : tout nouveau champ
+    /// ajouté à `RenderCfg` est couvert automatiquement — aucune liste de
+    /// champs à maintenir ici.
+    #[test]
+    fn render_cfg_from_req_alimente_tous_les_champs() {
+        let b: PlayReq = serde_json::from_value(serde_json::json!({
+            "tempo": 133, "pattern": "reggae", "groove": "binaire", "walking": true,
+            "sig": "7/8", "inst_val": 42, "seed": 7,
+            "structure": [{ "beat": 1.5, "tag": "<Couplet>", "end_beat": 3.5, "depth": 1 }],
+            "reggae": { "fill_rate": 99 },
+            "kit": "TestKit", "kits": { "9": "K9" },
+            "tracks": [{ "channel": 3, "program": 7, "volume": 11, "mute": true,
+                         "bank_msb": 1, "bank_lsb": 2 }],
+            "tonality": { "tonic": 5, "minor": true },
+            "diatonic_ext": true, "use432": true
+        }))
+        .expect("PlayReq de test (JSON)");
+
+        let cfg = render_cfg_from_req(&b);
+        let defaut = render::RenderCfg::default();
+        let a = serde_json::to_value(&cfg).expect("cfg → JSON");
+        let d = serde_json::to_value(&defaut).expect("défaut → JSON");
+        let (ao, dobj) = (a.as_object().unwrap(), d.as_object().unwrap());
+        assert_eq!(ao.len(), dobj.len(), "RenderCfg non sérialisable de façon homogène");
+
+        let oublies: Vec<&str> = ao
+            .iter()
+            .filter(|(k, v)| dobj.get(*k) == Some(*v))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert!(
+            oublies.is_empty(),
+            "champ(s) de RenderCfg NON alimentés par render_cfg_from_req : {oublies:?}"
+        );
+    }
+
     #[test]
     fn start_sec_from_beats_conversion() {
         assert_eq!(start_sec_from_beats(None, 120), 0.0);
