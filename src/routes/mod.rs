@@ -2,4 +2,8 @@
 //! 24/09/2026. Chaque module expose ses handlers en `pub(crate)` et
 //! `main.rs` ne garde que la TABLE DE ROUTAGE.
 
+pub(crate) mod audio;
+pub(crate) mod kits;
+pub(crate) mod live;
 pub(crate) mod metro;
+pub(crate) mod mpe;
