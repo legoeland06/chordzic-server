@@ -1690,9 +1690,14 @@ async fn get_reggae_vars() -> impl IntoResponse {
         .iter()
         .map(|(k, label, v)| serde_json::json!({ "key": k, "label": label, "vars": v }))
         .collect();
+    // SOURCE UNIQUE des métadonnées d'UI : le frontend génère ses curseurs
+    // (libellés, groupes, bornes, pas, unités, aides) depuis ce catalogue —
+    // il ne recopie plus rien (même principe que GET /annotations).
     axum::Json(serde_json::json!({
         "defaults": crate::reggae::ReggaeVars::default(),
         "presets": presets,
+        "fields": crate::reggae::fields_catalog(),
+        "groups": crate::reggae::GROUPS,
     }))
 }
 
