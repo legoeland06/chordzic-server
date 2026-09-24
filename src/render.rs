@@ -32,17 +32,19 @@ const TICKS_PER_BEAT: u32 = 288;
 /// Ticks par noire — partagé avec l'export MIDI (`midi_export.rs`).
 pub(crate) const TICKS: u32 = TICKS_PER_BEAT;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-static RENDER_TAG: AtomicU64 = AtomicU64::new(0);
+use crate::util::next_temp_tag;
 
 /// Tag UNIQUE par appel de rendu — évite la course sur les fichiers
 /// temporaires quand deux rendus se chevauchent (scrubs rapides en mode
 /// séparé, render-tracks + render-wav simultanés…). Avant : noms fixes
 /// /tmp/chordj_render.mid|.wav → le premier appel supprimait les fichiers
 /// pendant que le second les lisait (« No such file or directory »).
+///
+/// Délégué au compteur **global** de `util` (préfixe `chordj_render`) :
+/// l'unicité est ainsi garantie même face à un autre type de travail
+/// (ex. rendu externe `chordj_engine`).
 pub fn next_render_tag() -> String {
-    let n = RENDER_TAG.fetch_add(1, Ordering::Relaxed);
-    format!("chordj_render_{}_{}", std::process::id(), n)
+    next_temp_tag("chordj_render")
 }
 
 /// Seed aléatoire GLOBAL : change à chaque appel pour que les choix musicaux
@@ -51,7 +53,7 @@ pub fn next_render_tag() -> String {
 /// Mélange l'horloge (nanosecondes) avec un compteur atomique (anti-collision
 /// entre deux appels rapprochés).
 pub fn random_seed() -> u64 {
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0x243F_6A88_85A3_08D3);
     let t = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -64,21 +66,8 @@ pub fn random_seed() -> u64 {
 
 // ─── Helpers SMF ───────────────────────────────────────────────────────
 
-/// Écrit un entier en VLQ (Variable Length Quantity) — format MIDI standard
-/// pour les delta-times et les meta event lengths.
-///
-/// Chaque byte a le MSB à 1 si un autre byte suit, à 0 si c'est le dernier.
-/// Exemple : 127 → 0x7F, 128 → 0x81 0x00
-fn write_vlq(buf: &mut Vec<u8>, v: u32) {
-    let mut bytes = Vec::new();
-    bytes.push((v & 0x7F) as u8);
-    let mut v = v >> 7;
-    while v > 0 {
-        bytes.push(((v & 0x7F) | 0x80) as u8);
-        v >>= 7;
-    }
-    buf.extend(bytes.into_iter().rev());
-}
+// VLQ MIDI : implémentation unique dans `util` (partagée avec `midi_export`).
+use crate::util::write_vlq;
 
 /// Écrit un u16 en big-endian dans le buffer (format MIDI).
 fn write_u16(buf: &mut Vec<u8>, v: u16) { buf.extend_from_slice(&v.to_be_bytes()); }

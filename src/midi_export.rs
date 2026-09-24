@@ -180,17 +180,8 @@ fn header(format: u16, ntrks: u16) -> Vec<u8> {
     out
 }
 
-fn write_vlq(buf: &mut Vec<u8>, mut v: u32) {
-    let mut bytes = vec![(v & 0x7F) as u8];
-    v >>= 7;
-    while v > 0 {
-        bytes.push(((v & 0x7F) | 0x80) as u8);
-        v >>= 7;
-    }
-    for b in bytes.into_iter().rev() {
-        buf.push(b);
-    }
-}
+// VLQ MIDI : implémentation unique dans `util` (partagée avec le moteur).
+use crate::util::write_vlq;
 
 /// SMF FORMAT 1 : piste conducteur (nom du morceau, tempo, signature) puis une
 /// piste par piste du projet. Chaque piste est nommée → le DAW retrouve les

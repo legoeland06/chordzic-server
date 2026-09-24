@@ -72,18 +72,9 @@ pub fn ext_of(file: &str) -> String {
         .to_lowercase()
 }
 
-/// Content-Type audio selon l'extension.
-pub fn content_type(ext: &str) -> &'static str {
-    match ext.to_lowercase().as_str() {
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "flac" => "audio/flac",
-        "m4a" => "audio/mp4",
-        "aiff" => "audio/aiff",
-        _ => "application/octet-stream",
-    }
-}
+/// Content-Type audio selon l'extension — source unique `util` (partagée
+/// avec `pads`).
+pub(crate) use crate::util::content_type;
 
 /// Dossier d'un kit (créé si `create`).
 pub fn kit_dir_in(root: &Path, name: &str, create: bool) -> Option<PathBuf> {

@@ -113,17 +113,9 @@ pub fn path_for(name: &str) -> Option<PathBuf> {
 }
 
 /// Content-Type selon l'extension.
-pub fn content_type(ext: &str) -> &'static str {
-    match ext.to_lowercase().as_str() {
-        "wav" => "audio/wav",
-        "mp3" => "audio/mpeg",
-        "ogg" => "audio/ogg",
-        "flac" => "audio/flac",
-        "m4a" => "audio/mp4",
-        "aiff" => "audio/aiff",
-        _ => "application/octet-stream",
-    }
-}
+/// Content-Type audio selon l'extension — source unique `util` (partagée
+/// avec `kits`).
+pub(crate) use crate::util::content_type;
 
 // ── Lecture côté SERVEUR (ffplay) ──────────────────────────────────────
 

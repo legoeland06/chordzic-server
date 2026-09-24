@@ -18,15 +18,15 @@ use midly::num::{u15, u24, u28, u4, u7};
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Ticks par noire pour les SMF générés (standard).
 pub const TPQ: u16 = 480;
 
-static NEXT_TAG: AtomicU64 = AtomicU64::new(0);
+use crate::util::next_temp_tag;
+/// Tag unique par travail de rendu externe (fichiers temporaires) — compteur
+/// **global** de `util`, préfixe `chordj_engine`. Voir `util::next_temp_tag`.
 fn next_render_tag() -> String {
-    let n = NEXT_TAG.fetch_add(1, Ordering::Relaxed);
-    format!("chordj_engine_{}_{}", std::process::id(), n)
+    next_temp_tag("chordj_engine")
 }
 
 /// Moteur de rendu sélectionné par l'utilisateur.

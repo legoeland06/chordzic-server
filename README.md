@@ -251,6 +251,16 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **Refacto interne (24/09/2026)** — 🧹 **SOURCE UNIQUE des helpers partagés** :
+  nouveau module **`util.rs`** (`epoch_ms`, `write_vlq`, `next_temp_tag`,
+  `content_type`, `sanitize_name_or`, `secure_path_name_or`) qui absorbe six
+  fonctions **copiées-collées** entre modules (`main`/`metro` pour `epoch_ms`,
+  `render`/`midi_export` pour `write_vlq`, `render`/`engine` pour le tag de
+  rendu, `kits`/`pads` pour le Content-Type, `grilles`/`presets` pour la
+  sanitisation de nom). Le compteur de tag temporaire est désormais **global**
+  (unicité garantie entre tous les types de travaux). **Aucun changement de
+  comportement** (329 tests verts, 0 warning). Tests : +6 (329 au total).
+
 - **v2.19.0 (19/09/2026)** — 🎛️ **CANAL MIDI PAR PISTE** (côté frontend : sélecteur des
   16 canaux sous le nom de chaque colonne du mixeur, la piste ENTIÈRE déménage avec ses
   notes + resynchronisation du moteur ; canal 1 réservé à la Percus ; canal 10 étiqueté

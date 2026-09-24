@@ -33,54 +33,17 @@ fn ensure_dir() -> std::io::Result<()> {
 }
 
 /// Sanitise un nom de grille en nom de fichier sûr.
-/// Tous les caractères non alphanumériques (sauf `_` et `-`) deviennent `_`,
-/// les suites de `_` sont réduites, les `_` de bord sont retirés.
+/// Logique **unique** dans `util` (repli « grille ») — miroir du frontend
+/// (`sanitizeGrilleName`). Voir `util::sanitize_name_or`.
 fn sanitize_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    // Réduire les suites de '_' et retirer les bords
-    let mut out = String::with_capacity(cleaned.len());
-    let mut prev_underscore = false;
-    for c in cleaned.chars() {
-        if c == '_' {
-            if prev_underscore {
-                continue;
-            }
-            prev_underscore = true;
-        } else {
-            prev_underscore = false;
-        }
-        out.push(c);
-    }
-    let out = out.trim_matches('_').to_string();
-    if out.is_empty() {
-        "grille".to_string()
-    } else {
-        out
-    }
+    crate::util::sanitize_name_or(name, "grille")
 }
 
-/// Sécurise un nom reçu dans l'URL (Path) : même sanitisation, mais on
-/// refuse aussi les noms qui contiendraient un séparateur de chemin.
-/// Tolère le nom AVEC ou SANS l'extension `.json` (la liste renvoie
-/// « fichier.json », l'API parle « nom ») — sans ce strip, le point
-/// deviendrait « _ » et le serveur chercherait un mauvais fichier
-/// (bug « la suppression ne supprime rien » : 404 silencieux côté UI).
+/// Sécurise un nom reçu dans l'URL (Path) : sanitisation + refus des
+/// séparateurs de chemin, tolérance `.json` — logique unique dans `util`.
+/// Voir `util::secure_path_name_or`.
 fn secure_path_name(name: &str) -> Option<String> {
-    let name = name.strip_suffix(".json").unwrap_or(name);
-    let safe = sanitize_name(name);
-    if safe.contains('/') || safe.contains('\\') || safe.contains("..") {
-        return None;
-    }
-    Some(safe)
+    crate::util::secure_path_name_or(name, "grille")
 }
 
 // ─── POST /save ──────────────────────────────────────────────────────────

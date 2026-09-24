@@ -28,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bornes de tempo acceptées (BPM) — garde-fou contre les saisies absurdes.
 pub const BPM_MIN: f64 = 30.0;
@@ -43,14 +42,6 @@ pub fn marker_path() -> PathBuf {
     std::env::var("METRO_MARKER")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/tmp/chordjava/metro_sync.json"))
-}
-
-/// Horodatage epoch (ms Unix).
-pub fn epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// Synchro lue dans le marqueur du script.

@@ -45,6 +45,7 @@ mod reggae;
 mod render;
 mod riff;
 mod samples;
+mod util;
 mod live_instrument;
 mod walking;
 
@@ -300,7 +301,7 @@ static PORT_SCAN_LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 static PORT_SCAN_CACHE: Mutex<Option<Vec<String>>> = Mutex::new(None);
 
 fn available_ports_cached() -> Vec<String> {
-    let now = epoch_ms();
+    let now = util::epoch_ms();
     let mut cache = PORT_SCAN_CACHE.lock().unwrap();
     if cache.is_none() || now.saturating_sub(PORT_SCAN_LAST.load(std::sync::atomic::Ordering::Relaxed)) > 250 {
         let fresh = MidiOutput::new("chords-server-rs")
@@ -1844,7 +1845,7 @@ async fn metro_state(State(s): State<AppState>) -> impl IntoResponse {
 async fn metro_sync() -> impl IntoResponse {
     axum::Json(serde_json::json!({
         "sync": metro::lire_sync(),
-        "now_epoch_ms": metro::epoch_ms(),
+        "now_epoch_ms": util::epoch_ms(),
     }))
 }
 
@@ -2199,7 +2200,7 @@ fn midi_play_custom(
         // PRÉ-ROLL pour que son premier clic tombe sur le zéro de la grille,
         // puis on lui donne cette heure ABSOLUE (--start-epoch-ms, précision
         // mesurée ~0 ms). Le métronome remplace le clic du serveur.
-        let epoch0 = metro::epoch_ms();
+        let epoch0 = util::epoch_ms();
         let start_offset_ms = match &metro_rec {
             Some(m) => m.preroll_ms.unwrap_or(metro::PREROLL_MS),
             None => 0,
@@ -3384,13 +3385,6 @@ async fn live_vst3_state(State(s): State<AppState>) -> impl IntoResponse {
 
 // ─── Modal MPE (🎛) — simulation de contrôleur MPE ───────────────────────
 
-fn epoch_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// POST /mpe — contrôle de la modal MPE : active le monitoring des notes du
 /// pianiste (relais sur le canal cible, son maîtrisé par le serveur — Local
 /// Control OFF), met à jour les modulations (bend / aftertouch / timbre /
@@ -3540,7 +3534,7 @@ async fn mpe(State(s): State<AppState>, Json(b): Json<MpeReq>) -> impl IntoRespo
         send_msgs(&s, &setup, false);
     } else if st.enabled {
         // Geste : envoi immédiat (bend effectif LFO inclus, AT, timbre)
-        let t = epoch_ms();
+        let t = util::epoch_ms();
         let mut msgs = vec![
             mpe::pitch_bend_message(ch, mpe::effective_bend(&st, t)),
             mpe::channel_pressure_message(ch, st.pressure),
@@ -3636,7 +3630,7 @@ async fn mpe_state(State(s): State<AppState>) -> impl IntoResponse {
         "main_is_fluid": main_is_fluid,
         "notes": active,
         "rec_active": rec_active,
-        "effective_bend": mpe::effective_bend(&mpe, epoch_ms()),
+        "effective_bend": mpe::effective_bend(&mpe, util::epoch_ms()),
     }))
 }
 
@@ -4279,7 +4273,7 @@ async fn main() {
         let mut last_ch: Option<u8> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(20));
-            let t = epoch_ms();
+            let t = util::epoch_ms();
             // Copie des états (verrous relâchés avant l'envoi)
             let (ch, bend, pressure, timbre, fluid) = {
                 let e = ticker_input.echo.lock().unwrap();

@@ -34,44 +34,11 @@ fn ensure_dir_in(root: &FsPath) -> std::io::Result<()> {
     fs::create_dir_all(root)
 }
 
-/// Sanitise un nom de preset en nom de fichier sûr (même logique que les
-/// grilles : alphanumériques unicode + `_` + `-`, suites de `_` réduites,
-/// bords retirés, repli « preset »).
-pub fn sanitize_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-        .collect();
-    let mut out = String::with_capacity(cleaned.len());
-    let mut prev_underscore = false;
-    for c in cleaned.chars() {
-        if c == '_' {
-            if prev_underscore {
-                continue;
-            }
-            prev_underscore = true;
-        } else {
-            prev_underscore = false;
-        }
-        out.push(c);
-    }
-    let out = out.trim_matches('_').to_string();
-    if out.is_empty() {
-        "preset".to_string()
-    } else {
-        out
-    }
-}
-
 /// Sécurise un nom reçu dans l'URL : sanitisation + refus des séparateurs de
-/// chemin. Tolère le nom avec ou sans l'extension `.json`.
+/// chemin, tolérance `.json` — logique unique dans `util`.
+/// Voir `util::secure_path_name_or`.
 fn secure_path_name(name: &str) -> Option<String> {
-    let name = name.strip_suffix(".json").unwrap_or(name);
-    let safe = sanitize_name(name);
-    if safe.contains('/') || safe.contains('\\') || safe.contains("..") {
-        return None;
-    }
-    Some(safe)
+    crate::util::secure_path_name_or(name, "preset")
 }
 
 // ─── Lecture ─────────────────────────────────────────────────────────────
@@ -214,11 +181,14 @@ mod tests {
 
     #[test]
     fn sanitize_name_equivaut_a_la_logique_frontend() {
-        assert_eq!(sanitize_name("Reggae Cool"), "Reggae_Cool");
-        assert_eq!(sanitize_name("Jazz Trio!"), "Jazz_Trio");
-        assert_eq!(sanitize_name("  preset  "), "preset");
-        assert_eq!(sanitize_name("???"), "preset");
-        assert_eq!(sanitize_name("a___b"), "a_b");
+        // Wrapper local supprimé (24/09/2026) : on teste directement la
+        // logique partagée avec le repli « preset ».
+        let s = |n: &str| crate::util::sanitize_name_or(n, "preset");
+        assert_eq!(s("Reggae Cool"), "Reggae_Cool");
+        assert_eq!(s("Jazz Trio!"), "Jazz_Trio");
+        assert_eq!(s("  preset  "), "preset");
+        assert_eq!(s("???"), "preset");
+        assert_eq!(s("a___b"), "a_b");
     }
 
     #[test]

@@ -16,7 +16,7 @@ Surge XT / FluidSynth), sert la synthèse vocale **Piper** (`/tts`) et, en mode
 
 ```bash
 # ⚠️ TOUJOURS préfixer le PATH : sans ça, cargo = /usr/bin (1.75) et la compilation casse
-PATH="$HOME/.cargo/bin:$PATH" cargo test                                # 309 tests, ~4,5 s
+PATH="$HOME/.cargo/bin:$PATH" cargo test                                # 329 tests, ~4,5 s
 PATH="$HOME/.cargo/bin:$PATH" cargo build                               # dev
 PATH="$HOME/.cargo/bin:$PATH" cargo build --release --features standalone  # binaire complet (front embarqué)
 PATH="$HOME/.cargo/bin:$PATH" cargo build --release --features standalone 2>&1 | grep -c warning   # doit valoir 0
@@ -51,6 +51,8 @@ src/
 ├── midi.rs         # scheduler temps réel (midi_play_custom), clic, loop, rec, scrub
 ├── engine.rs, dsp.rs, audio.rs, click.rs, external_render.rs, midi_export.rs
 ├── kits.rs, samples.rs, presets.rs, pads.rs, mpe.rs
+├── util.rs         # helpers transverses SOURCE UNIQUE (epoch_ms, write_vlq,
+│                   # next_temp_tag, content_type, sanitize/secure_path_name)
 └── live_input.rs, live_instrument.rs   # clavier du pianiste, moteur live 3 sources
 ```
 
@@ -73,7 +75,7 @@ dossier `tests/` externe.
   catalogue.
 - **0 warning** à la compilation : `cargo build` doit être silencieux (le code mort se
   supprime, ou passe en `#[cfg(test)]` s'il n'est utilisé que par les tests).
-- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 309,
+- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 329,
   à mettre à jour dans README + ce fichier).
 - Correspondance Live ≡ Navig : la lecture passe par le **même** `build_all_notes` /
   `generate_notes` que le rendu (ne jamais réécrire un chemin de lecture parallèle —
