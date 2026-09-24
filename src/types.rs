@@ -1,0 +1,209 @@
+//! Types de REQUÊTE partagés entre les modules de routes (render / play).
+//!
+//! Extraits de `main.rs` (découpage du 24/09/2026) : ils sont lus par
+//! plusieurs domaines (rendu batch, lecture live, lecture Navig), donc ils
+//! ne peuvent pas appartenir à un seul.
+
+use serde::{Deserialize, Serialize};
+
+use crate::midi::{ChordEv, TrackCfg as MidiTrackCfg};
+
+/// Événement de STRUCTURE envoyé par le frontend : balise de section ou
+/// annotation `** …`, positionné en temps (beats). Le générateur y place
+/// ses transitions (fill, crash de section, break).
+#[derive(Deserialize)]
+pub(crate) struct StructEvReq {
+    pub(crate) beat: f64,
+    #[serde(default)]
+    pub(crate) tag: Option<String>,
+    #[serde(default)]
+    pub(crate) mark: Option<String>,
+    /// Fin de plage d'une annotation encadrante (`<DRUMS ONLY> … </…>`),
+    /// en temps (exclusive). Absent = annotation ponctuelle (`** FILL`).
+    #[serde(default)]
+    pub(crate) end_beat: Option<f64>,
+    /// Profondeur d'imbrication (0 = externe). La plus grande gagne.
+    #[serde(default)]
+    pub(crate) depth: u32,
+}
+
+/// Note personnalisée issue du PianoRoll frontend.
+/// Utilisée pour remplacer les notes automatiques lors du rendu WAV.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct CustomNote {
+    pub(crate) channel: u8,        // Canal MIDI (0=Lead, 2=Bass, 3=Nappes, 4=Accent, 9=Drums)
+    pub(crate) start_time: f64,    // Position en beats
+    pub(crate) pitch: u8,          // Note MIDI (0-127)
+    pub(crate) duration: f64,      // Durée en beats
+    pub(crate) velocity: u8,       // Vélocité (0-127)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TonalityReq {
+    /// Classe de hauteur de la tonique (0 = C).
+    pub(crate) tonic: u8,
+    /// Mode mineur (défaut : majeur).
+    #[serde(default)]
+    pub(crate) minor: bool,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PlayReq {
+    pub(crate) notes: Option<Vec<String>>,     // Notes à jouer immédiatement (pas de séquence)
+    #[serde(default)]
+    pub(crate) seq: Vec<ChordEv>,               // Séquence d'accords (nom préféré)
+    #[serde(default)]
+    pub(crate) sequence: Vec<ChordEv>,          // Séquence d'accords (alias, pour compatibilité)
+    #[serde(default = "t120")]
+    pub(crate) tempo: u32,                      // BPM (120 par défaut)
+    #[serde(default)]
+    pub(crate) click_in_render: bool,           // Clic intégré au rendu WAV (mode Navig)
+    #[serde(default)]
+    pub(crate) click_separate: bool,            // Clic séparé : réponse JSON {main_url, click_url}
+    #[serde(default = "y")]
+    pub(crate) drums: bool,                     // Drums activées
+    #[serde(default = "y")]
+    pub(crate) bass: bool,                      // Basse activée
+    #[serde(default = "y")]
+    pub(crate) arps: bool,                      // Arpèges/lead activés
+    #[serde(default = "n")]
+    pub(crate) nappes: bool,                    // Nappes activées
+    #[serde(default = "s44")]
+    pub(crate) sig: String,                     // Signature rythmique
+    #[serde(default = "rk")]
+    pub(crate) pattern: String,                 // Pattern drums
+    /// GROOVE rythmique : "ternaire" (défaut — triolets de croches) ou
+    /// "binaire" (croches — reggae skank, jazz rapide).
+    #[serde(default = "ternaire")]
+    pub(crate) groove: String,
+    #[serde(default = "i51")]
+    pub(crate) inst_val: u16,                   // Instrument lead (défaut = 51 = Synth Strings 1)
+    pub(crate) loop_enabled: Option<bool>,      // Boucle activée ?
+    pub(crate) tracks: Option<Vec<MidiTrackCfg>>, // Configuration des pistes
+    pub(crate) walking: Option<bool>,           // Walking bass ?
+    #[serde(default = "mv127")]
+    pub(crate) master_vol: u8,                  // Volume master (0-127, défaut 127)
+    #[serde(default)]
+    pub(crate) seed: Option<u64>,               // Seed des choix musicaux (None = aléatoire)
+    #[serde(default)]
+    pub(crate) custom_notes: Vec<CustomNote>,    // Notes personnalisées du PianoRoll (optionnel)
+    #[serde(default)]
+    pub(crate) custom_channels: Vec<u8>,         // Canaux en mode PianoRoll (même vides) — les autres canaux jouent le mode classique
+    #[serde(default)]
+    pub(crate) structure: Vec<StructEvReq>,      // Structure (balises + annotations) — transitions du générateur
+    #[serde(default)]
+    pub(crate) reggae: crate::reggae::ReggaeVars, // Variabilité du style reggae (frontend 14/09)
+    /// KIT DE BATTERIE PERSO (🥁) : nom du kit — la piste canal 9 est alors
+    /// rendue avec les ÉCHANTILLONS du kit (v1.1) au lieu de FluidSynth.
+    #[serde(default)]
+    pub(crate) kit: Option<String>,
+    /// KITS par canal (préférés au `kit` global) — multi-kit par piste de
+    /// percussion (Eric 15/09/2026).
+    #[serde(default)]
+    pub(crate) kits: std::collections::HashMap<u8, String>,
+    /// EXPORT MIDI — canal SOURCE d'UNE SEULE piste (boutons « par piste »).
+    /// Absent = export MULTI-PISTES (SMF format 1, une piste par piste du
+    /// projet). Eric 15/09/2026.
+    #[serde(default)]
+    pub(crate) midi_channel: Option<u8>,
+    /// EXPORT MIDI — inclure aussi les pistes MUETTES (le mute ne concerne
+    /// que la lecture ; défaut = false : on exporte ce qu'on entend).
+    #[serde(default)]
+    pub(crate) include_muted: bool,
+    /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
+    #[serde(default)]
+    pub(crate) filename: Option<String>,
+    /// TONALITÉ détectée par l'ASSISTANT D'HARMONIE (frontend) — `{ tonic:
+    /// 0-11, minor: bool }`. Le générateur s'en sert pour les figures
+    /// diatoniques (motif de RIFF, approche de BREAK). Eric 15/09/2026.
+    #[serde(default)]
+    pub(crate) tonality: Option<TonalityReq>,
+    /// EXTENSIONS DIATONIQUES des accords (option commutable, Eric 18/09/2026) :
+    /// quand la tonalité est connue, les instruments d'ACCORD (nappes, comping
+    /// piano, appuis Lead/Accent, STAB) ajoutent la 9e (puis la 6e) de la
+    /// gamme à leur voicing. `false` (défaut) = approche standard.
+    #[serde(default)]
+    pub(crate) diatonic_ext: bool,
+    /// ACCORDAGE A=432 Hz (Eric 22/09/2026) : le RENDU FluidSynth applique un
+    /// RPN « Channel Fine Tuning » (−31,77 cents) sur chaque canal mélodique →
+    /// A = 432 Hz au lieu de 440. `false` (défaut) = 440 Hz.
+    #[serde(default)]
+    pub(crate) use432: bool,
+    #[serde(default)]
+    pub(crate) start_at: Option<f64>,            // Position de départ (beats) pour la lecture MIDI
+    #[serde(default)]
+    pub(crate) loop_start: Option<f64>,          // Locator gauche (beats) — intervalle de boucle [L, R[
+    #[serde(default)]
+    pub(crate) loop_end: Option<f64>,            // Locator droit (beats) — intervalle de boucle [L, R[
+    /// Export de section [L, R[ : début en beats — le WAV rendu est coupé
+    /// à partir de cette position (les notes avant ne sont pas exportées).
+    #[serde(default)]
+    pub(crate) section_start: Option<f64>,
+    /// Export de section [L, R[ : fin en beats — le rendu s'arrête à cette
+    /// position (les notes après ne sont pas jouées).
+    #[serde(default)]
+    pub(crate) section_end: Option<f64>,
+    #[serde(default)]
+    pub(crate) exclude_channel: Option<u8>,     // Canal EXCLU de la lecture (play-along REC)
+    #[serde(default)]
+    pub(crate) rec_after_beats: Option<f64>,    // Décompte REC : active l'enregistrement
+                                     // après N beats (même horloge que la lecture)
+    /// Métronome EXTERNE (metro1.2.py) pour un ENREGISTREMENT : le serveur
+    /// démarre le script à l'instant EXACT du 1er temps du décompte (pré-roll
+    /// compris) et ne joue PAS son propre clic — le métronome fait le
+    /// décompte ET continue de cliquer pendant la prise.
+    #[serde(default)]
+    pub(crate) metro_rec: Option<MetroRecReq>,
+    /// Moteur de rendu pour /render-wav : "fluidsynth" (défaut) | "sfz" | "vst3".
+    #[serde(default)]
+    pub(crate) engine: Option<String>,
+    /// Instruments par canal pour le rendu non-FluidSynth.
+    /// Format accepté : "chemin" (moteur = `engine` global) OU
+    /// {"engine": "sfz"|"vst3", "path": "chemin"} (moteur par canal).
+    /// Exemple : {"9": {"engine":"sfz", "path":"/chemin/ALL.sfz"}}.
+    #[serde(default)]
+    pub(crate) instruments: Option<std::collections::HashMap<u8, serde_json::Value>>,
+}
+
+/// Paramètres du métronome externe pour un enregistrement (voir PlayReq).
+#[derive(serde::Deserialize, Serialize, Clone)]
+pub(crate) struct MetroRecReq {
+    /// Sortie audio du métronome (sink PipeWire ; vide/absent = défaut système).
+    #[serde(default)]
+    pub sink: Option<String>,
+    /// Volume du clic (0-100, défaut 100).
+    #[serde(default)]
+    pub volume: Option<u8>,
+    /// Fenêtre du script (visualiseur).
+    #[serde(default)]
+    pub visual: bool,
+    /// Pré-roll avant le premier clic (ms) — temps de démarrage du script.
+    #[serde(default)]
+    pub preroll_ms: Option<u64>,
+}
+
+/// Réponse standardisée du serveur.
+#[derive(Serialize)]
+pub(crate) struct Rsp {
+    pub(crate) status: String,
+}
+
+pub(crate) fn t120() -> u32 { 120 }
+
+pub(crate) fn y() -> bool { true }
+
+pub(crate) fn n() -> bool { false }
+
+pub(crate) fn rk() -> String { "rock".to_string() }
+
+pub(crate) fn ternaire() -> String { "ternaire".to_string() }
+
+pub(crate) fn s44() -> String { "4/4".to_string() }
+
+pub(crate) fn i51() -> u16 { 51 }
+
+pub(crate) fn nv() -> u8 { 100 }
+
+pub(crate) fn nd() -> u64 { 400 }
+
+pub(crate) fn mv127() -> u8 { 127 }

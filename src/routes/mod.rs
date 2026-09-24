@@ -6,4 +6,7 @@ pub(crate) mod audio;
 pub(crate) mod kits;
 pub(crate) mod live;
 pub(crate) mod metro;
+pub(crate) mod misc;
+pub(crate) mod play;
+pub(crate) mod render;
 pub(crate) mod mpe;

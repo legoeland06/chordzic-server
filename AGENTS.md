@@ -40,12 +40,16 @@ muet ; l'auto-détection est préférable), `REC_COMP_MS` (compensation latence 
 
 ```
 src/
-├── main.rs         # TABLE DE ROUTAGE (67 routes), cache de session (last_seed),
-│                   # helpers MIDI/notes — en cours d'allègement : le détail des
-│                   # handlers part dans `routes/`
+├── main.rs         # TABLE DE ROUTAGE (67 routes), pont requête → moteur
+│                   # (render_inputs, render_cfg_from_req, apply_session_seed,
+│                   # build_all_notes, filter_excluded, notes_from_ev, tempo_us_of,
+│                   # helpers MIDI), build_app, main, tests
 ├── state.rs        # AppState (état global partagé, champs pub(crate))
-├── routes/         # un module par domaine de routes (handlers pub(crate)) :
-│                   #   metro.rs = clic + métronome + navig-click (24/09/2026)
+├── types.rs        # types de requête partagés (PlayReq, Cfg, StructEvReq, CustomNote…)
+├── routes/         # un module par domaine (handlers pub(crate)) : play (lecture live
+│                   #   + Navig), render (notes/WAV/pistes/MIDI/listes), kits (kits +
+│                   #   pads), audio, live (MIDI/VST3/FluidSynth), mpe, metro (clic +
+│                   #   métronome), misc (index/reggae-vars/TTS)
 ├── render.rs       # generate_notes = l'ORCHESTRATEUR (283 l. après l'extraction du
 │                   #   24/09/2026 ; 1160 l. avant) + UNE fonction par famille de piste :
 │                   #   notes_lead, notes_riff, notes_gimic, notes_stab, notes_basse,
