@@ -1646,13 +1646,12 @@ fn notes_percus(
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
         let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
         if start < abs_beats + bc {
-            out.push(CustomNote {
-                channel: percus_ch, start_time: start,
-                pitch: pp, duration: hd as f64 / sub,
-                // Vélocité globale DOUBLÉE (demande Eric : la percus
-                // était trop discrète) — clampée à 127.
-                velocity: (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
-            });
+            // Vélocité globale DOUBLÉE (demande Eric : la percus était trop
+            // discrète) — clampée à 127.
+            out.push(CustomNote::note(
+                percus_ch, start, pp, hd as f64 / sub,
+                (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
+            ));
         }
     }
     out
@@ -1702,10 +1701,7 @@ fn notes_drums(
             for &(off, p, v) in break_variant(host_seed, mes_cour, cfg.reggae.break_variety) {
                 let at = abs_beats + off;
                 if at < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: at, pitch: p,
-                        duration: 0.25, velocity: sc(dv, v),
-                    });
+                    out.push(CustomNote::drums(at, p, 0.25, sc(dv, v)));
                 }
             }
         }
@@ -1716,10 +1712,7 @@ fn notes_drums(
             for &(off, p, v) in break_cymbal_variant(host_seed, mes_cour, cfg.reggae.break2_variety) {
                 let at = abs_beats + off;
                 if at < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: at, pitch: p,
-                        duration: 0.25, velocity: sc(dv, v),
-                    });
+                    out.push(CustomNote::drums(at, p, 0.25, sc(dv, v)));
                 }
             }
         }
@@ -1727,10 +1720,7 @@ fn notes_drums(
             for &(pt, pp, pv, pd) in fill_variant(host_seed, mes_cour, binaire, cfg.reggae.fill_variety) {
                 let start = (mes_debut + pt as f64 / sub).max(abs_beats);
                 if start < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: start, pitch: pp,
-                        duration: pd as f64 / sub, velocity: sc(dv, pv),
-                    });
+                    out.push(CustomNote::drums(start, pp, pd as f64 / sub, sc(dv, pv)));
                 }
             }
         }
@@ -1740,19 +1730,13 @@ fn notes_drums(
             for &(pt, pp, pv, pd) in &drum_build_hits(binaire) {
                 let start = (mes_debut + pt as f64 / sub).max(abs_beats);
                 if start < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: start, pitch: pp,
-                        duration: pd as f64 / sub, velocity: sc(dv, pv),
-                    });
+                    out.push(CustomNote::drums(start, pp, pd as f64 / sub, sc(dv, pv)));
                 }
             }
         }
         if (sf.section_start || sf.drop || sf.shot) && !sf.no_drums {
             let (cp, cv, cd) = section_crash();
-            out.push(CustomNote {
-                channel: CH_DRUMS, start_time: abs_beats, pitch: cp,
-                duration: cd as f64 / sub, velocity: sc(dv, cv),
-            });
+            out.push(CustomNote::drums(abs_beats, cp, cd as f64 / sub, sc(dv, cv)));
         }
     }
 
@@ -1769,11 +1753,7 @@ fn notes_drums(
             let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
             let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
             if start < abs_beats + bc {
-                out.push(CustomNote {
-                    channel: CH_DRUMS, start_time: start,
-                    pitch: pp, duration: pd as f64 / sub,
-                    velocity: sc(dv, pv.saturating_add_signed(vd)),
-                });
+                out.push(CustomNote::drums(start, pp, pd as f64 / sub, sc(dv, pv.saturating_add_signed(vd))));
             }
         }
         // ── ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae
@@ -1787,11 +1767,7 @@ fn notes_drums(
                 let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
                 let start = (mes_debut + pt as f64 / 4.0 + td).max(abs_beats);
                 if start < abs_beats + bc {
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: start, pitch: pp,
-                        duration: pd as f64 / 4.0,
-                        velocity: sc(dv, pv.saturating_add_signed(vd)),
-                    });
+                    out.push(CustomNote::drums(start, pp, pd as f64 / 4.0, sc(dv, pv.saturating_add_signed(vd))));
                 }
             }
         }
@@ -1828,10 +1804,7 @@ fn notes_gimic(
         let bar = bc.min(bpb).max(1.0);
         let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
         for (off, pitch) in gimic_figure(bass_note, &chord, bar, variant, binaire) {
-            out.push(CustomNote {
-                channel: CH_PIANO, start_time: abs_beats + off,
-                pitch, duration: 0.0625, velocity: pv,
-            });
+            out.push(CustomNote::note(CH_PIANO, abs_beats + off, pitch, 0.0625, pv));
         }
     }
 
@@ -1857,12 +1830,7 @@ fn notes_stab(
     // pompe de la mesure.
     if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
         let av = sc(acc_vol, 127);
-        for &n in harm_voicing {
-            out.push(CustomNote {
-                channel: CH_ACC, start_time: abs_beats, pitch: n,
-                duration: 0.125, velocity: av,
-            });
-        }
+        out.extend(CustomNote::plaque(CH_ACC, abs_beats, &harm_voicing, 0.125, av));
     }
 
 
@@ -1912,12 +1880,7 @@ fn notes_nappes(
                 // le premier temps.
                 let dur = 0.5f64.min(bc);
                 if dur > 0.0 {
-                    for &n in harm_voicing {
-                        out.push(CustomNote {
-                            channel: CH_STR, start_time: abs_beats,
-                            pitch: n, duration: dur, velocity: sv,
-                        });
-                    }
+                    out.extend(CustomNote::plaque(CH_STR, abs_beats, &harm_voicing, dur, sv));
                     *last_piano_abs = Some(abs_beats);
                 }
             } else {
@@ -1936,23 +1899,13 @@ fn notes_nappes(
                     seed, ci, *last_piano_abs, abs_beats, next_diff, bc, host_ev,
                 ) {
                     if dur > 0.0 {
-                        for &n in harm_voicing {
-                            out.push(CustomNote {
-                                channel: CH_STR, start_time: abs_beats + pos,
-                                pitch: n, duration: dur, velocity: sv,
-                            });
-                        }
+                        out.extend(CustomNote::plaque(CH_STR, abs_beats + pos, &harm_voicing, dur, sv));
                         *last_piano_abs = Some(abs_beats + pos);
                     }
                 }
             }
         } else {
-            for &n in harm_voicing {
-                out.push(CustomNote {
-                    channel: CH_STR, start_time: abs_beats, pitch: n,
-                    duration: bc, velocity: sv,
-                });
-            }
+            out.extend(CustomNote::plaque(CH_STR, abs_beats, &harm_voicing, bc, sv));
         }
     }
 
@@ -2149,21 +2102,19 @@ fn notes_basse(
                                         prev.duration = ndur;
                                     }
                                 }
-                                out.push(CustomNote {
-                                    channel: CH_BASS, start_time: start,
-                                    pitch: dead_pitch,
-                                    duration: cfg.reggae.bass_ghost_dur,
-                                    velocity: sc(bv, cfg.reggae.bass_ghost_vel.min(127) as u8),
-                                });
+                                out.push(CustomNote::note(
+            CH_BASS,
+            start,
+            dead_pitch,
+            cfg.reggae.bass_ghost_dur,
+            sc(bv, cfg.reggae.bass_ghost_vel.min(127) as u8),
+        ));
                             }
                         }
                     }
 
                     if dur > 0.0 {
-                        out.push(CustomNote {
-                            channel: CH_BASS, start_time: abs_beats + bi as f64,
-                            pitch: bn, duration: dur, velocity: vel,
-                        });
+                        out.push(CustomNote::note(CH_BASS, abs_beats + bi as f64, bn, dur, vel));
                     }
                 }
             }
@@ -2227,10 +2178,7 @@ fn notes_basse(
                         if dur > 0.0 {
                             let bi = (pt / sub_u8) as usize;
                             let note = line.get(base as usize + bi).copied().unwrap_or(bass_note);
-                            out.push(CustomNote {
-                                channel: CH_BASS, start_time: start,
-                                pitch: note, duration: dur, velocity: bv,
-                            });
+                            out.push(CustomNote::note(CH_BASS, start, note, dur, bv));
                         }
                     }
                 }
@@ -2239,10 +2187,7 @@ fn notes_basse(
             // Note tenue de basse sur toute la durée (walking off, accord
             // < 1 temps ou sans chord tones — 1 note = la fondamentale,
             // identique à l'ancien comportement walking court).
-            out.push(CustomNote {
-                channel: CH_BASS, start_time: abs_beats, pitch: bass_note,
-                duration: bc, velocity: bv,
-            });
+            out.push(CustomNote::note(CH_BASS, abs_beats, bass_note, bc, bv));
         }
     }
     *seed = seed_v;
@@ -2428,15 +2373,11 @@ pub fn generate_notes(
             // restent telles quelles. Les autres styles gardent l'octave.
             let lead_pitch = |n: u8| if reggae_pompe && n >= 33 { n - 12 } else { n };
             if short_chord {
-                for &n in lead_voicing {
-                    out.push(CustomNote {
-                        channel: CH_LEAD, start_time: abs_beats, pitch: lead_pitch(n),
-                        // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16
-                        // staccato sur les accords courts des autres styles.
-                        duration: if reggae_pompe { reggae_chop } else { bc.min(0.25) },
-                        velocity: lv,
-                    });
-                }
+                // REGGAE : longueur fixe (1/12 ou 1/16) — sinon 1/16 staccato
+                // sur les accords courts des autres styles.
+                let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
+                let dur = if reggae_pompe { reggae_chop } else { bc.min(0.25) };
+                out.extend(CustomNote::plaque(CH_LEAD, abs_beats, &hauteurs, dur, lv));
             } else {
                 for b in 0..nq {
                     // APPIU LEAD : la Lead reste TOUJOURS en contretemps
@@ -2456,13 +2397,8 @@ pub fn generate_notes(
                         let base = if reggae_pompe { reggae_chop } else { 0.5f64 };
                         let d = base.min(bc - b as f64 - off).max(0.0);
                         if d > 0.0 {
-                            for &n in &harm_voicing {
-                                out.push(CustomNote {
-                                    channel: CH_LEAD,
-                                    start_time: abs_beats + b as f64 + off,
-                                    pitch: lead_pitch(n), duration: d, velocity: lv,
-                                });
-                            }
+                            let hauteurs: Vec<u8> = harm_voicing.iter().map(|&n| lead_pitch(n)).collect();
+                            out.extend(CustomNote::plaque(CH_LEAD, abs_beats + b as f64 + off, &hauteurs, d, lv));
                         }
                         last_appui = Some(mes_cour);
                         continue; // pas de pompe staccato sur ce temps
@@ -2476,12 +2412,8 @@ pub fn generate_notes(
                         let start = abs_beats + b as f64 + off;
                         let d = dur.min(bc - b as f64 - off).max(0.0);
                         if d <= 0.0 { continue; }
-                        for &n in lead_voicing {
-                            out.push(CustomNote {
-                                channel: CH_LEAD, start_time: start, pitch: lead_pitch(n),
-                                duration: d, velocity: lv,
-                            });
-                        }
+                        let hauteurs: Vec<u8> = lead_voicing.iter().map(|&n| lead_pitch(n)).collect();
+                        out.extend(CustomNote::plaque(CH_LEAD, start, &hauteurs, d, lv));
                     }
                 }
             }
@@ -2569,10 +2501,10 @@ pub fn generate_notes(
                         continue; // pas hors de CETTE mesure (autre réserve)
                     }
                     last_off = last_off.max(off);
-                    out.push(CustomNote {
-                        channel: CH_LEAD, start_time: abs_beats + off,
-                        pitch, duration: dur.min((m1 - off).max(0.03125)), velocity: vel,
-                    });
+                    out.push(CustomNote::note(
+                        CH_LEAD, abs_beats + off, pitch,
+                        dur.min((m1 - off).max(0.03125)), vel,
+                    ));
                 }
             }
             // La phrase couvre `phrase.bars` mesures : la suite attend.
@@ -2600,11 +2532,7 @@ pub fn generate_notes(
                     let p = ton_next
                         .and_then(|t| t.step_below(target))
                         .unwrap_or_else(|| target.saturating_sub(1));
-                    out.push(CustomNote {
-                        channel: CH_LEAD, start_time: abs_beats + span_beats - 0.5,
-                        pitch: p, duration: 0.5,
-                        velocity: (lv as i16 + 6).clamp(1, 127) as u8,
-                    });
+                    out.push(CustomNote::note(CH_LEAD, abs_beats + span_beats - 0.5, p, 0.5, (lv as i16 + 6).clamp(1, 127) as u8));
                 }
             }
         }
@@ -2710,10 +2638,7 @@ pub fn generate_notes(
                     // Humanisation : vélocité ±8 (timing inchangé pour ne pas
                     // déborder des accords courts).
                     let (vd, _) = drum_jitter(seed, bar_beat as u8, (at * 12.0) as u8, p);
-                    out.push(CustomNote {
-                        channel: CH_DRUMS, start_time: at, pitch: p,
-                        duration: 0.25, velocity: v.saturating_add_signed(vd),
-                    });
+                    out.push(CustomNote::drums(at, p, 0.25, v.saturating_add_signed(vd)));
                 };
 
                 match cfg.pattern.as_str() {
@@ -2841,12 +2766,7 @@ pub fn generate_notes(
                 } else {
                     0.125
                 };
-                for &n in &harm_voicing {
-                    out.push(CustomNote {
-                        channel: CH_ACC, start_time: t0, pitch: n,
-                        duration: dur, velocity: av,
-                    });
-                }
+                out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
             }
             // Événement Accent « sur le temps » : un accord posé sur le
             // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
@@ -2858,12 +2778,7 @@ pub fn generate_notes(
                 let av = sc(acc_vol, 127);
                 // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
                 let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
-                for &n in &harm_voicing {
-                    out.push(CustomNote {
-                        channel: CH_ACC, start_time: t0, pitch: n,
-                        duration: dur, velocity: av,
-                    });
-                }
+                out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
             }
         }
 
@@ -2949,10 +2864,7 @@ pub fn generate_notes(
                     if let Some(p) = t.step_below(target) {
                         let start = m_end - 0.5;
                         if start + 1e-9 >= m_start {
-                            out.push(CustomNote {
-                                channel: CH_LEAD, start_time: start,
-                                pitch: p, duration: 0.5, velocity: sc(lead_vol_v, 127),
-                            });
+                            out.push(CustomNote::note(CH_LEAD, start, p, 0.5, sc(lead_vol_v, 127)));
                         }
                     }
                 }
@@ -3385,13 +3297,7 @@ pub fn generate_click_smf(tempo: u16, beats_per_bar: u64, total_beats: f64, acce
             2 => (15u8, 74), // Agogo
             _ => (15u8, 55), // Taiko
         };
-        notes.push(CustomNote {
-            channel,
-            start_time: b as f64,
-            pitch,
-            duration: 0.15,
-            velocity: vel,
-        });
+        notes.push(CustomNote::note(channel, b as f64, pitch, 0.15, vel));
     }
 
     // Piste synthétique pour le program change des sons mélodiques
@@ -3454,6 +3360,29 @@ pub struct CustomNote {
     pub pitch: u8,
     pub duration: f64,
     pub velocity: u8,
+}
+
+impl CustomNote {
+    /// Note MÉLODIQUE (canal explicite) — cas général : lead, basse, nappes,
+    /// accents, percus sur canal dédié…
+    ///
+    /// Les constructeurs existent pour que les 30+ constructions du moteur
+    /// restent lisibles et ne puissent pas INVERSER deux champs (start/durée/
+    /// vélocité) — refacto du 24/09/2026.
+    pub fn note(channel: u8, start_time: f64, pitch: u8, duration: f64, velocity: u8) -> Self {
+        Self { channel, start_time, pitch, duration, velocity }
+    }
+
+    /// Note de BATTERIE (canal 9) — la plupart des coups de drums/percussions.
+    pub fn drums(start_time: f64, pitch: u8, duration: f64, velocity: u8) -> Self {
+        Self::note(CH_DRUMS, start_time, pitch, duration, velocity)
+    }
+
+    /// ACCORD PLAQUÉ : une note par hauteur, même départ / durée / vélocité.
+    /// Renvoie un `Vec` poussé par l'appelant (`out.extend(...)`).
+    pub fn plaque(channel: u8, start_time: f64, pitches: &[u8], duration: f64, velocity: u8) -> Vec<Self> {
+        pitches.iter().map(|&p| Self::note(channel, start_time, p, duration, velocity)).collect()
+    }
 }
 
 /// Génère un SMF à partir de notes personnalisées (PianoRoll).
@@ -3589,6 +3518,26 @@ mod tests {
     /// trim_to_duration complète avec du SILENCE quand la durée demandée dépasse
     /// le contenu rendu — indispensable pour que la boucle [L, R[ couvre R
     /// (locator droit en fin de grille : sinon la boucle coupe avant la fin).
+    /// Les constructeurs de `CustomNote` (refacto 24/09/2026) : champs dans le
+    /// BON ORDRE (le bug qu'ils empêchent : inverser start/durée/vélocité) et
+    /// `plaque` = une note par hauteur, mêmes départ/durée/vélocité.
+    #[test]
+    fn constructeurs_customnote() {
+        let n = CustomNote::note(CH_LEAD, 1.5, 64, 0.5, 90);
+        assert_eq!(
+            (n.channel, n.start_time, n.pitch, n.duration, n.velocity),
+            (CH_LEAD, 1.5, 64, 0.5, 90)
+        );
+        let d = CustomNote::drums(2.0, 38, 0.25, 100);
+        assert_eq!((d.channel, d.start_time, d.pitch), (CH_DRUMS, 2.0, 38));
+        let p = CustomNote::plaque(CH_STR, 0.0, &[48, 52, 55], 2.0, 70);
+        assert_eq!(p.len(), 3);
+        assert!(p.iter().all(|x| x.channel == CH_STR && x.duration == 2.0 && x.velocity == 70));
+        assert_eq!(p.iter().map(|x| x.pitch).collect::<Vec<_>>(), vec![48, 52, 55]);
+        // Un voicing vide ne produit AUCUNE note (pas de panique).
+        assert!(CustomNote::plaque(CH_STR, 0.0, &[], 1.0, 60).is_empty());
+    }
+
     #[test]
     fn trim_to_duration_complete_avec_du_silence() {
         let spec = hound::WavSpec {
@@ -3631,9 +3580,7 @@ mod tests {
                 bank_msb: 0, bank_lsb: 0, fx: Default::default(),
             }],
         };
-        let notes = vec![CustomNote {
-            channel: CH_DRUMS, start_time: 0.0, pitch: 36, duration: 0.25, velocity: 100,
-        }];
+        let notes = vec![CustomNote::drums(0.0, 36, 0.25, 100)];
         let list = render_tracks_list(&cfg, &notes);
         assert!(list.iter().any(|t| t.channel == CH_DRUMS),
             "une piste drums canal 9 doit être synthétisée");
@@ -3982,10 +3929,10 @@ mod tests {
             TrackCfg { channel: 9, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
         ];
         let notes = vec![
-            CustomNote { channel: 0, start_time: 0.0,  pitch: 60, duration: 2.0, velocity: 100 },
-            CustomNote { channel: 1, start_time: 0.0,  pitch: 64, duration: 0.5, velocity: 90 },
-            CustomNote { channel: 1, start_time: 0.5,  pitch: 67, duration: 0.5, velocity: 90 },
-            CustomNote { channel: 5, start_time: 1.0,  pitch: 72, duration: 0.5, velocity: 80 },
+            CustomNote::note(0, 0.0, 60, 2.0, 100),
+            CustomNote::note(1, 0.0, 64, 0.5, 90),
+            CustomNote::note(1, 0.5, 67, 0.5, 90),
+            CustomNote::note(5, 1.0, 72, 0.5, 80),
         ];
         let smf = generate_smf_from_custom(&notes, &tracks, 120, false);
         let evs = parse_smf_notes(&smf);
