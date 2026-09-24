@@ -78,7 +78,10 @@ else
   # `grep '^error'` ne matcherait RIEN (échec illisible en CI).
   sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" \
     | grep -E "^(error|warning: unused|warning: unreachable|test result: FAILED|failures:|---- |thread )" \
-    | head -30 | sed 's/^/     /'
+    | head -20 | sed 's/^/     /'
+  # La CAUSE d'un échec de LINK (`cc`/`ld`) n'est pas en tête mais en QUEUE
+  # du journal (« cannot find -lxxx ») : on montre la fin du log.
+  sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_TEST" | tail -12 | sed 's/^/     … /'
   ko "tests en échec (journal complet : $LOG_TEST)"
 fi
 
@@ -95,7 +98,9 @@ if cargo build > "$LOG_BUILD" 2>&1; then
   fi
 else
   sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_BUILD" \
-    | grep -E "^(error|warning)" | head -30 | sed 's/^/     /'
+    | grep -E "^(error|warning)" | head -10 | sed 's/^/     /'
+  # Cause d'un échec de LINK : en QUEUE du journal (cf. commentaire ci-dessus).
+  sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$LOG_BUILD" | tail -12 | sed 's/^/     … /'
   ko "la compilation a échoué (journal : $LOG_BUILD)"
 fi
 
