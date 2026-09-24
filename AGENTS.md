@@ -73,6 +73,11 @@ dossier `tests/` externe.
   (`render::annotations_catalog`, route `GET /annotations`) et un test échoue si une
   annotation implémentée n'y est pas enregistrée. Le frontend ne recopie jamais un
   catalogue.
+  **Idem pour les VARIABLES reggae** (`reggae::fields_catalog` + `KEYS`, route
+  `GET /reggae-vars`) : métadonnées d'UI (libellés, groupes, bornes, pas, unités, aides),
+  défauts et presets sont servis par le moteur — le panneau frontend se construit à partir
+  de là (3 tests garde-fou : complétude, bornes, défauts = historique). Ajouter un
+  paramètre = 1 champ + 1 clé + 1 métadonnée.
 - **0 warning** à la compilation : `cargo build` doit être silencieux (le code mort se
   supprime, ou passe en `#[cfg(test)]` s'il n'est utilisé que par les tests).
 - Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 329,
