@@ -218,7 +218,7 @@ pub(crate) async fn metro_calibrate(State(s): State<AppState>, Json(b): Json<Cal
         }))).into_response();
     }
     let now = util::epoch_ms();
-    let duree = match calib::duree_capture(b.metro_epoch_ms, b.web_epoch_ms, now) {
+    let duree = match calib::duree_capture(b.metro_epoch_ms, b.web_epoch_ms, now, b.bpm) {
         Ok(d) => d,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
     };
@@ -245,6 +245,7 @@ pub(crate) async fn metro_calibrate(State(s): State<AppState>, Json(b): Json<Cal
             w_epoch,
             duree,
             &source,
+            bpm,
             move |epoch| {
                 st_metro
                     .metro

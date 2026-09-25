@@ -41,9 +41,14 @@ pub const ECART_CLICS_MS: u64 = 1200;
 pub const MARGE_FIN_MS: u64 = 700;
 /// Durée maximale d'une capture (s) — garde-fou (sox est tué par timeout).
 pub const DUREE_MAX_S: f64 = 8.0;
-/// Bandes de fréquences d'analyse (Hz) : clic métronome (1 kHz / accent 2 kHz)
-/// et burst du navigateur (4 kHz).
-pub const BANDE_METRO: (u32, u32) = (900, 2200);
+/// Bandes de fréquences d'analyse (Hz) : clics métronome (accent 2 kHz +
+/// clics normaux 1 kHz) et burst du navigateur (4 kHz).
+///
+/// ⚠️ La bande du métronome doit être LARGE : les clics NORMAUX (volume
+/// réduit) sortent de la bande étroite 900-2200 Hz, n'y laisser que l'accent
+/// ne donne qu'un clic toutes les 2 s (4/4) et rend la validation du train
+/// impossible (vu le 25/09). Le burst 4 kHz reste hors bande (sinusoïde pure).
+pub const BANDE_METRO: (u32, u32) = (200, 3000);
 pub const BANDE_WEB: (u32, u32) = (3700, 4300);
 
 /// Fichier de capture (WAV) — surchargeable par CALIB_WAV (tests).
@@ -109,8 +114,14 @@ pub fn capture_args(source: &str, wav: &Path, duree_s: f64) -> (String, Vec<Stri
 }
 
 /// Bornes d'une capture demandée : durée (s) à capturer, écartées les échéances
-/// incohérentes. PUR → testable.
-pub fn duree_capture(metro_epoch_ms: u64, web_epoch_ms: u64, now_ms: u64) -> Result<f64, String> {
+/// incohérentes. La capture doit couvrir le burst du navigateur ET au moins
+/// **3 clics** du métronome (sinon le train n'est pas validable). PUR → testable.
+pub fn duree_capture(
+    metro_epoch_ms: u64,
+    web_epoch_ms: u64,
+    now_ms: u64,
+    bpm: f64,
+) -> Result<f64, String> {
     if web_epoch_ms <= metro_epoch_ms {
         return Err("le clic du navigateur doit suivre celui du métronome".into());
     }
@@ -125,20 +136,25 @@ pub fn duree_capture(metro_epoch_ms: u64, web_epoch_ms: u64, now_ms: u64) -> Res
             HORIZON_MIN_MS
         ));
     }
-    let duree = (web_epoch_ms - now_ms) as f64 / 1000.0 + MARGE_FIN_MS as f64 / 1000.0;
+    let duree_web = (web_epoch_ms - now_ms) as f64 / 1000.0 + MARGE_FIN_MS as f64 / 1000.0;
+    let beat_ms = if bpm > 0.0 { 60000.0 / bpm } else { 0.0 };
+    let duree_train = (metro_epoch_ms - now_ms) as f64 / 1000.0 + 2.0 * beat_ms / 1000.0 + 0.3;
+    let duree = duree_web.max(duree_train);
     if duree > DUREE_MAX_S {
         return Err(format!("capture trop longue ({duree:.1} s > {DUREE_MAX_S} s)"));
     }
     Ok(duree)
 }
 
-/// Commande d'analyse (PUR → testable).
+/// Commande d'analyse (PUR → testable). `bpm` sert au script à vérifier
+/// l'espacement RÉEL des clics du métronome (garde-fou anti-outlier).
 pub fn analyse_args(
     python: &Path,
     script: &Path,
     wav: &Path,
     metro_epoch_ms: u64,
     web_epoch_ms: u64,
+    bpm: f64,
 ) -> (String, Vec<String>) {
     (
         python.to_string_lossy().to_string(),
@@ -150,6 +166,8 @@ pub fn analyse_args(
             metro_epoch_ms.to_string(),
             "--web-epoch-ms".into(),
             web_epoch_ms.to_string(),
+            "--bpm".into(),
+            crate::metro::format_bpm(bpm),
             "--bande-metro".into(),
             format!("{},{}", BANDE_METRO.0, BANDE_METRO.1),
             "--bande-web".into(),
@@ -169,6 +187,22 @@ pub struct CalibResult {
     pub arrivee_web_ms: i64,
     pub pic_metro: f64,
     pub pic_web: f64,
+    /// Fiabilité de la mesure : « haute » (train de clics régulier + pics
+    /// francs), « moyenne » (train court / résidus plus larges), « faible »
+    /// (mesure à ne PAS appliquer).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confiance: Option<String>,
+    /// Nombre de clics du métronome détectés (train).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clics_metro: Option<u32>,
+    /// Espacement réel mesuré entre clics (ms) vs attendu `60000/bpm`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub espacement_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ecart_espacement_ms: Option<f64>,
+    /// Résidu maximal de l'ajustement du train (ms) — qualité de la détection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub residu_max_ms: Option<f64>,
     /// Sortie effectivement capturée (sink, sans `.monitor`) — diagnostic.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sink: Option<String>,
@@ -182,6 +216,12 @@ pub fn parse_analyse(json: &str) -> Option<CalibResult> {
     if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
         return Some(CalibResult {
             ok: false,
+            confiance: Some(
+                v.get("confiance")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("faible")
+                    .to_string(),
+            ),
             erreur: Some(
                 v.get("erreur")
                     .and_then(|e| e.as_str())
@@ -198,6 +238,11 @@ pub fn parse_analyse(json: &str) -> Option<CalibResult> {
         arrivee_web_ms: v.get("arrivee_web_ms").and_then(|c| c.as_i64()).unwrap_or(0),
         pic_metro: v.get("pic_metro").and_then(|c| c.as_f64()).unwrap_or(0.0),
         pic_web: v.get("pic_web").and_then(|c| c.as_f64()).unwrap_or(0.0),
+        confiance: v.get("confiance").and_then(|c| c.as_str()).map(|s| s.to_string()),
+        clics_metro: v.get("clics_metro").and_then(|c| c.as_u64()).map(|n| n as u32),
+        espacement_ms: v.get("espacement_ms").and_then(|c| c.as_f64()),
+        ecart_espacement_ms: v.get("ecart_espacement_ms").and_then(|c| c.as_f64()),
+        residu_max_ms: v.get("residu_max_ms").and_then(|c| c.as_f64()),
         sink: None,
         erreur: None,
     })
@@ -280,6 +325,7 @@ pub fn calibrer<F>(
     web_epoch_ms: u64,
     duree_s: f64,
     source: &str,
+    bpm: f64,
     start_metro: F,
     stop_metro: impl FnOnce() -> usize,
 ) -> CalibResult
@@ -331,7 +377,7 @@ where
         return CalibResult { ok: false, erreur: Some("capture vide (sox n'a rien écrit)".into()), ..Default::default() };
     }
 
-    let (py, aargs) = analyse_args(&python_path(), &script_path(), &wav, metro_epoch_ms, web_epoch_ms);
+    let (py, aargs) = analyse_args(&python_path(), &script_path(), &wav, metro_epoch_ms, web_epoch_ms, bpm);
     let sink_capture = Some(source.trim_end_matches(".monitor").to_string());
     match Command::new(&py).args(&aargs).output() {
         Ok(o) => {
@@ -401,37 +447,56 @@ mod tests {
     #[test]
     fn duree_capture_borne_les_absurdites() {
         // clic navigateur AVANT le métronome : refusé
-        assert!(duree_capture(2000, 1500, 0).is_err());
+        assert!(duree_capture(2000, 1500, 0, 120.0).is_err());
         // clics trop rapprochés : refusés (mesure indiscernable)
-        assert!(duree_capture(3000, 3200, 1000).is_err());
+        assert!(duree_capture(3000, 3200, 1000, 120.0).is_err());
         // échéance trop proche : refusée
-        assert!(duree_capture(1500, 2700, 1000).is_err());
+        assert!(duree_capture(1500, 2700, 1000, 120.0).is_err());
         // nominal : 3,2 s + marge
-        let d = duree_capture(3000, 4200, 1000).unwrap();
+        let d = duree_capture(3000, 4200, 1000, 120.0).unwrap();
         assert!((d - (3.2 + MARGE_FIN_MS as f64 / 1000.0)).abs() < 1e-9, "{d}");
         // trop long : refusé
-        assert!(duree_capture(3000, 20000, 1000).is_err());
+        assert!(duree_capture(3000, 20000, 1000, 120.0).is_err());
+    }
+
+    #[test]
+    fn duree_capture_couvre_au_moins_trois_clics() {
+        // Tempo LENT (30 BPM → 2 s par temps) : le burst tomberait à 3,2 s, il
+        // faut capter jusqu'au 3e clic (métro + 2 temps) pour valider le train.
+        let d = duree_capture(3000, 4200, 1000, 30.0).unwrap();
+        assert!(d >= 2.0 + 2.0 * 2.0, "durée trop courte pour 3 clics : {d}");
+        // Tempo rapide (240 BPM → 250 ms) : c'est la contrainte du burst qui gagne
+        let d2 = duree_capture(3000, 4200, 1000, 240.0).unwrap();
+        assert!((d2 - (3.2 + MARGE_FIN_MS as f64 / 1000.0)).abs() < 1e-9, "{d2}");
     }
 
     #[test]
     fn analyse_args_porte_les_bandes() {
-        let (py, a) = analyse_args(Path::new("/p/python3"), Path::new("/s/calib_metro.py"), Path::new("/t/c.wav"), 10, 20);
+        let (py, a) = analyse_args(Path::new("/p/python3"), Path::new("/s/calib_metro.py"), Path::new("/t/c.wav"), 10, 20, 92.5);
         assert_eq!(py, "/p/python3");
         assert!(a.contains(&"--wav".to_string()));
-        assert!(a.contains(&"900,2200".to_string()));
+        assert!(a.contains(&"200,3000".to_string()));
         assert!(a.contains(&"3700,4300".to_string()));
+        assert!(a.contains(&"--bpm".to_string()));
+        assert!(a.contains(&"92.5".to_string()));
         assert!(a.contains(&"10".to_string()) && a.contains(&"20".to_string()));
     }
 
     #[test]
     fn parse_analyse_ok_et_erreurs() {
-        let ok = parse_analyse(r#"{"ok":true,"comp_ms":-42,"arrivee_metro_ms":2474,"arrivee_web_ms":3632,"pic_metro":0.59,"pic_web":0.46}"#).unwrap();
+        let ok = parse_analyse(r#"{"ok":true,"comp_ms":-42,"arrivee_metro_ms":2474,"arrivee_web_ms":3632,"pic_metro":0.59,"pic_web":0.46,"confiance":"haute","clics_metro":6,"espacement_ms":500.0,"ecart_espacement_ms":0.0,"residu_max_ms":0.4}"#).unwrap();
         assert!(ok.ok);
         assert_eq!(ok.comp_ms, -42);
         assert_eq!(ok.arrivee_metro_ms, 2474);
-        let ko = parse_analyse(r#"{"ok":false,"erreur":"son navigateur absent"}"#).unwrap();
+        assert_eq!(ok.confiance.as_deref(), Some("haute"));
+        assert_eq!(ok.clics_metro, Some(6));
+        assert_eq!(ok.espacement_ms, Some(500.0));
+        assert_eq!(ok.residu_max_ms, Some(0.4));
+        // Échec de mesure : l'erreur ET la confiance remontent (garde-fou)
+        let ko = parse_analyse(r#"{"ok":false,"confiance":"faible","erreur":"clics du métronome irréguliers"}"#).unwrap();
         assert!(!ko.ok);
-        assert!(ko.erreur.unwrap().contains("navigateur"));
+        assert_eq!(ko.confiance.as_deref(), Some("faible"));
+        assert!(ko.erreur.unwrap().contains("irréguliers"));
         assert!(parse_analyse("pas du json").is_none());
     }
 
