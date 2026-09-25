@@ -11,6 +11,7 @@ use axum::{
     Json,
 };
 
+use crate::calib;
 use crate::click;
 use crate::metro;
 use crate::util;
@@ -173,4 +174,93 @@ pub(crate) async fn metro_sync() -> impl IntoResponse {
 /// piano, casque…). Liste vide si PipeWire indisponible → l'UI propose « défaut ».
 pub(crate) async fn metro_devices() -> impl IntoResponse {
     axum::Json(serde_json::json!({ "sinks": metro::list_sinks() }))
+}
+
+// ─── AUTO-CALIBRATION ACOUSTIQUE (« Calibrer ») ─────────────────────────────
+//
+// Le clic du métronome (PyAudio/PipeWire) et le morceau (Web Audio) passent par
+// DEUX chemins audio : leurs latences diffèrent. Chrome déclare
+// `ctx.outputLatency = 32 ms` alors que le chemin réel est ≈ 100 ms (mesuré) →
+// seule une mesure ACOUSTIQUE est fiable. Voir `src/calib.rs` pour le principe.
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CalibReq {
+    /// Tempo du clic (BPM).
+    bpm: f64,
+    /// Signature du clic (ex. « 4/4 »).
+    signature: String,
+    /// Sortie audio à capturer (node.name d'un sink) — vide/absent = défaut.
+    #[serde(default)]
+    sink: Option<String>,
+    /// Volume du clic de calibration (0-100), défaut 80.
+    #[serde(default)]
+    volume: Option<u8>,
+    /// Échéance ABSOLUE (ms Unix) du 1er clic du métronome — fournie par l'app :
+    /// elle doit planifier son PROPRE clic (4 kHz) à `web_epoch_ms` AVANT que
+    /// cette réponse n'arrive (la capture dure plusieurs secondes).
+    metro_epoch_ms: u64,
+    /// Échéance ABSOLUE (ms Unix) du burst 4 kHz émis par l'app.
+    web_epoch_ms: u64,
+}
+
+/// POST /metro-calibrate — capture la sortie pendant un clic du métronome ET un
+/// burst 4 kHz de l'app, puis renvoie l'écart mesuré (`comp_ms`). BLOQUANT le
+/// temps de la capture (2-5 s).
+pub(crate) async fn metro_calibrate(State(s): State<AppState>, Json(b): Json<CalibReq>) -> impl IntoResponse {
+    if !(metro::BPM_MIN..=metro::BPM_MAX).contains(&b.bpm) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "error": format!("Tempo hors bornes ({:.0}–{:.0} BPM)", metro::BPM_MIN, metro::BPM_MAX)
+        }))).into_response();
+    }
+    if !metro::signature_valide(&b.signature) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
+            "error": "Signature invalide (attendu N/M, ex. 4/4, 6/8, 7/8)"
+        }))).into_response();
+    }
+    let now = util::epoch_ms();
+    let duree = match calib::duree_capture(b.metro_epoch_ms, b.web_epoch_ms, now) {
+        Ok(d) => d,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    let sink = b.sink.clone().filter(|v| !v.trim().is_empty());
+    let volume = b.volume.unwrap_or(80).min(100);
+    let (bpm, sig) = (b.bpm, b.signature.clone());
+    let (m_epoch, w_epoch) = (b.metro_epoch_ms, b.web_epoch_ms);
+    let st = s.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let source = match calib::source_capture(sink.as_deref()) {
+            Some(src) => src,
+            None => {
+                return calib::CalibResult {
+                    ok: false,
+                    erreur: Some("sortie audio introuvable (pw-dump / wpctl indisponibles ?)".into()),
+                    ..Default::default()
+                }
+            }
+        };
+        let st_metro = st.clone();
+        let st_stop = st.clone();
+        calib::calibrer(
+            m_epoch,
+            w_epoch,
+            duree,
+            &source,
+            move |epoch| {
+                st_metro
+                    .metro
+                    .start(bpm, &sig, false, sink.clone(), volume, Some(epoch), false, false)
+                    .map(|_| ())
+            },
+            move || st_stop.metro.stop(),
+        )
+    })
+    .await;
+    match res {
+        Ok(r) => (StatusCode::OK, Json(r)).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("calibration interrompue : {e}") })),
+        )
+            .into_response(),
+    }
 }

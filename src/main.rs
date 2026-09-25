@@ -26,6 +26,7 @@
 /// - `grilles`  : sauvegarde/chargement des grilles en JSON
 /// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
 mod audio;
+mod calib;
 mod click;
 mod dsp;
 mod engine;
@@ -88,7 +89,7 @@ use routes::render::{
     render_wav, samples_list,
 };
 use routes::mpe::{mpe, mpe_reset, mpe_state, rec_midi, rec_midi_state};
-use routes::metro::{get_click, metro_devices, metro_start, metro_state, metro_stop, metro_sync, navig_click_start, navig_click_stop, post_click};
+use routes::metro::{get_click, metro_calibrate, metro_devices, metro_start, metro_state, metro_stop, metro_sync, navig_click_start, navig_click_stop, post_click};
 use midi::{init_midi, note_midi, ChordEv, Live, LiveTrack};
 
 // ─── Frontend embarqué (mode standalone) ────────────────────────────────
@@ -758,6 +759,7 @@ fn build_app(state: AppState) -> Router {
         .route("/metro-state", get(metro_state))
         .route("/metro-devices", get(metro_devices))
         .route("/metro-sync", get(metro_sync))
+        .route("/metro-calibrate", post(metro_calibrate))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
@@ -2818,6 +2820,41 @@ mod tests {
         let (s, b) = req(&app, "GET", "/metro-sync", None).await;
         assert_eq!(s, StatusCode::OK);
         assert!(b.contains("\"now_epoch_ms\""), "corps : {b}");
+    }
+
+    /// POST /metro-calibrate : refuse les entrées invalides AVANT toute capture
+    /// (aucun son émis, aucun process lancé — les cas valides sont vérifiés en
+    /// réel, ils demandent du matériel audio).
+    #[tokio::test]
+    async fn api_metro_calibrate_valide_les_entrees() {
+        let app = build_app(test_state());
+        let cas = |bpm: f64, sig: &str, m: u64, w: u64| {
+            serde_json::json!({
+                "bpm": bpm, "signature": sig,
+                "metro_epoch_ms": m, "web_epoch_ms": w
+            })
+        };
+        // tempo hors bornes
+        let (s, b) = req(&app, "POST", "/metro-calibrate", Some(cas(10.0, "4/4", 1, 2_001))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(b.contains("Tempo hors bornes"), "corps : {b}");
+        // signature invalide
+        let (s, b) = req(&app, "POST", "/metro-calibrate", Some(cas(120.0, "4/5", 1, 2_001))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(b.contains("Signature invalide"), "corps : {b}");
+        // échéance du métronome déjà passée → le script n'a pas le temps
+        let (s, b) = req(&app, "POST", "/metro-calibrate", Some(cas(120.0, "4/4", 1, 2_001))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(b.contains("trop proche"), "corps : {b}");
+        // clic navigateur AVANT celui du métronome
+        let now = crate::util::epoch_ms() + 10_000;
+        let (s, b) = req(&app, "POST", "/metro-calibrate", Some(cas(120.0, "4/4", now, now - 1_000))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(b.contains("doit suivre"), "corps : {b}");
+        // clics trop rapprochés (mesure indiscernable)
+        let (s, b) = req(&app, "POST", "/metro-calibrate", Some(cas(120.0, "4/4", now, now + 100))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(b.contains("séparés"), "corps : {b}");
     }
 
     /// Options passées au script : volume et visuel (yes/no).
