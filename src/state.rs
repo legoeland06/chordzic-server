@@ -75,4 +75,9 @@ pub(crate) struct AppState {
     /// lancé par le bouton du transport : un seul à la fois, sur le tempo et
     /// la signature du morceau (routes /metro-start|stop|state).
     pub(crate) metro: Arc<crate::metro::MetroState>,
+    /// PROFIL DE RÈGLES APPRIS depuis le corpus d'exemples (module `learn`) :
+    /// chargé au démarrage depuis `~/ChordZIC/corpus/.rules.json`, mis à jour
+    /// par les routes /corpus et /learn. Jamais lu par le moteur tant que le
+    /// branchement (phase 3) n'existe pas → aucune régression de rendu.
+    pub(crate) rules: Arc<Mutex<crate::learn::RulesFile>>,
 }

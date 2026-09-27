@@ -33,6 +33,7 @@ mod engine;
 mod external_render;
 mod grilles;
 mod host;
+mod learn;
 mod live_input;
 mod midi_export;
 mod midi;
@@ -78,6 +79,9 @@ use routes::live::{
     live_vst3_state, midi_port, midi_ports, running_fluid_soundfont, soundfonts_list, vst3_presets,
 };
 use routes::misc::{get_reggae_vars, tts};
+use routes::learn::{
+    add_corpus, clear_rules, delete_corpus, get_rules, list_corpus, run_learn, set_rules_enabled,
+};
 #[cfg(not(feature = "standalone"))]
 use routes::misc::idx;
 use routes::play::{
@@ -747,6 +751,12 @@ fn build_app(state: AppState) -> Router {
         .route("/tts", post(tts))
         .route("/click", get(get_click).post(post_click))
         .route("/reggae-vars", get(get_reggae_vars))
+        // APPRENTISSAGE (corpus d'exemples → règles affinées)
+        .route("/corpus", get(list_corpus).post(add_corpus).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
+        .route("/corpus/:name", delete(delete_corpus))
+        .route("/learn", post(run_learn))
+        .route("/rules", get(get_rules).delete(clear_rules))
+        .route("/rules-enabled", post(set_rules_enabled))
         .route("/navig-click-start", post(navig_click_start))
         .route("/navig-click-stop", post(navig_click_stop))
         .route("/navig-play", post(navig_play))
@@ -869,6 +879,7 @@ async fn main() {
         last_seed: Arc::new(Mutex::new(None)),
         fluid_child: Arc::new(Mutex::new(None)),
         metro: Arc::new(metro::MetroState::new()),
+        rules: Arc::new(Mutex::new(learn::load_rules())),
         live: Arc::new(Live {
             tracks: Mutex::new(vec![
                 LiveTrack::new(0, 51, 60),
@@ -1449,6 +1460,7 @@ mod tests {
             last_seed: Arc::new(Mutex::new(None)),
             fluid_child: Arc::new(Mutex::new(None)),
             metro: Arc::new(metro::MetroState::new()),
+            rules: Arc::new(Mutex::new(learn::RulesFile::default())),
             live: Arc::new(Live {
                 tracks: Mutex::new(vec![
                     LiveTrack::new(0, 51, 60),
