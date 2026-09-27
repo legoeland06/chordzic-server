@@ -3079,6 +3079,30 @@ pub fn generate_notes(
     // ── PICKUP de BREAK — relance après le filtre (voir `pickup_break`).
     pickup_break(&mut out, cfg, notes_arrays, beats, &keymap, beats_per_bar);
 
+    // ── MODE PROFIL (phase 3) — pistes MÉLODIQUES (basse, lead, nappes,
+    //    accent, piano) couvertes par un profil appris ACTIF : régénérées
+    //    depuis les DEGRÉS appris (fondamentale de l'accord + degré) — le
+    //    moteur « suit le corpus » aussi pour les hauteurs. Sans profil, ou
+    //    pour un style non appris, `None` → aucune modification.
+    if let Some(mel) = crate::learn::melodic_profile_notes(
+        &cfg.pattern, &cfg.groove, notes_arrays, beats, beats_per_bar as f64, seed_orig, host_seed,
+    ) {
+        // Piste couverte = REMPLACÉE (jamais doublée) : on retire ses notes
+        // classiques, mais uniquement si la piste est ACTIVE et non muette.
+        let covered: std::collections::HashSet<u8> = mel
+            .iter()
+            .filter(|m| cfg.tracks.iter().any(|t| t.channel == m.channel && !t.mute))
+            .map(|m| m.channel)
+            .collect();
+        if !covered.is_empty() {
+            out.retain(|n| !covered.contains(&n.channel));
+            for m in &mel {
+                if covered.contains(&m.channel) {
+                    out.push(CustomNote::note(m.channel, m.start, m.pitch, m.dur, m.vel));
+                }
+            }
+        }
+    }
 
     out
 }

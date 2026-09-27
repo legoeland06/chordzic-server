@@ -100,6 +100,29 @@ pub struct ChannelModel {
     /// Mesures des fichiers où ce canal contient au moins une note manuelle.
     pub measures_terrain: u32,
     pub hits: Vec<HitStat>,
+    /// CANAL MÉLODIQUE (basse, lead, nappes, accent, piano) : le modèle est
+    /// exprimé en DEGRÉS relatifs à l'accord (`degrees`), transposables —
+    /// `hits` reste vide. Ajouté le 27/09/2026.
+    pub melodic: bool,
+    pub degrees: Vec<DegreeStat>,
+}
+
+/// Un motif MÉLODIQUE appris : (degré relatif à l'accord, position) → stats.
+/// `degree` = hauteur − fondamentale de l'accord (demi-tons) : rejouable sur
+/// n'importe quel accord, le registre relatif étant préservé.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct DegreeStat {
+    pub degree: i16,
+    /// Position dans la mesure, EN TEMPS, quantifiée sur la grille du groove.
+    pub pos: f64,
+    pub count: u32,
+    pub manual: u32,
+    pub auto: u32,
+    pub rate: f64,
+    pub rate_manual: f64,
+    pub vel: u8,
+    pub dur: f64,
 }
 
 /// Modèle d'un couple (pattern, groove).
@@ -260,6 +283,8 @@ struct ChanAcc {
     auto: u32,
     measures_terrain: u32,
     hits: BTreeMap<(u8, i32), HitAcc>,
+    /// Canaux MÉLODIQUES : (degré relatif à l'accord, position) → stats.
+    degrees: BTreeMap<(i16, i32), HitAcc>,
 }
 
 #[derive(Default)]
@@ -309,29 +334,36 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
 
     let perc = percussive_channels(doc);
 
-    // 1) repérer les canaux percussifs effectivement présents
-    let mut present: Vec<u8> = Vec::new();
-    for &c in &perc {
-        if let Some(arr) = pn.get(&c.to_string()).and_then(|v| v.as_array()) {
+    // 1) canaux EFFECTIVEMENT présents (non vides) — percussifs ET mélodiques
+    //    (basse, lead, nappes, accent, piano : appris par DEGRÉS).
+    let mut present: Vec<(u8, &Vec<serde_json::Value>)> = Vec::new();
+    for (k, v) in pn {
+        if let (Ok(c), Some(arr)) = (k.parse::<u8>(), v.as_array()) {
             if !arr.is_empty() {
-                present.push(c);
+                present.push((c, arr));
             }
         }
     }
     if present.is_empty() {
-        return Err("aucune note de percussion".into());
+        return Err("aucune note".into());
     }
 
-    // 2) borne haute de la mesure (startTime + duration) pour le dénominateur
+    // Harmonie du fichier (piste mélodique = degrés relatifs à l'accord) :
+    // balises et commentaires ignorés. Vide = pas d'apprentissage mélodique.
+    let chords = doc
+        .get("input")
+        .and_then(|v| v.as_str())
+        .map(crate::chordtheory::parse_grille)
+        .unwrap_or_default();
+
+    // 2) borne haute (startTime + duration) pour le dénominateur (mesures)
     let mut beats_total = 0.0f64;
-    for &c in &present {
-        if let Some(arr) = pn.get(&c.to_string()).and_then(|v| v.as_array()) {
-            for nt in arr {
-                let st = nt.get("startTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let d = nt.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if st + d > beats_total {
-                    beats_total = st + d;
-                }
+    for (_, arr) in &present {
+        for nt in arr.iter() {
+            let st = nt.get("startTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let d = nt.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if st + d > beats_total {
+                beats_total = st + d;
             }
         }
     }
@@ -358,11 +390,15 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
     acc.files += 1;
     acc.measures += measures;
 
-    for &c in &present {
-        let arr = pn.get(&c.to_string()).and_then(|v| v.as_array()).unwrap();
+    for (c, arr) in &present {
+        let is_perc = perc.contains(c);
+        // Piste MÉLODIQUE sans harmonie : rien à apprendre (on ne devine pas).
+        if !is_perc && chords.is_empty() {
+            continue;
+        }
+        let chan = acc.channels.entry(*c).or_default();
         let mut manual = 0u32;
-        let chan = acc.channels.entry(c).or_default();
-        for nt in arr {
+        for nt in arr.iter() {
             let st = nt.get("startTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let note = nt.get("pitch").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
             let vel = nt.get("velocity").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
@@ -374,7 +410,17 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
             let pos_in_measure = st.rem_euclid(beats);
             let idx = (pos_in_measure * sub).round() as i32;
 
-            let h = chan.hits.entry((note, idx)).or_default();
+            let h = if is_perc {
+                // percussion : hauteur ABSOLUE
+                chan.hits.entry((note, idx)).or_default()
+            } else {
+                // mélodique : DEGRÉ relatif à l'accord actif (transposable)
+                let Some(ac) = crate::chordtheory::chord_at(&chords, st) else {
+                    continue;
+                };
+                let deg = note as i16 - ac.root as i16;
+                chan.degrees.entry((deg, idx)).or_default()
+            };
             h.count += 1;
             h.vels.push(vel);
             h.durs.push(dur);
@@ -523,6 +569,39 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
                     .cmp(&y.note)
                     .then(x.pos.partial_cmp(&y.pos).unwrap_or(std::cmp::Ordering::Equal))
             });
+            // ── DEGRÉS MÉLODIQUES (canaux mélodiques) ───────────────────
+            let mut degrees: Vec<DegreeStat> = Vec::with_capacity(ch.degrees.len());
+            for ((deg, idx), h) in &ch.degrees {
+                let rate_all = (h.count as f64 / a.measures.max(1) as f64).min(1.0);
+                let rate_manual = (h.manual as f64 / m_all).min(1.0);
+                if rate_all < MIN_RATE_KEPT && rate_manual < MIN_RATE_KEPT {
+                    continue;
+                }
+                degrees.push(DegreeStat {
+                    degree: *deg,
+                    pos: *idx as f64 / grid_sub(&model.groove),
+                    count: h.count,
+                    manual: h.manual,
+                    auto: h.auto,
+                    rate: rate_all,
+                    rate_manual,
+                    vel: median_u8(&h.vels),
+                    dur: median_f64(&h.durs),
+                });
+            }
+            degrees.sort_by(|x, y| {
+                y.rate_manual
+                    .partial_cmp(&x.rate_manual)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(y.rate.partial_cmp(&x.rate).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            degrees.truncate(MAX_HITS_PER_CHANNEL);
+            degrees.sort_by(|x, y| {
+                x.degree
+                    .cmp(&y.degree)
+                    .then(x.pos.partial_cmp(&y.pos).unwrap_or(std::cmp::Ordering::Equal))
+            });
+            let melodic = !degrees.is_empty();
             model.channels.insert(
                 c.to_string(),
                 ChannelModel {
@@ -532,6 +611,8 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
                     measures: a.measures,
                     measures_terrain: ch.measures_terrain,
                     hits,
+                    melodic,
+                    degrees,
                 },
             );
         }
@@ -805,11 +886,59 @@ pub fn build_report(profile: &LearnedProfile) -> serde_json::Value {
 
         for (c, m) in &st.channels {
             let cnum: u8 = c.parse().unwrap_or(255);
-            let label = if cnum == 9 { "Batterie" } else { "Percussions" };
+            let label = if cnum == 9 {
+                "Batterie"
+            } else if m.melodic {
+                "Mélodique"
+            } else {
+                "Percussions"
+            };
             text.push_str(&format!(
                 "  • canal {c} ({label}) — {} notes ({} manuelles / {} auto), {} mesure(s) terrain\n",
                 m.total_notes, m.manual_notes, m.auto_notes, m.measures_terrain
             ));
+
+            // ── CANAL MÉLODIQUE : degrés relatifs à l'accord (pas de
+            //    référence moteur en dur : le rapport les liste seuls).
+            if m.melodic {
+                let mut motifs: Vec<serde_json::Value> = Vec::new();
+                let mut lines: Vec<(f64, String)> = Vec::new();
+                for d in &m.degrees {
+                    let learned = if m.measures_terrain > 0 { d.rate_manual } else { d.rate };
+                    let name = degree_label(d.degree);
+                    let pl = pos_label(d.pos, &st.groove);
+                    motifs.push(serde_json::json!({
+                        "degree": d.degree,
+                        "name": name,
+                        "pos": d.pos,
+                        "posLabel": pl,
+                        "learned": (learned * 100.0).round() / 100.0,
+                        "ref": serde_json::Value::Null,
+                        "delta": serde_json::Value::Null,
+                        "verdict": "sans reference",
+                        "vel": d.vel,
+                        "manual": d.manual,
+                        "auto": d.auto,
+                    }));
+                    lines.push((
+                        learned,
+                        format!("      {:<24} {:<9} corpus {:>3.0}%\n", name, pl, learned * 100.0),
+                    ));
+                }
+                lines.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                for (_, l) in lines {
+                    text.push_str(&l);
+                }
+                chans_json.push(serde_json::json!({
+                    "channel": c,
+                    "label": label,
+                    "melodic": true,
+                    "motifs": motifs,
+                    "missing": [],
+                    "conformity": serde_json::Value::Null,
+                }));
+                continue;
+            }
 
             // référence indexée par (note, subdivision) pour CE canal
             let mut ref_by_key: BTreeMap<(u8, i32), f64> = BTreeMap::new();
@@ -1015,19 +1144,24 @@ pub fn active() -> Option<Arc<ActiveRules>> {
 
 /// Générateur pseudo-aléatoire déterministe → [0,1[ (splitmix64).
 /// La décision « ce motif tombe-t-il sur CETTE mesure ? » est une fonction
-/// PURE de (seed, host_seed, mesure, note, position) → le rendu Navig et le
-/// Live produisent exactement les mêmes coups.
-fn h01(seed: u64, host_seed: u64, mes: u32, note: u8, idx: i32) -> f64 {
+/// PURE de (seed, host_seed, mesure, a, b) → le rendu Navig et le Live
+/// produisent exactement les mêmes coups.
+fn h01i(seed: u64, host_seed: u64, mes: u32, a: i32, b: i32) -> f64 {
     let mut z = seed
         ^ host_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
         ^ (mes as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)
-        ^ (note as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
-        ^ (idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        ^ (a as i64 as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
+        ^ (b as i64 as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
     (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Variante percussion : (hauteur, position).
+fn h01(seed: u64, host_seed: u64, mes: u32, note: u8, idx: i32) -> f64 {
+    h01i(seed, host_seed, mes, note as i32, idx)
 }
 
 /// Taux EFFECTIF d'un motif : `rate` (défaut), ou pondération des notes
@@ -1095,9 +1229,147 @@ pub fn learned_hits(
     hits_from_model(&model, channel, seed, host_seed, mes_abs, active.manual_weight)
 }
 
+/// Taux effectif d'un motif MÉLODIQUE (même règle que `effective_rate`).
+fn effective_rate_d(d: &DegreeStat, cm: &ChannelModel, manual_weight: u32) -> f64 {
+    if manual_weight <= 100 {
+        return d.rate;
+    }
+    let h = HitStat {
+        note: 0,
+        pos: d.pos,
+        count: d.count,
+        manual: d.manual,
+        auto: d.auto,
+        rate: d.rate,
+        rate_manual: d.rate_manual,
+        vel: d.vel,
+        dur: d.dur,
+    };
+    effective_rate(&h, cm, manual_weight)
+}
+
+/// Une note MÉLODIQUE produite depuis le profil appris.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MelodicNote {
+    pub channel: u8,
+    /// Début ABSOLU (temps depuis le début du morceau).
+    pub start: f64,
+    pub pitch: u8,
+    pub dur: f64,
+    pub vel: u8,
+}
+
+/// Notes MÉLODIQUES générées depuis le profil appris : pour chaque accord,
+/// la fondamentale de RÉFÉRENCE est la note la plus grave du voicing ramenée
+/// dans l'octave de référence (48..59) — même convention que l'extraction —
+/// et chaque degré appris est rejoué comme `fondamentale + degré`.
+/// `None` = aucun canal mélodique couvert (le moteur garde ses pistes).
+pub fn melodic_profile_notes(
+    pattern: &str,
+    groove: &str,
+    notes_arrays: &[Vec<u8>],
+    beats: &[f64],
+    bpb: f64,
+    seed: u64,
+    host_seed: u64,
+) -> Option<Vec<MelodicNote>> {
+    let active = active()?;
+    let model = active.model(pattern, groove)?;
+    let sub = grid_sub(&model.groove);
+    let covered: Vec<u8> = model
+        .channels
+        .iter()
+        .filter(|(_, c)| c.melodic && !c.degrees.is_empty())
+        .filter_map(|(k, _)| k.parse::<u8>().ok())
+        .collect();
+    if covered.is_empty() || bpb <= 0.0 {
+        return None;
+    }
+    let mut out: Vec<MelodicNote> = Vec::new();
+    let mut abs = 0.0f64;
+    for (i, notes) in notes_arrays.iter().enumerate() {
+        let bc = beats.get(i).copied().unwrap_or(4.0);
+        if notes.is_empty() {
+            abs += bc;
+            continue;
+        }
+        // fondamentale de référence (octave 48..59)
+        let low = *notes.iter().min().unwrap_or(&48) as i32;
+        let root = 48 + low.rem_euclid(12);
+        let n_mes = ((bc / bpb).ceil() as u32).max(1);
+        for m in 0..n_mes {
+            let mes_abs = (abs / bpb).floor() as u32 + m;
+            let base = abs + m as f64 * bpb;
+            for c in &covered {
+                let Some(cm) = model.channels.get(&c.to_string()) else { continue };
+                for d in &cm.degrees {
+                    let t = effective_rate_d(d, cm, active.manual_weight);
+                    if t <= 0.0 {
+                        continue;
+                    }
+                    let idx = (d.pos * sub).round() as i32;
+                    if t >= 1.0 || h01i(seed, host_seed, mes_abs, d.degree as i32, idx) < t {
+                        let pitch = (root + d.degree as i32).clamp(0, 127) as u8;
+                        out.push(MelodicNote {
+                            channel: *c,
+                            start: base + d.pos,
+                            pitch,
+                            dur: d.dur,
+                            vel: d.vel,
+                        });
+                    }
+                }
+            }
+        }
+        abs += bc;
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Libellé lisible d'un degré relatif à la fondamentale (demi-tons).
+pub fn degree_label(deg: i16) -> String {
+    let name = match deg {
+        0 => "fondamentale",
+        2 => "2de M.",
+        3 => "3ce m.",
+        4 => "3ce M.",
+        5 => "4te",
+        6 => "5te dim.",
+        7 => "quinte",
+        8 => "5te aug.",
+        9 => "6te",
+        10 => "7e m.",
+        11 => "7e M.",
+        12 => "octave",
+        13 => "9e m.",
+        14 => "9e",
+        15 => "9e aug.",
+        17 => "11e",
+        18 => "11e aug.",
+        21 => "13e",
+        -12 => "fondamentale −8ve",
+        -7 => "quinte −8ve",
+        -5 => "4te −8ve",
+        -4 => "3ce M. −8ve",
+        _ => "",
+    };
+    if name.is_empty() {
+        format!("{deg:+} dt")
+    } else {
+        format!("{deg:+} · {name}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sérialise les tests qui installent un profil ACTIF (état global).
+    static ACTIVE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
@@ -1164,7 +1436,7 @@ mod tests {
         .unwrap();
         let prof = learn_from_dir(&dir);
         assert_eq!(prof.files_analyzed, 0);
-        assert!(prof.files_skipped.iter().any(|s| s.reason.contains("percussion")));
+        assert!(prof.files_skipped.iter().any(|s| s.reason.contains("aucune note")));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1314,6 +1586,8 @@ mod tests {
                 note: 38, pos: 1.0, count: 25, manual: 20, auto: 5,
                 rate: 0.25, rate_manual: 0.4, vel: 80, dur: 0.5,
             }],
+            melodic: false,
+            degrees: vec![],
         };
         let h = &cm.hits[0];
         assert!((effective_rate(h, &cm, 100) - 0.25).abs() < 1e-9, "défaut = distribution globale");
@@ -1323,6 +1597,7 @@ mod tests {
 
     #[test]
     fn set_active_branche_le_moteur_pour_son_style() {
+        let _guard = ACTIVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Style VOLONTAIREMENT exotique : aucun autre test ne l'utilise, donc
         // l'activation temporaire ne peut pas perturber les tests parallèles.
         let mut m = StyleModel {
@@ -1352,6 +1627,70 @@ mod tests {
 
         set_active(None, 100);
         assert!(learned_hits("testxyz", "binaire", 9, 1, 2, 0).is_none());
+    }
+
+    #[test]
+    fn extraction_melodique_par_degres() {
+        let dir = tmp_dir("melodic");
+        // « 4:Cm7 4:Fm7 » — basse jouée une octave sous la fondamentale de
+        // référence (C3 = 48, F3 = 53) → degrés négatifs.
+        let doc = serde_json::json!({
+            "pattern": "reggae", "groove": "binaire", "sig": "4/4", "tempo": 120,
+            "input": "4:Cm7 4:Fm7",
+            "tracks": [{"channel": 2, "drums": false, "label": "Bass"}],
+            "pianoNotes": {"2": [
+                {"pitch": 36, "startTime": 0.0, "duration": 1.0, "velocity": 100, "id": "n-1"},
+                {"pitch": 39, "startTime": 1.0, "duration": 1.0, "velocity": 100, "id": "n-2"},
+                {"pitch": 41, "startTime": 4.0, "duration": 1.0, "velocity": 100, "id": "n-3"}
+            ]}
+        });
+        fs::write(dir.join("m.json"), serde_json::to_string(&doc).unwrap()).unwrap();
+        let prof = learn_from_dir(&dir);
+        let st = prof.styles.get("reggae|binaire").expect("style appris");
+        let ch = st.channels.get("2").expect("canal basse");
+        assert!(ch.melodic, "canal mélodique");
+        assert!(ch.hits.is_empty(), "pas de hauteurs absolues pour un mélodique");
+        let degs: Vec<i16> = ch.degrees.iter().map(|d| d.degree).collect();
+        assert!(degs.contains(&-12), "C2 sous C3 → -12 (obtenu {degs:?})");
+        assert!(degs.contains(&-9), "Eb2 sous C3 → -9");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generation_melodique_depuis_le_profil() {
+        let _guard = ACTIVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Style exotique : aucun autre test ne l'utilise.
+        let mut m = StyleModel {
+            pattern: "testxyz".into(),
+            groove: "binaire".into(),
+            ..Default::default()
+        };
+        m.channels.insert(
+            "2".into(),
+            ChannelModel {
+                melodic: true,
+                degrees: vec![DegreeStat {
+                    degree: -12, pos: 0.0, count: 10, manual: 0, auto: 10,
+                    rate: 1.0, rate_manual: 0.0, vel: 100, dur: 1.0,
+                }],
+                ..Default::default()
+            },
+        );
+        let mut p = LearnedProfile::default();
+        p.styles.insert("testxyz|binaire".into(), m);
+        set_active(Some(p), 100);
+
+        let notes_arrays = vec![vec![60u8, 63, 67]]; // C4 Eb4 G4 → grave 60 → réf 48
+        let beats = vec![4.0];
+        let res = melodic_profile_notes("testxyz", "binaire", &notes_arrays, &beats, 4.0, 1, 2)
+            .expect("notes mélodiques générées");
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].channel, 2);
+        assert_eq!(res[0].pitch, 36, "fondamentale 48 + degré −12");
+        assert_eq!(res[0].start, 0.0);
+
+        set_active(None, 100);
+        assert!(melodic_profile_notes("testxyz", "binaire", &notes_arrays, &beats, 4.0, 1, 2).is_none());
     }
 
     #[test]
@@ -1426,6 +1765,8 @@ mod tests {
                     vel: 100,
                     dur: 0.5,
                 }],
+                melodic: false,
+                degrees: vec![],
             },
         );
         prof.styles.insert("reggae|binaire".into(), model);

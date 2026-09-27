@@ -27,6 +27,7 @@
 /// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
 mod audio;
 mod calib;
+mod chordtheory;
 mod click;
 mod dsp;
 mod engine;
