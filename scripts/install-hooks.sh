@@ -58,6 +58,25 @@ else
   echo "ℹ️  :4000 injoignable → contrôles locaux seulement"
 fi
 
+# Apprentissage (27/09/2026) : un profil appris ACTIF change le rendu → les
+# golden snapshots seraient vus à tort comme une « dérive ». On le met en PAUSE
+# le temps des contrôles, puis on le RÉACTIVE en sortant (trap EXIT, même en
+# cas d'échec). Sans profil actif (cas courant), rien ne change.
+PROFIL_ACTIF=0
+reactiver_profil() {
+  [ "$PROFIL_ACTIF" -eq 1 ] || return 0
+  curl -sf --max-time 3 -X POST localhost:4000/rules-enabled \
+    -H 'Content-Type: application/json' -d '{"enabled":true}' >/dev/null 2>&1 || true
+  echo "▶️  profil d'apprentissage réactivé"
+}
+if curl -sf --max-time 2 localhost:4000/rules 2>/dev/null | grep -q '"enabled":true'; then
+  PROFIL_ACTIF=1
+  curl -sf --max-time 3 -X POST localhost:4000/rules-enabled \
+    -H 'Content-Type: application/json' -d '{"enabled":false}' >/dev/null 2>&1 || true
+  echo "⏸️  profil d'apprentissage ACTIF → mis en pause le temps des contrôles"
+  trap reactiver_profil EXIT
+fi
+
 echo "🪝 pre-push : contrôle de livraison (scripts/verify.sh)…"
 if ! bash "$racine/scripts/verify.sh" $ARGS; then
   echo
