@@ -924,6 +924,15 @@ async fn main() {
         live_input: live_input::LiveInputState::new(),
         live_instrument: live_instrument::LiveInstrumentState::new(),
     };
+    // APPRENTISSAGE (phase 3) — installe le profil appris ACTIF pour le moteur
+    // si l'utilisateur l'a activé (sinon le moteur garde ses règles en dur).
+    {
+        let r = state.rules.lock().unwrap();
+        learn::set_active(
+            if r.enabled { Some(r.profile.clone()) } else { None },
+            r.manual_weight,
+        );
+    }
     // Compensation de latence MIDI IN (ms) pour l'horodatage Rec :
     // transport USB MIDI (~1 ms) + pile ALSA (~1 ms) — constant matériel.
     if let Ok(v) = std::env::var("REC_COMP_MS") {

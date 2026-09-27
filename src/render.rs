@@ -1697,7 +1697,9 @@ fn notes_percus(
     let pvol = sc(percus_vol, 127);
     let mes_debut = (abs_beats / bpb).floor() * bpb;
     let mes_abs = (mes_debut / bpb) as u32;
-    let hits = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
+    // PHASE 3 — profil appris ACTIF pour ce style ? → coups appris.
+    let hits = crate::learn::learned_hits(&cfg.pattern, &cfg.groove, percus_ch, seed, host_seed, mes_abs)
+        .unwrap_or_else(|| percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae));
     for &(pt, pp, hv, hd) in &hits {
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
         let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
@@ -1800,11 +1802,18 @@ fn notes_drums(
         let dv = sc(drums_vol, 127);
         let mes_debut = (abs_beats / bpb).floor() * bpb;
         let mes_abs = (mes_debut / bpb) as u32;
-        let hits: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
-            jazz_hits(seed, host_seed, mes_abs, binaire)
-        } else {
-            reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
-        };
+        // PHASE 3 — si un profil appris ACTIF couvre ce style, la batterie est
+        // générée depuis les motifs APPRIS (le moteur « suit le corpus ») ;
+        // sinon, pattern historique en dur.
+        let hits: Vec<(u8, u8, u8, u8)> =
+            crate::learn::learned_hits(&cfg.pattern, &cfg.groove, CH_DRUMS, seed, host_seed, mes_abs)
+                .unwrap_or_else(|| {
+                    if cfg.pattern == "jazz" {
+                        jazz_hits(seed, host_seed, mes_abs, binaire)
+                    } else {
+                        reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
+                    }
+                });
         for &(pt, pp, pv, pd) in &hits {
             let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
             let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);

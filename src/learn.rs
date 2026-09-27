@@ -22,9 +22,10 @@
 //! pas. Aucun risque de régression : le moteur ne lit pas encore le profil.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path as FsPath, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
 /// Nom du fichier de règles dans le dossier corpus (caché).
@@ -146,6 +147,10 @@ pub struct RulesFile {
     /// Le profil appris est-il ACTIF ? (défaut `false` : tant qu'Eric n'a pas
     /// explicitement activé, le moteur garde ses règles historiques.)
     pub enabled: bool,
+    /// PONDÉRATION des notes MANUELLES (vérité terrain) — en pourcents.
+    /// `<= 100` = aucune pondération (le moteur suit la distribution observée
+    /// globale). `300` = une note manuelle pèse comme trois notes auto.
+    pub manual_weight: u32,
     pub profile: LearnedProfile,
 }
 
@@ -966,6 +971,130 @@ pub fn build_report(profile: &LearnedProfile) -> serde_json::Value {
     })
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// PHASE 3 — BRANCHEMENT MOTEUR : le générateur suit le profil appris
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Profil actif pour le MOTEUR (cache d'accès rapide, une lecture par mesure).
+/// `None` = aucune règle apprise → le moteur garde ses patterns en dur.
+static ACTIVE: RwLock<Option<Arc<ActiveRules>>> = RwLock::new(None);
+
+/// Profil actif INDEXÉ par style (`pattern|groove`) pour un lookup sans clone.
+#[derive(Debug, Default)]
+pub struct ActiveRules {
+    by_style: HashMap<String, Arc<StyleModel>>,
+    manual_weight: u32,
+}
+
+impl ActiveRules {
+    /// Modèle du style demandé (clonage d'un `Arc`, pas du modèle).
+    pub fn model(&self, pattern: &str, groove: &str) -> Option<Arc<StyleModel>> {
+        self.by_style.get(&style_key(pattern, groove)).cloned()
+    }
+}
+
+/// Installe (ou retire) le profil actif du moteur. Appelé par le serveur au
+/// démarrage et à chaque changement (apprentissage, activation, effacement).
+pub fn set_active(profile: Option<LearnedProfile>, manual_weight: u32) {
+    let val = profile.map(|p| {
+        let mut by_style = HashMap::new();
+        for (k, m) in &p.styles {
+            by_style.insert(k.clone(), Arc::new(m.clone()));
+        }
+        Arc::new(ActiveRules { by_style, manual_weight })
+    });
+    if let Ok(mut g) = ACTIVE.write() {
+        *g = val;
+    }
+}
+
+/// Profil actif (lecture rapide ; `None` si aucune règle apprise active).
+pub fn active() -> Option<Arc<ActiveRules>> {
+    ACTIVE.read().ok().and_then(|g| g.clone())
+}
+
+/// Générateur pseudo-aléatoire déterministe → [0,1[ (splitmix64).
+/// La décision « ce motif tombe-t-il sur CETTE mesure ? » est une fonction
+/// PURE de (seed, host_seed, mesure, note, position) → le rendu Navig et le
+/// Live produisent exactement les mêmes coups.
+fn h01(seed: u64, host_seed: u64, mes: u32, note: u8, idx: i32) -> f64 {
+    let mut z = seed
+        ^ host_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (mes as u64).wrapping_mul(0xD1B5_4A32_D192_ED03)
+        ^ (note as u64).wrapping_mul(0x94D0_49BB_1331_11EB)
+        ^ (idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Taux EFFECTIF d'un motif : `rate` (défaut), ou pondération des notes
+/// manuelles (vérité terrain) quand `manual_weight > 100`.
+fn effective_rate(h: &HitStat, cm: &ChannelModel, manual_weight: u32) -> f64 {
+    if manual_weight <= 100 {
+        return h.rate;
+    }
+    let w = manual_weight as f64 / 100.0;
+    let terrain = cm.measures_terrain as f64;
+    let auto_meas = (cm.measures.saturating_sub(cm.measures_terrain)) as f64;
+    let denom = terrain * w + auto_meas;
+    if denom <= 0.0 {
+        return h.rate;
+    }
+    (((h.manual as f64) * w + h.auto as f64) / denom).min(1.0)
+}
+
+/// Coups d'une mesure générés depuis un MODÈLE appris (fonction PURE —
+/// testable sans état global). Renvoie `None` si le canal n'a pas de motifs.
+/// Format identique aux générateurs en dur : (position en subdivisions, note,
+/// vélocité, durée en subdivisions).
+pub fn hits_from_model(
+    model: &StyleModel,
+    channel: u8,
+    seed: u64,
+    host_seed: u64,
+    mes_abs: u32,
+    manual_weight: u32,
+) -> Option<Vec<(u8, u8, u8, u8)>> {
+    let cm = model.channels.get(&channel.to_string())?;
+    if cm.hits.is_empty() {
+        return None;
+    }
+    let sub = grid_sub(&model.groove);
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+    for h in &cm.hits {
+        let t = effective_rate(h, cm, manual_weight);
+        if t <= 0.0 {
+            continue;
+        }
+        let idx = (h.pos * sub).round().max(0.0) as i32;
+        if t >= 1.0 || h01(seed, host_seed, mes_abs, h.note, idx) < t {
+            let dur_sub = (h.dur * sub).round().clamp(1.0, 255.0) as u8;
+            out.push((idx.min(255) as u8, h.note, h.vel, dur_sub));
+        }
+    }
+    Some(out)
+}
+
+/// Coups depuis le PROFIL ACTIF (lecture de l'état global) — appelé par le
+/// moteur (`render.rs`). `None` = pas de profil actif / pas de style appris
+/// pour ce couple (pattern, groove) / pas de motifs sur ce canal → le moteur
+/// garde son pattern historique.
+pub fn learned_hits(
+    pattern: &str,
+    groove: &str,
+    channel: u8,
+    seed: u64,
+    host_seed: u64,
+    mes_abs: u32,
+) -> Option<Vec<(u8, u8, u8, u8)>> {
+    let active = active()?;
+    let model = active.model(pattern, groove)?;
+    hits_from_model(&model, channel, seed, host_seed, mes_abs, active.manual_weight)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,6 +1261,97 @@ mod tests {
         let partial: RulesFile = serde_json::from_str("{\"enabled\": true}").unwrap();
         assert!(partial.enabled);
         assert_eq!(partial.version, 0, "champ absent → défaut (0) avant normalisation");
+    }
+
+    #[test]
+    fn hits_from_model_taux_certain_et_rare() {
+        // modèle synthétique : kick à taux 1.0 (toujours), charley à 0.1
+        let mut m = StyleModel {
+            pattern: "reggae".into(),
+            groove: "binaire".into(),
+            beats_per_measure: 4.0,
+            files: 1,
+            measures: 100,
+            ..Default::default()
+        };
+        m.channels.insert(
+            "9".into(),
+            ChannelModel {
+                measures: 100,
+                hits: vec![
+                    HitStat { note: 36, pos: 2.0, count: 100, manual: 0, auto: 100, rate: 1.0, rate_manual: 0.0, vel: 110, dur: 0.5 },
+                    HitStat { note: 42, pos: 0.0, count: 10, manual: 0, auto: 10, rate: 0.1, rate_manual: 0.0, vel: 60, dur: 0.25 },
+                ],
+                ..Default::default()
+            },
+        );
+        let mut kick = 0;
+        let mut hh = 0;
+        for mes in 0..200u32 {
+            let h = hits_from_model(&m, 9, 12345, 999, mes, 100).expect("canal présent");
+            if h.iter().any(|&(pt, n, _, _)| n == 36 && pt == 4) {
+                kick += 1; // pos 2.0 en binaire → pt = 4
+            }
+            if h.iter().any(|&(_, n, _, _)| n == 42) {
+                hh += 1;
+            }
+        }
+        assert_eq!(kick, 200, "taux 1.0 → présent sur toutes les mesures");
+        assert!(hh > 0 && hh < 60, "taux 0.1 → ~10 % (obtenu {hh}/200)");
+        // canal sans motifs → None
+        assert!(hits_from_model(&m, 3, 1, 1, 0, 100).is_none());
+    }
+
+    #[test]
+    fn ponderation_terrain_augmente_le_taux() {
+        let cm = ChannelModel {
+            total_notes: 25,
+            manual_notes: 20,
+            auto_notes: 5,
+            measures: 100,
+            measures_terrain: 50,
+            hits: vec![HitStat {
+                note: 38, pos: 1.0, count: 25, manual: 20, auto: 5,
+                rate: 0.25, rate_manual: 0.4, vel: 80, dur: 0.5,
+            }],
+        };
+        let h = &cm.hits[0];
+        assert!((effective_rate(h, &cm, 100) - 0.25).abs() < 1e-9, "défaut = distribution globale");
+        // w=3 : (20×3 + 5) / (50×3 + 50) = 65/200 = 0.325
+        assert!((effective_rate(h, &cm, 300) - 0.325).abs() < 1e-9, "manuel pondéré ×3");
+    }
+
+    #[test]
+    fn set_active_branche_le_moteur_pour_son_style() {
+        // Style VOLONTAIREMENT exotique : aucun autre test ne l'utilise, donc
+        // l'activation temporaire ne peut pas perturber les tests parallèles.
+        let mut m = StyleModel {
+            pattern: "testxyz".into(),
+            groove: "binaire".into(),
+            ..Default::default()
+        };
+        m.channels.insert(
+            "9".into(),
+            ChannelModel {
+                hits: vec![HitStat {
+                    note: 36, pos: 0.0, count: 10, manual: 0, auto: 10,
+                    rate: 1.0, rate_manual: 0.0, vel: 100, dur: 0.5,
+                }],
+                ..Default::default()
+            },
+        );
+        let mut p = LearnedProfile::default();
+        p.styles.insert("testxyz|binaire".into(), m);
+
+        set_active(Some(p), 100);
+        let h = learned_hits("testxyz", "binaire", 9, 1, 2, 0).expect("profil actif");
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].1, 36);
+        // style non appris → None (le moteur garde ses règles en dur)
+        assert!(learned_hits("reggae", "binaire", 9, 1, 2, 0).is_none());
+
+        set_active(None, 100);
+        assert!(learned_hits("testxyz", "binaire", 9, 1, 2, 0).is_none());
     }
 
     #[test]

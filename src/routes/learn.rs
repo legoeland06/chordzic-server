@@ -42,6 +42,10 @@ fn relearn(state: &AppState) -> Value {
     let mut rules = state.rules.lock().unwrap();
     rules.version = learn::PROFILE_VERSION;
     rules.profile = profile;
+    learn::set_active(
+        if rules.enabled { Some(rules.profile.clone()) } else { None },
+        rules.manual_weight,
+    );
     let report = rules_summary(&rules);
     match learn::save_rules(&rules) {
         Ok(()) => report,
@@ -184,6 +188,9 @@ pub(crate) async fn rules_report(State(state): State<AppState>) -> impl IntoResp
 #[derive(Deserialize)]
 pub(crate) struct EnabledReq {
     enabled: bool,
+    /// Pondération des notes manuelles (vérité terrain), en % — optionnel.
+    #[serde(default)]
+    manual_weight: Option<u32>,
 }
 
 pub(crate) async fn set_rules_enabled(
@@ -192,8 +199,15 @@ pub(crate) async fn set_rules_enabled(
 ) -> impl IntoResponse {
     let mut rules = state.rules.lock().unwrap();
     rules.enabled = req.enabled;
+    if let Some(w) = req.manual_weight {
+        rules.manual_weight = w;
+    }
+    learn::set_active(
+        if rules.enabled { Some(rules.profile.clone()) } else { None },
+        rules.manual_weight,
+    );
     let report = match learn::save_rules(&rules) {
-        Ok(()) => json!({ "ok": true, "enabled": rules.enabled }),
+        Ok(()) => json!({ "ok": true, "enabled": rules.enabled, "manualWeight": rules.manual_weight }),
         Err(e) => json!({ "ok": false, "error": e }),
     };
     (StatusCode::OK, Json(report))
@@ -204,6 +218,7 @@ pub(crate) async fn set_rules_enabled(
 pub(crate) async fn clear_rules(State(state): State<AppState>) -> impl IntoResponse {
     let mut rules = state.rules.lock().unwrap();
     *rules = RulesFile { version: learn::PROFILE_VERSION, ..Default::default() };
+    learn::set_active(None, 100);
     let report = match learn::save_rules(&rules) {
         Ok(()) => json!({ "ok": true, "cleared": true }),
         Err(e) => json!({ "ok": false, "error": e }),
