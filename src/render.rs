@@ -2790,6 +2790,36 @@ pub fn generate_notes(
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(4);  // Défaut 4/4
 
+    // ── NORMALISATION DES DURÉES (correctif 27/09/2026) ──────────────
+    // Les générateurs « par mesure » (batterie, percussions, accent) ne
+    // produisaient qu'UNE mesure pour un accord PLUS LONG qu'une mesure
+    // (ex. « 8:Cm7 » = 2 mesures) : la batterie s'arrêtait après la 1re
+    // mesure alors que le lead couvrait toute la durée. On découpe donc
+    // chaque accord en unités d'au plus UNE mesure. Sans effet pour les
+    // accords ≤ 1 mesure — c'est-à-dire tous les morceaux actuels, la
+    // notation « xN » étant déjà éclatée en entrées séparées par le parseur
+    // (frontend), ce que le serveur regroupe ensuite en « run ».
+    let bpb_f = beats_per_bar as f64;
+    let mut na: Vec<Vec<u8>> = Vec::with_capacity(notes_arrays.len());
+    let mut bt: Vec<f64> = Vec::with_capacity(beats.len());
+    for (i, n) in notes_arrays.iter().enumerate() {
+        let bc = beats.get(i).copied().unwrap_or(4.0);
+        if bc > bpb_f + 1e-9 {
+            let mut rem = bc;
+            while rem > 1e-9 {
+                let part = rem.min(bpb_f);
+                na.push(n.clone());
+                bt.push(part);
+                rem -= part;
+            }
+        } else {
+            na.push(n.clone());
+            bt.push(bc);
+        }
+    }
+    let notes_arrays: &[Vec<u8>] = &na;
+    let beats: &[f64] = &bt;
+
     // ── Extraire les configs par canal ─────────────────────────────
     let lead_cfg = cfg.tracks.iter().find(|t| t.channel == CH_LEAD);
     let bass_cfg = cfg.tracks.iter().find(|t| t.channel == CH_BASS);
@@ -4191,6 +4221,32 @@ mod tests_courtes {
                 TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
             ])
             .build()
+    }
+
+    /// Correctif 27/09/2026 : un accord PLUS LONG qu'une mesure (ex. 8 temps
+    /// en 4/4 = 2 mesures) doit recevoir de la batterie sur TOUTES ses
+    /// mesures — pas seulement la première (le lead, lui, couvrait déjà
+    /// toute la durée).
+    #[test]
+    fn accord_de_plusieurs_mesures_couvre_toutes_les_mesures() {
+        let cfg = RenderCfg::builder()
+            .tempo(120).pattern("reggae").groove("binaire").sig("4/4")
+            .seed(Some(7))
+            .tracks(vec![
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            ])
+            .build();
+        // Un seul accord de 8 temps (= 2 mesures en 4/4).
+        let notes = vec![vec![60u8, 64, 67]];
+        let beats = vec![8.0];
+        let out = generate_notes(&notes, &beats, &cfg);
+        let mes: std::collections::BTreeSet<i64> = out
+            .iter()
+            .filter(|n| n.channel == CH_DRUMS)
+            .map(|n| (n.start_time / 4.0).floor() as i64)
+            .collect();
+        assert!(mes.contains(&0), "mesure 0 jouée");
+        assert!(mes.contains(&1), "mesure 1 jouée (accord de 2 mesures) : {mes:?}");
     }
 
     /// Accordage A=432 (Eric 22/09/2026) : le SMF rendu contient la séquence
