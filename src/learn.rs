@@ -641,6 +641,331 @@ pub fn secure_name(name: &str) -> Option<String> {
     crate::util::secure_path_name_or(name, "exemple")
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// PHASE 2 — RÉFÉRENCE DU MOTEUR + RAPPORT DIFFÉRENTIEL
+// ─────────────────────────────────────────────────────────────────────────
+
+/// Nom français d'une percussion GM (les courantes ; numéro brut en repli).
+pub fn gm_drum_name(note: u8) -> String {
+    let name = match note {
+        35 => "Grosse caisse 0",
+        36 => "Grosse caisse",
+        37 => "Rimshot",
+        38 => "Caisse claire",
+        39 => "Clap",
+        40 => "Caisse claire élec.",
+        41 => "Tom grave",
+        42 => "Charley fermé",
+        43 => "Tom haut",
+        44 => "Charley pédale",
+        45 => "Tom bas",
+        46 => "Charley ouvert",
+        47 => "Tom médium grave",
+        48 => "Tom médium aigu",
+        49 => "Crash",
+        50 => "Tom aigu",
+        51 => "Ride",
+        52 => "China",
+        53 => "Cloche ride",
+        54 => "Tambourin",
+        55 => "Splash",
+        56 => "Cowbell",
+        57 => "Crash 2",
+        58 => "Vibraslap",
+        59 => "Ride 2",
+        60 => "Bongo aigu",
+        61 => "Bongo grave",
+        62 => "Conga aigu (muet)",
+        63 => "Conga aigu",
+        64 => "Conga grave",
+        65 => "Timbale aiguë",
+        66 => "Timbale grave",
+        67 => "Agogo aigu",
+        68 => "Agogo grave",
+        69 => "Cabasa",
+        70 => "Maracas",
+        71 => "Sifflet court",
+        72 => "Sifflet long",
+        73 => "Guiro court",
+        74 => "Guiro long",
+        75 => "Claves",
+        76 => "Wood block aigu",
+        77 => "Wood block grave",
+        78 => "Cuica muet",
+        79 => "Cuica ouvert",
+        80 => "Triangle muet",
+        81 => "Triangle ouvert",
+        _ => return format!("Perc. {note}"),
+    };
+    name.to_string()
+}
+
+/// Position lisible (temps 1-indexés) : « T3 » (temps 3), « T2 +1/3 »
+/// (3e triolet du temps 2), « T2 +1/2 » (contretemps, groove binaire).
+fn pos_label(pos: f64, groove: &str) -> String {
+    let beat = pos.floor();
+    let frac = pos - beat;
+    let t = beat as i64 + 1;
+    if frac.abs() < 1e-6 {
+        return format!("T{t}");
+    }
+    if groove == "binaire" {
+        if (frac - 0.5).abs() < 1e-6 {
+            return format!("T{t} +1/2");
+        }
+    } else {
+        let s3 = (frac * 3.0).round();
+        if s3 == 1.0 {
+            return format!("T{t} +1/3");
+        }
+        if s3 == 2.0 {
+            return format!("T{t} +2/3");
+        }
+    }
+    format!("T{t}+{frac:.2}")
+}
+
+/// RÉFÉRENCE DU MOTEUR : taux d'occurrence par (canal, note, position en
+/// subdivisions) pour un style, moyenné sur `seeds` seeds × `measures`
+/// mesures (96 mesures = 12 cycles de phrase : fills/breaths inclus).
+///
+/// Vide si le style n'a pas de générateur de motif (rock/pop/bossa sont joués
+/// autrement). Canal 9 = batterie (reggae/jazz), canal 1 = percussions.
+pub fn reference_hits(
+    pattern: &str,
+    groove: &str,
+    measures: u32,
+    seeds: u64,
+) -> BTreeMap<(u8, u8, i32), f64> {
+    let binaire = groove == "binaire";
+    if pattern != "reggae" && pattern != "jazz" {
+        return BTreeMap::new();
+    }
+    let vars = crate::reggae::ReggaeVars::default();
+    let mut counts: BTreeMap<(u8, u8, i32), u32> = BTreeMap::new();
+    for s in 0..seeds.max(1) {
+        let seed = (s + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let host_seed = crate::render::mix64(seed);
+        for m in 0..measures.max(1) {
+            let drums = if pattern == "jazz" {
+                crate::patterns::jazz_hits(seed, host_seed, m, binaire)
+            } else {
+                crate::patterns::reggae_hits(seed, host_seed, m, binaire, &vars)
+            };
+            for (pt, pp, _v, _d) in drums {
+                *counts.entry((9, pp, pt as i32)).or_insert(0) += 1;
+            }
+            for (pt, pp, _v, _d) in crate::patterns::percus_hits(seed, host_seed, m, binaire, &vars) {
+                *counts.entry((1, pp, pt as i32)).or_insert(0) += 1;
+            }
+        }
+    }
+    let denom = (measures.max(1) as u64 * seeds.max(1)) as f64;
+    counts
+        .into_iter()
+        .map(|(k, c)| (k, (c as f64 / denom).min(1.0)))
+        .collect()
+}
+
+/// Seuil de conformité d'un motif (écart de taux toléré).
+const DIFF_TOLERANCE: f64 = 0.10;
+
+/// RAPPORT DIFFÉRENTIEL : compare le profil appris à ce que le moteur génère
+/// aujourd'hui (référence en dur) et renvoie {JSON structuré, texte lisible}.
+pub fn build_report(profile: &LearnedProfile) -> serde_json::Value {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "Rapport d'apprentissage — {} fichier(s) analysé(s), {} écarté(s)\n",
+        profile.files_analyzed,
+        profile.files_skipped.len()
+    ));
+    text.push_str(&format!("Empreinte du corpus : {}\n", profile.corpus_hash));
+    for s in &profile.files_skipped {
+        text.push_str(&format!("  · écarté : {} ({})\n", s.file, s.reason));
+    }
+
+    let mut styles_json: Vec<serde_json::Value> = Vec::new();
+
+    for (key, st) in &profile.styles {
+        text.push_str(&format!(
+            "\n═══ {key} — {} fichier(s), {} mesure(s) ═══\n",
+            st.files, st.measures
+        ));
+        let ref_hits = reference_hits(&st.pattern, &st.groove, 96, 8);
+        let has_ref = !ref_hits.is_empty();
+        if !has_ref {
+            text.push_str("  (aucune référence moteur pour ce style)\n");
+        }
+        let mut chans_json: Vec<serde_json::Value> = Vec::new();
+
+        for (c, m) in &st.channels {
+            let cnum: u8 = c.parse().unwrap_or(255);
+            let label = if cnum == 9 { "Batterie" } else { "Percussions" };
+            text.push_str(&format!(
+                "  • canal {c} ({label}) — {} notes ({} manuelles / {} auto), {} mesure(s) terrain\n",
+                m.total_notes, m.manual_notes, m.auto_notes, m.measures_terrain
+            ));
+
+            // référence indexée par (note, subdivision) pour CE canal
+            let mut ref_by_key: BTreeMap<(u8, i32), f64> = BTreeMap::new();
+            for ((rc, rn, ri), r) in &ref_hits {
+                if *rc == cnum {
+                    ref_by_key.insert((*rn, *ri), *r);
+                }
+            }
+
+            let sub = grid_sub(&st.groove);
+            let mut motifs: Vec<serde_json::Value> = Vec::new();
+            let mut ok_count = 0usize;
+            let mut cmp_count = 0usize;
+            let mut seen_ref: std::collections::BTreeSet<(u8, i32)> = std::collections::BTreeSet::new();
+
+            for h in &m.hits {
+                let learned = if m.measures_terrain > 0 { h.rate_manual } else { h.rate };
+                let idx = (h.pos * sub).round() as i32;
+                let r = ref_by_key.get(&(h.note, idx)).copied();
+                if r.is_some() {
+                    seen_ref.insert((h.note, idx));
+                }
+                let (delta, verdict) = match r {
+                    Some(rv) => {
+                        let d = learned - rv;
+                        cmp_count += 1;
+                        let v = if d.abs() <= DIFF_TOLERANCE {
+                            ok_count += 1;
+                            "conforme"
+                        } else if d > 0.0 {
+                            "corpus + dense"
+                        } else {
+                            "corpus - dense"
+                        };
+                        (Some(d), v.to_string())
+                    }
+                    None => (
+                        None,
+                        if has_ref { "hors reference".to_string() } else { "sans reference".to_string() },
+                    ),
+                };
+                motifs.push(serde_json::json!({
+                    "note": h.note,
+                    "name": gm_drum_name(h.note),
+                    "pos": h.pos,
+                    "posLabel": pos_label(h.pos, &st.groove),
+                    "learned": (learned * 100.0).round() / 100.0,
+                    "ref": r.map(|v| (v * 100.0).round() / 100.0),
+                    "delta": delta.map(|v| (v * 100.0).round() / 100.0),
+                    "verdict": verdict,
+                    "vel": h.vel,
+                    "manual": h.manual,
+                    "auto": h.auto,
+                }));
+            }
+
+            // motifs du moteur ABSENTS du corpus (à ajouter ?)
+            let mut missing: Vec<serde_json::Value> = Vec::new();
+            for ((rn, ri), rv) in &ref_by_key {
+                if *rv >= 0.15 && !seen_ref.contains(&(*rn, *ri)) {
+                    missing.push(serde_json::json!({
+                        "note": rn,
+                        "name": gm_drum_name(*rn),
+                        "pos": *ri as f64 / sub,
+                        "posLabel": pos_label(*ri as f64 / sub, &st.groove),
+                        "ref": (*rv * 100.0).round() / 100.0,
+                    }));
+                }
+            }
+            missing.sort_by(|a, b| {
+                b["ref"]
+                    .as_f64()
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a["ref"].as_f64().unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            // texte : les motifs les plus présents d'abord
+            let mut lines: Vec<(f64, String)> = Vec::new();
+            for mt in &motifs {
+                let learned = mt["learned"].as_f64().unwrap_or(0.0);
+                let ver = mt["verdict"].as_str().unwrap_or("");
+                let ref_s = match mt["ref"].as_f64() {
+                    Some(r) => format!("réf {:.0}%", r * 100.0),
+                    None => "réf n/a".to_string(),
+                };
+                let mark = match ver {
+                    "conforme" => "✅",
+                    "corpus + dense" => "🔺",
+                    "corpus - dense" => "🔻",
+                    _ => "  ",
+                };
+                lines.push((
+                    learned,
+                    format!(
+                        "    {mark} {:<18} {:<9} corpus {:>3.0}%  {:<9}  {}\n",
+                        mt["name"].as_str().unwrap_or(""),
+                        mt["posLabel"].as_str().unwrap_or(""),
+                        learned * 100.0,
+                        ref_s,
+                        ver
+                    ),
+                ));
+            }
+            lines.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            for (_, l) in lines {
+                text.push_str(&l);
+            }
+            if !missing.is_empty() {
+                text.push_str("    ⟳ présents dans le moteur, absents du corpus :\n");
+                for mi in &missing {
+                    text.push_str(&format!(
+                        "        {} {} (réf {:.0}%)\n",
+                        mi["name"].as_str().unwrap_or(""),
+                        mi["posLabel"].as_str().unwrap_or(""),
+                        mi["ref"].as_f64().unwrap_or(0.0) * 100.0
+                    ));
+                }
+            }
+
+            let conformity = if cmp_count > 0 {
+                Some((ok_count as f64 / cmp_count as f64 * 100.0).round() / 100.0)
+            } else {
+                None
+            };
+            chans_json.push(serde_json::json!({
+                "channel": c,
+                "label": label,
+                "motifs": motifs,
+                "missing": missing,
+                "conformity": conformity,
+            }));
+        }
+
+        styles_json.push(serde_json::json!({
+            "key": key,
+            "pattern": st.pattern,
+            "groove": st.groove,
+            "files": st.files,
+            "measures": st.measures,
+            "referenceAvailable": has_ref,
+            "channels": chans_json,
+        }));
+    }
+
+    if profile.styles.is_empty() {
+        text.push_str("\n(aucun style appris : corpus vide)\n");
+    }
+
+    serde_json::json!({
+        "ok": true,
+        "version": profile.version,
+        "corpusHash": profile.corpus_hash,
+        "generatedAt": profile.generated_at,
+        "filesAnalyzed": profile.files_analyzed,
+        "filesSkipped": profile.files_skipped,
+        "styles": styles_json,
+        "text": text,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +1132,92 @@ mod tests {
         let partial: RulesFile = serde_json::from_str("{\"enabled\": true}").unwrap();
         assert!(partial.enabled);
         assert_eq!(partial.version, 0, "champ absent → défaut (0) avant normalisation");
+    }
+
+    #[test]
+    fn noms_de_percussions_gm() {
+        assert_eq!(gm_drum_name(36), "Grosse caisse");
+        assert_eq!(gm_drum_name(42), "Charley fermé");
+        assert_eq!(gm_drum_name(37), "Rimshot");
+        assert_eq!(gm_drum_name(200), "Perc. 200");
+    }
+
+    #[test]
+    fn libelles_de_position() {
+        assert_eq!(pos_label(0.0, "ternaire"), "T1");
+        assert_eq!(pos_label(2.0, "ternaire"), "T3");
+        assert_eq!(pos_label(1.0 / 3.0, "ternaire"), "T1 +1/3");
+        assert_eq!(pos_label(2.0 / 3.0, "ternaire"), "T1 +2/3");
+        assert_eq!(pos_label(2.5, "binaire"), "T3 +1/2");
+    }
+
+    #[test]
+    fn reference_moteur_contient_le_drop_reggae() {
+        // Le « drop » one-drop (kick 36 + rim 37) tombe au temps 3 de chaque
+        // mesure en reggae → positions pt = 4 en binaire (sub = 2).
+        let refh = reference_hits("reggae", "binaire", 96, 4);
+        assert!(!refh.is_empty(), "référence non vide pour reggae binaire");
+        let kick = refh.get(&(9, 36, 4)).copied().unwrap_or(0.0);
+        let rim = refh.get(&(9, 37, 4)).copied().unwrap_or(0.0);
+        assert!(kick > 0.8, "kick du drop très fréquent (obtenu {kick})");
+        assert!(rim > 0.8, "rim du drop très fréquent (obtenu {rim})");
+        // Un style sans générateur de motif → référence vide.
+        assert!(reference_hits("rock", "ternaire", 96, 4).is_empty());
+        assert!(reference_hits("bossa", "binaire", 96, 4).is_empty());
+    }
+
+    #[test]
+    fn rapport_sur_profil_vide_est_inerte() {
+        let prof = LearnedProfile { version: PROFILE_VERSION, ..Default::default() };
+        let rep = build_report(&prof);
+        assert_eq!(rep["ok"], serde_json::json!(true));
+        assert!(rep["styles"].as_array().unwrap().is_empty());
+        assert!(rep["text"].as_str().unwrap().contains("corpus vide"));
+    }
+
+    #[test]
+    fn rapport_compare_corpus_et_reference() {
+        // profil synthétique : un kick au drop (taux 1.0) → conforme à la réf
+        let mut prof = LearnedProfile { version: PROFILE_VERSION, ..Default::default() };
+        let mut model = StyleModel {
+            pattern: "reggae".into(),
+            groove: "binaire".into(),
+            beats_per_measure: 4.0,
+            files: 1,
+            measures: 10,
+            ..Default::default()
+        };
+        model.channels.insert(
+            "9".into(),
+            ChannelModel {
+                total_notes: 10,
+                manual_notes: 10,
+                auto_notes: 0,
+                measures: 10,
+                measures_terrain: 10,
+                hits: vec![HitStat {
+                    note: 36,
+                    pos: 2.0,
+                    count: 10,
+                    manual: 10,
+                    auto: 0,
+                    rate: 1.0,
+                    rate_manual: 1.0,
+                    vel: 100,
+                    dur: 0.5,
+                }],
+            },
+        );
+        prof.styles.insert("reggae|binaire".into(), model);
+
+        let rep = build_report(&prof);
+        let st = &rep["styles"][0];
+        assert_eq!(st["referenceAvailable"], serde_json::json!(true));
+        let motif = &st["channels"][0]["motifs"][0];
+        assert_eq!(motif["name"], serde_json::json!("Grosse caisse"));
+        assert_eq!(motif["posLabel"], serde_json::json!("T3"));
+        assert_eq!(motif["verdict"], serde_json::json!("conforme"));
+        assert!(rep["text"].as_str().unwrap().contains("Grosse caisse"));
     }
 
     #[test]

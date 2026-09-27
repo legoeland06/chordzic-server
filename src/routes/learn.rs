@@ -42,7 +42,7 @@ fn relearn(state: &AppState) -> Value {
     let mut rules = state.rules.lock().unwrap();
     rules.version = learn::PROFILE_VERSION;
     rules.profile = profile;
-    let report = rules_report(&rules);
+    let report = rules_summary(&rules);
     match learn::save_rules(&rules) {
         Ok(()) => report,
         Err(e) => {
@@ -56,7 +56,7 @@ fn relearn(state: &AppState) -> Value {
 }
 
 /// Résumé du profil (sans les motifs, trop volumineux pour un listing).
-fn rules_report(rules: &RulesFile) -> Value {
+fn rules_summary(rules: &RulesFile) -> Value {
     let styles: Vec<Value> = rules
         .profile
         .styles
@@ -170,6 +170,14 @@ pub(crate) async fn run_learn(State(state): State<AppState>) -> impl IntoRespons
 pub(crate) async fn get_rules(State(state): State<AppState>) -> impl IntoResponse {
     let rules = state.rules.lock().unwrap().clone();
     (StatusCode::OK, Json(json!({ "ok": true, "rules": rules })))
+}
+
+// ─── GET /rules-report ───────────────────────────────────────────────
+/// RAPPORT DIFFÉRENTIEL : profil appris vs ce que le moteur génère aujourd'hui
+/// (référence en dur), avec un texte lisible prêt à afficher.
+pub(crate) async fn rules_report(State(state): State<AppState>) -> impl IntoResponse {
+    let profile = state.rules.lock().unwrap().profile.clone();
+    (StatusCode::OK, Json(learn::build_report(&profile)))
 }
 
 // ─── POST /rules-enabled ─────────────────────────────────────────────────

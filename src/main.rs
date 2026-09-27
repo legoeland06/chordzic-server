@@ -80,7 +80,8 @@ use routes::live::{
 };
 use routes::misc::{get_reggae_vars, tts};
 use routes::learn::{
-    add_corpus, clear_rules, delete_corpus, get_rules, list_corpus, run_learn, set_rules_enabled,
+    add_corpus, clear_rules, delete_corpus, get_rules, list_corpus, rules_report, run_learn,
+    set_rules_enabled,
 };
 #[cfg(not(feature = "standalone"))]
 use routes::misc::idx;
@@ -756,6 +757,7 @@ fn build_app(state: AppState) -> Router {
         .route("/corpus/:name", delete(delete_corpus))
         .route("/learn", post(run_learn))
         .route("/rules", get(get_rules).delete(clear_rules))
+        .route("/rules-report", get(rules_report))
         .route("/rules-enabled", post(set_rules_enabled))
         .route("/navig-click-start", post(navig_click_start))
         .route("/navig-click-stop", post(navig_click_stop))
