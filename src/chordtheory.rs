@@ -323,6 +323,8 @@ fn chord_pc(tok: &str) -> Option<i32> {
 
 /// Accord actif à une position (en temps) — le dernier dont le début précède
 /// la position. `None` si la position est avant le premier accord.
+/// (Conservé pour les tests/usage direct.)
+#[allow(dead_code)]
 pub fn chord_at<'a>(chords: &'a [GrilleChord], beat: f64) -> Option<&'a GrilleChord> {
     let mut found: Option<&GrilleChord> = None;
     for c in chords {

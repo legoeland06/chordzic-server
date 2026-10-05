@@ -40,6 +40,21 @@ const MIN_RATE_KEPT: f64 = 0.02;
 /// Garde-fou : nombre maximal de motifs conservés par canal (les plus denses).
 const MAX_HITS_PER_CHANNEL: usize = 200;
 
+// ── SEUILS DE CONFIANCE (05/10/2026) ────────────────────────────────────
+// Un modèle appris ne remplace le moteur que s'il est ÉTAYÉ par assez de
+// données ET montre une figure DOMINANTE. Appris le 05/10 : sans ces gardes,
+// activer le corpus (12 morceaux, sections fragmentées, instrumentation
+// hétérogène) produisait un résultat inécoutable — sections de 1-2 mesures
+// remplaçant le groove par un mur de coups (taux 100 %), et pistes mélodiques
+// aux degrés quasi aléatoires (taux 3-7 %) et au registre effondré.
+/// Mesures minimales d'une SECTION pour qu'elle prime sur le modèle global.
+const MIN_SECTION_MEASURES: u32 = 12;
+/// Mesures « terrain » minimales pour qu'un canal mélodique soit remplacé.
+const MIN_MELODIC_MEASURES: u32 = 32;
+/// Taux EFFECTIF minimal du motif dominant pour juger une piste mélodique
+/// « cohérente » (sous ce seuil = pas de figure nette → on garde le moteur).
+const MIN_MELODIC_RATE: f64 = 0.25;
+
 // ─────────────────────────────────────────────────────────────────────────
 // CHEMINS
 // ─────────────────────────────────────────────────────────────────────────
@@ -388,6 +403,12 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
         .map(crate::chordtheory::parse_grille_sections)
         .unwrap_or_default();
 
+    // TONALITÉ de la partie observée (règle Eric 05/10/2026) : les degrés
+    // mélodiques sont exprimés RELATIFS À LA TONALITÉ de la partie, pas au seul
+    // accord local — les notes manuelles font foi, transposées en degrés de la
+    // tonalité. `None` = pas d'harmonie → pas d'apprentissage mélodique.
+    let file_tonic = grille_tonic_ref(&chords);
+
     // 2) borne haute (startTime + duration) pour le dénominateur (mesures)
     let mut beats_total = 0.0f64;
     for (_, arr) in &present {
@@ -430,7 +451,7 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
             continue;
         }
         let chan = acc.channels.entry(*c).or_default();
-        let manual = accumulate_notes(chan, arr, &chords, is_perc, beats, sub, None);
+        let manual = accumulate_notes(chan, arr, file_tonic.unwrap_or(48), is_perc, beats, sub, None);
         // mesures « terrain » : le document ne les compte que si AU MOINS une
         // note manuelle existe sur ce canal (les notes manuelles = vérité).
         if manual > 0 {
@@ -452,6 +473,14 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
             let sd = acc.sections.entry(span.name.clone()).or_default();
             sd.measures += sec_measures;
             seen.insert(span.name.clone(), ());
+            // Tonalité DE LA SECTION (partie observée) — repli sur celle du
+            // fichier si la section porte trop peu d'accords.
+            let sec_chords: Vec<crate::chordtheory::GrilleChord> = chords
+                .iter()
+                .filter(|c| c.start + 1e-9 >= span.start && c.start < span.end - 1e-9)
+                .cloned()
+                .collect();
+            let sec_tonic = grille_tonic_ref(&sec_chords).or(file_tonic).unwrap_or(48);
             for (c, arr) in &present {
                 let is_perc = perc.contains(c);
                 if !is_perc && chords.is_empty() {
@@ -459,7 +488,7 @@ fn analyze_doc(doc: &serde_json::Value, acc: &mut StyleAcc) -> Result<(), String
                 }
                 let chan = sd.channels.entry(*c).or_default();
                 let manual = accumulate_notes(
-                    chan, arr, &chords, is_perc, beats, sub, Some((span.start, span.end)),
+                    chan, arr, sec_tonic, is_perc, beats, sub, Some((span.start, span.end)),
                 );
                 if manual > 0 {
                     chan.measures_terrain += sec_measures;
@@ -516,13 +545,15 @@ fn accumulate_note(
 }
 
 /// Accumule TOUTES les notes d'un tableau dans un accumulateur de canal ;
-/// `span` restreint à une plage (section) si fourni. Renvoie le nombre de
-/// notes MANUELLES comptées (vérité terrain).
+/// `span` restreint à une plage (section) si fourni. `tonic_ref` = fondamentale
+/// de référence de la TONALITÉ de la partie (`48 + pc`) : les pistes mélodiques
+/// sont apprises en DEGRÉS RELATIFS À LA TONALITÉ (transposables). Renvoie le
+/// nombre de notes MANUELLES comptées (vérité terrain).
 #[allow(clippy::too_many_arguments)]
 fn accumulate_notes(
     chan: &mut ChanAcc,
     arr: &[serde_json::Value],
-    chords: &[crate::chordtheory::GrilleChord],
+    tonic_ref: i32,
     is_perc: bool,
     beats: f64,
     sub: f64,
@@ -546,21 +577,24 @@ fn accumulate_notes(
         let pos_in_measure = st.rem_euclid(beats);
         let idx = (pos_in_measure * sub).round() as i32;
 
-        let deg = if is_perc {
-            None // percussion : hauteur ABSOLUE
-        } else {
-            // mélodique : DEGRÉ relatif à l'accord actif (transposable)
-            match crate::chordtheory::chord_at(chords, st) {
-                Some(ac) => Some(note as i16 - ac.root as i16),
-                None => continue,
-            }
-        };
+        // mélodique : DEGRÉ relatif à la TONALITÉ de la partie (transposable)
+        let deg = if is_perc { None } else { Some(note as i16 - tonic_ref as i16) };
         accumulate_note(chan, is_perc, note, idx, vel, dur, is_auto, deg);
         if !is_auto {
             manual += 1;
         }
     }
     manual
+}
+
+/// Fondamentale de référence (`48 + pc`, octave 3) de la TONALITÉ d'une liste
+/// d'accords, via la détection de tonalité du moteur (walking).
+fn grille_tonic_ref(chords: &[crate::chordtheory::GrilleChord]) -> Option<i32> {
+    if chords.is_empty() {
+        return None;
+    }
+    let arrays: Vec<Vec<u8>> = chords.iter().map(|c| c.notes.clone()).collect();
+    crate::walking::detect_key_tonality(&arrays).map(|(tonic, _)| 48 + tonic as i32)
 }
 
 /// Convertit un accumulateur de canal en `ChannelModel` sérialisable.
@@ -1450,17 +1484,20 @@ pub fn hits_from_model(
 }
 
 /// Modèle de canal pour une mesure : celui de la SECTION courante s'il existe
-/// (et porte des motifs), sinon le modèle GLOBAL du style.
+/// (assez de données + motifs), sinon le modèle GLOBAL du style.
 fn pick_channel<'a>(
     model: &'a StyleModel,
     section: Option<&str>,
     channel: u8,
 ) -> Option<&'a ChannelModel> {
     if let Some(sec) = section {
+        // Section trop MAIGRE (1-2 mesures) → ne prime pas sur le global.
         if let Some(sm) = model.sections.get(sec) {
-            if let Some(cm) = sm.channels.get(&channel.to_string()) {
-                if !cm.hits.is_empty() {
-                    return Some(cm);
+            if sm.measures >= MIN_SECTION_MEASURES {
+                if let Some(cm) = sm.channels.get(&channel.to_string()) {
+                    if !cm.hits.is_empty() {
+                        return Some(cm);
+                    }
                 }
             }
         }
@@ -1468,8 +1505,27 @@ fn pick_channel<'a>(
     model.channels.get(&channel.to_string())
 }
 
+/// Un modèle mélodique est-il « cohérent » (assez de données + figure nette) ?
+/// Sinon le moteur garde sa propre ligne (walking, comping…).
+fn melodic_confident(cm: &ChannelModel) -> bool {
+    if cm.degrees.len() < 2 {
+        return false;
+    }
+    if cm.measures_terrain < MIN_MELODIC_MEASURES {
+        return false;
+    }
+    // Figure DOMINANTE exigée : le meilleur motif doit être franc.
+    let top = cm
+        .degrees
+        .iter()
+        .map(|d| d.rate.max(d.rate_manual))
+        .fold(0.0f64, f64::max);
+    top >= MIN_MELODIC_RATE
+}
+
 /// Modèle MÉLODIQUE (degrés) de canal pour une mesure : section courante si
-/// elle porte des degrés, sinon modèle global.
+/// elle est étayée ET cohérente, sinon modèle global (s'il est cohérent).
+/// `None` = aucune donnée crivable → le moteur garde sa piste.
 fn pick_channel_melodic<'a>(
     model: &'a StyleModel,
     section: Option<&str>,
@@ -1477,14 +1533,16 @@ fn pick_channel_melodic<'a>(
 ) -> Option<&'a ChannelModel> {
     if let Some(sec) = section {
         if let Some(sm) = model.sections.get(sec) {
-            if let Some(cm) = sm.channels.get(&channel.to_string()) {
-                if !cm.degrees.is_empty() {
-                    return Some(cm);
+            if sm.measures >= MIN_SECTION_MEASURES {
+                if let Some(cm) = sm.channels.get(&channel.to_string()) {
+                    if !cm.degrees.is_empty() && melodic_confident(cm) {
+                        return Some(cm);
+                    }
                 }
             }
         }
     }
-    model.channels.get(&channel.to_string())
+    model.channels.get(&channel.to_string()).filter(|cm| melodic_confident(cm))
 }
 
 /// Coups depuis le PROFIL ACTIF (lecture de l'état global) — appelé par le
@@ -1526,6 +1584,48 @@ fn effective_rate_d(d: &DegreeStat, cm: &ChannelModel, manual_weight: u32) -> f6
     effective_rate(&h, cm, manual_weight)
 }
 
+/// Masque de gamme (tonalité) — majeur / mineur naturel.
+fn scale_mask(tonic: u8, minor: bool) -> [bool; 12] {
+    let steps: [i32; 7] = if minor {
+        [0, 2, 3, 5, 7, 8, 10]
+    } else {
+        [0, 2, 4, 5, 7, 9, 11]
+    };
+    let mut m = [false; 12];
+    for s in steps {
+        m[((tonic as i32 + s).rem_euclid(12)) as usize] = true;
+    }
+    m
+}
+
+/// Rejoue une hauteur issue du profil : registre REPLIÉ autour de la tonique
+/// (2 octaves) puis accroché à la GAMME de la tonalité (note de gamme la plus
+/// proche), bornée à [28, 96]. Évite les registres effondrés et les notes
+/// hors-gamme du profil brut.
+fn snap_to_scale(target: i32, center: i32, scale: &[bool; 12]) -> u8 {
+    let mut p = target;
+    let lo = center - 12;
+    let hi = center + 11;
+    while p < lo {
+        p += 12;
+    }
+    while p > hi {
+        p -= 12;
+    }
+    let mut best = p;
+    let mut best_d = i32::MAX;
+    for cand in (p - 6)..=(p + 6) {
+        if scale[(cand.rem_euclid(12)) as usize] {
+            let dd = (cand - p).abs();
+            if dd < best_d {
+                best_d = dd;
+                best = cand;
+            }
+        }
+    }
+    best.clamp(28, 96) as u8
+}
+
 /// Une note MÉLODIQUE produite depuis le profil appris.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MelodicNote {
@@ -1555,18 +1655,22 @@ pub fn melodic_profile_notes(
     let active = active()?;
     let model = active.model(pattern, groove)?;
     let sub = grid_sub(&model.groove);
-    // Canaux mélodiques couverts par le profil (modèle GLOBAL ou d'une SECTION).
+    // Canaux mélodiques couverts par le profil (modèle GLOBAL ou d'une SECTION)
+    // — uniquement ceux jugés CONFIABLES (assez de données + figure nette).
     let mut covered_set: std::collections::BTreeSet<u8> = std::collections::BTreeSet::new();
     for (k, c) in model.channels.iter() {
-        if c.melodic && !c.degrees.is_empty() {
+        if c.melodic && melodic_confident(c) {
             if let Ok(ch) = k.parse::<u8>() {
                 covered_set.insert(ch);
             }
         }
     }
     for sm in model.sections.values() {
+        if sm.measures < MIN_SECTION_MEASURES {
+            continue;
+        }
         for (k, c) in sm.channels.iter() {
-            if c.melodic && !c.degrees.is_empty() {
+            if c.melodic && melodic_confident(c) {
                 if let Ok(ch) = k.parse::<u8>() {
                     covered_set.insert(ch);
                 }
@@ -1577,6 +1681,11 @@ pub fn melodic_profile_notes(
     if covered.is_empty() || bpb <= 0.0 {
         return None;
     }
+    // TONALITÉ de la partie CIBLE (règle Eric) : les degrés appris sont relatifs
+    // à la tonalité, on les rejoue sur CETTE tonalité (tonique en octave 3).
+    let (tonic, minor) = crate::walking::detect_key_tonality(notes_arrays).unwrap_or((0, false));
+    let tonic_ref = 48 + tonic as i32;
+    let scale = scale_mask(tonic, minor);
     let mut out: Vec<MelodicNote> = Vec::new();
     let mut abs = 0.0f64;
     for (i, notes) in notes_arrays.iter().enumerate() {
@@ -1585,9 +1694,6 @@ pub fn melodic_profile_notes(
             abs += bc;
             continue;
         }
-        // fondamentale de référence (octave 48..59)
-        let low = *notes.iter().min().unwrap_or(&48) as i32;
-        let root = 48 + low.rem_euclid(12);
         let n_mes = ((bc / bpb).ceil() as u32).max(1);
         for m in 0..n_mes {
             let mes_abs = (abs / bpb).floor() as u32 + m;
@@ -1607,7 +1713,9 @@ pub fn melodic_profile_notes(
                     }
                     let idx = (d.pos * sub).round() as i32;
                     if t >= 1.0 || h01i(seed, host_seed, mes_abs, d.degree as i32, idx) < t {
-                        let pitch = (root + d.degree as i32).clamp(0, 127) as u8;
+                        // Degré (relatif à la tonalité) replacé sur la tonique
+                        // cible, registre borné, accroché à la GAMME.
+                        let pitch = snap_to_scale(tonic_ref + d.degree as i32, tonic_ref, &scale);
                         out.push(MelodicNote {
                             channel: *c,
                             start: base + d.pos,
@@ -1967,10 +2075,19 @@ mod tests {
             "2".into(),
             ChannelModel {
                 melodic: true,
-                degrees: vec![DegreeStat {
-                    degree: -12, pos: 0.0, count: 10, manual: 0, auto: 10,
-                    rate: 1.0, rate_manual: 0.0, vel: 100, dur: 1.0,
-                }],
+                measures_terrain: 100,
+                degrees: vec![
+                    DegreeStat {
+                        degree: -12, pos: 0.0, count: 10, manual: 0, auto: 10,
+                        rate: 1.0, rate_manual: 0.0, vel: 100, dur: 1.0,
+                    },
+                    // Second degré inerte (rate 0) : rend le modèle « confiant »
+                    // (≥ 2 degrés) sans ajouter de note.
+                    DegreeStat {
+                        degree: 7, pos: 0.0, count: 0, manual: 0, auto: 0,
+                        rate: 0.0, rate_manual: 0.0, vel: 100, dur: 1.0,
+                    },
+                ],
                 ..Default::default()
             },
         );
@@ -2146,7 +2263,7 @@ mod tests {
             },
         );
         // SECTION « Intro » : rimshot au temps 3 (taux 1)
-        let mut sm = SectionModel { name: "Intro".into(), measures: 10, files: 1, ..Default::default() };
+        let mut sm = SectionModel { name: "Intro".into(), measures: 20, files: 1, ..Default::default() };
         sm.channels.insert(
             "9".into(),
             ChannelModel {
