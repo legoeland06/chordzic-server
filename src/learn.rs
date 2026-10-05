@@ -32,7 +32,7 @@ use std::time::UNIX_EPOCH;
 pub const RULES_FILE: &str = ".rules.json";
 
 /// Version du format de profil (à incrémenter en cas de changement de schéma).
-pub const PROFILE_VERSION: u32 = 1;
+pub const PROFILE_VERSION: u32 = 2;
 
 /// Garde-fou : au-delà de ce seuil, un motif (note, position) est considéré
 /// comme du BRUIT et écarté du profil (taux < 2 % d'une mesure).
@@ -63,9 +63,9 @@ const MIN_MELODIC_RATE: f64 = 0.25;
 const INFLUENCE_MAX: f64 = 0.85;
 /// Mesures du (pattern|groove) à partir desquelles l'influence est MAXIMALE.
 const INFLUENCE_FULL_MEASURES: f64 = 6000.0;
-/// Influence d'un style/section selon ses mesures observées.
-fn influence_of(measures: u32) -> f64 {
-    let x = (measures as f64 / INFLUENCE_FULL_MEASURES).clamp(0.0, 1.0);
+/// Influence d'un style/section selon ses mesures observées (mode AUTOMATIQUE).
+fn auto_influence(measures: u32, full: f64) -> f64 {
+    let x = (measures as f64 / full.max(1.0)).clamp(0.0, 1.0);
     // Racine carrée : l'influence monte vite au début puis sature doucement.
     x.sqrt() * INFLUENCE_MAX
 }
@@ -224,7 +224,20 @@ pub struct RulesFile {
     /// `<= 100` = aucune pondération (le moteur suit la distribution observée
     /// globale). `300` = une note manuelle pèse comme trois notes auto.
     pub manual_weight: u32,
+    /// INFLUENCE MANUELLE du profil sur le moteur, en pourcents (0..=100).
+    /// `None` = AUTOMATIQUE : influence graduée selon la taille du corpus
+    /// (`influence_full_measures`). Règle Eric 05/10/2026.
+    pub influence: Option<u32>,
+    /// Seuil de SATURATION (mesures du style) de l'influence automatique :
+    /// au-delà, l'influence atteint son maximum.
+    #[serde(default = "default_influence_full")]
+    pub influence_full_measures: u32,
     pub profile: LearnedProfile,
+}
+
+/// Seuil de saturation par défaut de l'influence automatique (mesures).
+fn default_influence_full() -> u32 {
+    6000
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1385,6 +1398,10 @@ static ACTIVE: RwLock<Option<Arc<ActiveRules>>> = RwLock::new(None);
 pub struct ActiveRules {
     by_style: HashMap<String, Arc<StyleModel>>,
     manual_weight: u32,
+    /// Influence MANUELLE (0..=100 %) ; `None` = automatique (données).
+    manual_influence: Option<u32>,
+    /// Seuil de saturation (mesures) du mode automatique.
+    influence_full: u32,
 }
 
 impl ActiveRules {
@@ -1392,17 +1409,42 @@ impl ActiveRules {
     pub fn model(&self, pattern: &str, groove: &str) -> Option<Arc<StyleModel>> {
         self.by_style.get(&style_key(pattern, groove)).cloned()
     }
+
+    /// Influence EFFECTIVE (0..1) : manuelle si réglée, sinon graduée par le
+    /// nombre de mesures observées (0 si aucune donnée).
+    pub fn influence_of(&self, measures: u32) -> f64 {
+        match self.manual_influence {
+            Some(p) => (p as f64 / 100.0).clamp(0.0, 1.0),
+            None => {
+                if measures == 0 {
+                    0.0
+                } else {
+                    let full = if self.influence_full == 0 {
+                        INFLUENCE_FULL_MEASURES
+                    } else {
+                        self.influence_full as f64
+                    };
+                    auto_influence(measures, full)
+                }
+            }
+        }
+    }
 }
 
 /// Installe (ou retire) le profil actif du moteur. Appelé par le serveur au
 /// démarrage et à chaque changement (apprentissage, activation, effacement).
-pub fn set_active(profile: Option<LearnedProfile>, manual_weight: u32) {
+pub fn set_active(
+    profile: Option<LearnedProfile>,
+    manual_weight: u32,
+    manual_influence: Option<u32>,
+    influence_full: u32,
+) {
     let val = profile.map(|p| {
         let mut by_style = HashMap::new();
         for (k, m) in &p.styles {
             by_style.insert(k.clone(), Arc::new(m.clone()));
         }
-        Arc::new(ActiveRules { by_style, manual_weight })
+        Arc::new(ActiveRules { by_style, manual_weight, manual_influence, influence_full })
     });
     if let Ok(mut g) = ACTIVE.write() {
         *g = val;
@@ -1588,7 +1630,7 @@ pub fn influence_hits(
     let Some((cm, measures)) = pick_channel(&model, section, channel) else {
         return engine.to_vec();
     };
-    let infl = influence_of(measures);
+    let infl = active.influence_of(measures);
     if infl <= 0.0 {
         return engine.to_vec();
     }
@@ -1788,7 +1830,7 @@ pub fn melodic_profile_notes(
                 }
                 // INFLUENCE graduée : le profil n'ajoute des notes qu'à hauteur
                 // de son influence (qui grandit avec les données).
-                let infl = influence_of(measures);
+                let infl = active.influence_of(measures);
                 if infl <= 0.0 {
                     continue;
                 }
@@ -2110,14 +2152,14 @@ mod tests {
         let mut p = LearnedProfile::default();
         p.styles.insert("testxyz|binaire".into(), m);
 
-        set_active(Some(p), 100);
+        set_active(Some(p), 100, None, 6000);
         let h = learned_hits("testxyz", "binaire", 9, None, 1, 2, 0).expect("profil actif");
         assert_eq!(h.len(), 1);
         assert_eq!(h[0].1, 36);
         // style non appris → None (le moteur garde ses règles en dur)
         assert!(learned_hits("reggae", "binaire", 9, None, 1, 2, 0).is_none());
 
-        set_active(None, 100);
+        set_active(None, 100, None, 6000);
         assert!(learned_hits("testxyz", "binaire", 9, None, 1, 2, 0).is_none());
     }
 
@@ -2180,7 +2222,7 @@ mod tests {
         );
         let mut p = LearnedProfile::default();
         p.styles.insert("testxyz|binaire".into(), m);
-        set_active(Some(p), 100);
+        set_active(Some(p), 100, None, 6000);
 
         let notes_arrays = vec![vec![60u8, 63, 67]]; // C4 Eb4 G4 → grave 60 → réf 48
         let beats = vec![4.0];
@@ -2191,7 +2233,7 @@ mod tests {
         assert_eq!(res[0].pitch, 36, "fondamentale 48 + degré −12");
         assert_eq!(res[0].start, 0.0);
 
-        set_active(None, 100);
+        set_active(None, 100, None, 6000);
         assert!(melodic_profile_notes("testxyz", "binaire", &notes_arrays, &beats, 4.0, &[], 1, 2).is_none());
     }
 
@@ -2361,7 +2403,7 @@ mod tests {
         m.sections.insert("Intro".into(), sm);
         let mut p = LearnedProfile::default();
         p.styles.insert("testsec|binaire".into(), m);
-        set_active(Some(p), 100);
+        set_active(Some(p), 100, None, 6000);
 
         // Hors section → modèle GLOBAL (kick pt 0)
         let g = learned_hits("testsec", "binaire", 9, None, 1, 2, 0).expect("global");
@@ -2374,7 +2416,7 @@ mod tests {
         let u = learned_hits("testsec", "binaire", 9, Some("Refrain"), 1, 2, 0).expect("repli");
         assert!(u.iter().any(|&(_, n, _, _)| n == 36));
 
-        set_active(None, 100);
+        set_active(None, 100, None, 6000);
     }
 
     #[test]
@@ -2423,7 +2465,7 @@ mod tests {
         );
         let mut p = LearnedProfile::default();
         p.styles.insert("testinf|binaire".into(), m);
-        set_active(Some(p), 100);
+        set_active(Some(p), 100, None, 6000);
 
         // Moteur : un kick (36) au T1.
         let engine = vec![(0u8, 36u8, 100u8, 2u8)];
@@ -2441,7 +2483,7 @@ mod tests {
         assert!(kick > 0 && kick < 400, "kick atténué (obtenu {kick}/400)");
         // Le rim du CORPUS (100 %) est AJOUTÉ souvent.
         assert!(rim > 200, "rim ajouté (obtenu {rim}/400)");
-        set_active(None, 100);
+        set_active(None, 100, None, 6000);
         // Sans profil actif → moteur inchangé.
         assert_eq!(influence_hits("testinf", "binaire", 9, None, &engine, 12345, 999, 0), engine);
     }

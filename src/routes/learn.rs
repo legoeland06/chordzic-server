@@ -45,6 +45,8 @@ fn relearn(state: &AppState) -> Value {
     learn::set_active(
         if rules.enabled { Some(rules.profile.clone()) } else { None },
         rules.manual_weight,
+        rules.influence,
+        rules.influence_full_measures,
     );
     let report = rules_summary(&rules);
     match learn::save_rules(&rules) {
@@ -89,6 +91,9 @@ fn rules_summary(rules: &RulesFile) -> Value {
         "saved": true,
         "version": rules.profile.version,
         "enabled": rules.enabled,
+        "manualWeight": rules.manual_weight,
+        "influence": rules.influence,
+        "fullMeasures": rules.influence_full_measures,
         "generatedAt": rules.profile.generated_at,
         "corpusHash": rules.profile.corpus_hash,
         "filesAnalyzed": rules.profile.files_analyzed,
@@ -205,9 +210,55 @@ pub(crate) async fn set_rules_enabled(
     learn::set_active(
         if rules.enabled { Some(rules.profile.clone()) } else { None },
         rules.manual_weight,
+        rules.influence,
+        rules.influence_full_measures,
     );
     let report = match learn::save_rules(&rules) {
         Ok(()) => json!({ "ok": true, "enabled": rules.enabled, "manualWeight": rules.manual_weight }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    };
+    (StatusCode::OK, Json(report))
+}
+
+/// Corps de POST /rules-influence : influence manuelle (%) et/ou seuil de
+/// saturation (mesures). `{"auto": true}` = mode AUTOMATIQUE (gradué par les
+/// données) ; `{"influence": 40}` = fixe. Règle Eric 05/10/2026.
+#[derive(serde::Deserialize)]
+pub(crate) struct InfluenceReq {
+    #[serde(default)]
+    auto: Option<bool>,
+    #[serde(default)]
+    influence: Option<u32>,
+    #[serde(default)]
+    full_measures: Option<u32>,
+}
+
+/// POST /rules-influence — règle l'INFLUENCE du profil sur le moteur.
+pub(crate) async fn set_rules_influence(
+    State(state): State<AppState>,
+    Json(req): Json<InfluenceReq>,
+) -> impl IntoResponse {
+    let mut rules = state.rules.lock().unwrap();
+    match (req.auto, req.influence) {
+        (Some(true), _) => rules.influence = None,
+        (_, Some(p)) => rules.influence = Some(p.min(100)),
+        _ => {}
+    }
+    if let Some(full) = req.full_measures {
+        rules.influence_full_measures = full.min(1_000_000);
+    }
+    learn::set_active(
+        if rules.enabled { Some(rules.profile.clone()) } else { None },
+        rules.manual_weight,
+        rules.influence,
+        rules.influence_full_measures,
+    );
+    let report = match learn::save_rules(&rules) {
+        Ok(()) => json!({
+            "ok": true,
+            "influence": rules.influence,
+            "fullMeasures": rules.influence_full_measures,
+        }),
         Err(e) => json!({ "ok": false, "error": e }),
     };
     (StatusCode::OK, Json(report))
@@ -218,7 +269,7 @@ pub(crate) async fn set_rules_enabled(
 pub(crate) async fn clear_rules(State(state): State<AppState>) -> impl IntoResponse {
     let mut rules = state.rules.lock().unwrap();
     *rules = RulesFile { version: learn::PROFILE_VERSION, ..Default::default() };
-    learn::set_active(None, 100);
+    learn::set_active(None, 100, None, 6000);
     let report = match learn::save_rules(&rules) {
         Ok(()) => json!({ "ok": true, "cleared": true }),
         Err(e) => json!({ "ok": false, "error": e }),

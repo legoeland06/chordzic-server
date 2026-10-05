@@ -82,7 +82,7 @@ use routes::live::{
 use routes::misc::{get_reggae_vars, tts};
 use routes::learn::{
     add_corpus, clear_rules, delete_corpus, get_rules, list_corpus, rules_report, run_learn,
-    set_rules_enabled,
+    set_rules_enabled, set_rules_influence,
 };
 #[cfg(not(feature = "standalone"))]
 use routes::misc::idx;
@@ -760,6 +760,7 @@ fn build_app(state: AppState) -> Router {
         .route("/rules", get(get_rules).delete(clear_rules))
         .route("/rules-report", get(rules_report))
         .route("/rules-enabled", post(set_rules_enabled))
+        .route("/rules-influence", post(set_rules_influence))
         .route("/navig-click-start", post(navig_click_start))
         .route("/navig-click-stop", post(navig_click_stop))
         .route("/navig-play", post(navig_play))
@@ -932,6 +933,8 @@ async fn main() {
         learn::set_active(
             if r.enabled { Some(r.profile.clone()) } else { None },
             r.manual_weight,
+            r.influence,
+            r.influence_full_measures,
         );
     }
     // Compensation de latence MIDI IN (ms) pour l'horodatage Rec :
