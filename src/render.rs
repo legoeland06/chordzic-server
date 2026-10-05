@@ -1725,9 +1725,13 @@ fn notes_percus(
     // SECTION couvrant la mesure (balise) → le profil appris de la section a
     // priorité sur le modèle global.
     let section = section_name_at(&cfg.structure, mes_abs, bpb);
-    // PHASE 3 — profil appris ACTIF pour ce style ? → coups appris.
-    let hits = crate::learn::learned_hits(&cfg.pattern, &cfg.groove, percus_ch, section, seed, host_seed, mes_abs)
-        .unwrap_or_else(|| percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae));
+    // INFLUENCE — le moteur joue, le profil appris le PONDÈRE (jamais de
+    // remplacement) : coups du moteur atténués s'ils sont rares au corpus,
+    // motifs fréquents du corpus ajoutés.
+    let engine = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
+    let hits = crate::learn::influence_hits(
+        &cfg.pattern, &cfg.groove, percus_ch, section, &engine, seed, host_seed, mes_abs,
+    );
     for &(pt, pp, hv, hd) in &hits {
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
         let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
@@ -1832,18 +1836,18 @@ fn notes_drums(
         let mes_abs = (mes_debut / bpb) as u32;
         // SECTION couvrant la mesure (balise) → priorité au profil de section.
         let section = section_name_at(&cfg.structure, mes_abs, bpb);
-        // PHASE 3 — si un profil appris ACTIF couvre ce style, la batterie est
-        // générée depuis les motifs APPRIS (le moteur « suit le corpus ») ;
-        // sinon, pattern historique en dur.
-        let hits: Vec<(u8, u8, u8, u8)> =
-            crate::learn::learned_hits(&cfg.pattern, &cfg.groove, CH_DRUMS, section, seed, host_seed, mes_abs)
-                .unwrap_or_else(|| {
-                    if cfg.pattern == "jazz" {
-                        jazz_hits(seed, host_seed, mes_abs, binaire)
-                    } else {
-                        reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
-                    }
-                });
+        // INFLUENCE — batterie du MOTEUR, pondérée par le profil appris
+        // (jamais remplacée) : les coups rares au corpus s'atténuent, les
+        // motifs fréquents du corpus s'ajoutent — d'autant plus que le corpus
+        // est fourni.
+        let engine: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
+            jazz_hits(seed, host_seed, mes_abs, binaire)
+        } else {
+            reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
+        };
+        let hits = crate::learn::influence_hits(
+            &cfg.pattern, &cfg.groove, CH_DRUMS, section, &engine, seed, host_seed, mes_abs,
+        );
         for &(pt, pp, pv, pd) in &hits {
             let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
             let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
@@ -3117,19 +3121,21 @@ pub fn generate_notes(
     if let Some(mel) = crate::learn::melodic_profile_notes(
         &cfg.pattern, &cfg.groove, notes_arrays, beats, beats_per_bar as f64, &cfg.structure, seed_orig, host_seed,
     ) {
-        // Piste couverte = REMPLACÉE (jamais doublée) : on retire ses notes
-        // classiques, mais uniquement si la piste est ACTIVE et non muette.
-        let covered: std::collections::HashSet<u8> = mel
-            .iter()
-            .filter(|m| cfg.tracks.iter().any(|t| t.channel == m.channel && !t.mute))
-            .map(|m| m.channel)
-            .collect();
-        if !covered.is_empty() {
-            out.retain(|n| !covered.contains(&n.channel));
-            for m in &mel {
-                if covered.contains(&m.channel) {
-                    out.push(CustomNote::note(m.channel, m.start, m.pitch, m.dur, m.vel));
-                }
+        // INFLUENCE ADDITIVE : les notes apprises sont AJOUTÉES (on ne retire
+        // JAMAIS une note du moteur). Uniquement sur les pistes ACTIVES et non
+        // muettes, et sans doublon (même canal, même début ≈, même hauteur).
+        for m in &mel {
+            let active_track = cfg.tracks.iter().any(|t| t.channel == m.channel && !t.mute);
+            if !active_track {
+                continue;
+            }
+            let dup = out.iter().any(|n| {
+                n.channel == m.channel
+                    && n.pitch == m.pitch
+                    && (n.start_time - m.start).abs() < 0.01
+            });
+            if !dup {
+                out.push(CustomNote::note(m.channel, m.start, m.pitch, m.dur, m.vel));
             }
         }
     }

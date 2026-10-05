@@ -55,6 +55,21 @@ const MIN_MELODIC_MEASURES: u32 = 32;
 /// « cohérente » (sous ce seuil = pas de figure nette → on garde le moteur).
 const MIN_MELODIC_RATE: f64 = 0.25;
 
+// ── INFLUENCE (règle Eric 05/10/2026) ───────────────────────────────────
+// Le profil ne REMPLACE plus le moteur : il le PONDÈRE (influence).
+// L'influence grandit avec la quantité de données : plus on fournit de
+// morceaux, plus la pondération du moteur diminue (le profil prend le pas).
+/// Influence MAXIMALE (0..1) atteinte quand le corpus est « plein ».
+const INFLUENCE_MAX: f64 = 0.85;
+/// Mesures du (pattern|groove) à partir desquelles l'influence est MAXIMALE.
+const INFLUENCE_FULL_MEASURES: f64 = 6000.0;
+/// Influence d'un style/section selon ses mesures observées.
+fn influence_of(measures: u32) -> f64 {
+    let x = (measures as f64 / INFLUENCE_FULL_MEASURES).clamp(0.0, 1.0);
+    // Racine carrée : l'influence monte vite au début puis sature doucement.
+    x.sqrt() * INFLUENCE_MAX
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 // CHEMINS
 // ─────────────────────────────────────────────────────────────────────────
@@ -1484,25 +1499,26 @@ pub fn hits_from_model(
 }
 
 /// Modèle de canal pour une mesure : celui de la SECTION courante s'il existe
-/// (assez de données + motifs), sinon le modèle GLOBAL du style.
+/// (assez de données + motifs), sinon le modèle GLOBAL du style. Renvoie aussi
+/// le nombre de MESURES du conteneur (pour graduer l'influence).
 fn pick_channel<'a>(
     model: &'a StyleModel,
     section: Option<&str>,
     channel: u8,
-) -> Option<&'a ChannelModel> {
+) -> Option<(&'a ChannelModel, u32)> {
     if let Some(sec) = section {
         // Section trop MAIGRE (1-2 mesures) → ne prime pas sur le global.
         if let Some(sm) = model.sections.get(sec) {
             if sm.measures >= MIN_SECTION_MEASURES {
                 if let Some(cm) = sm.channels.get(&channel.to_string()) {
                     if !cm.hits.is_empty() {
-                        return Some(cm);
+                        return Some((cm, sm.measures));
                     }
                 }
             }
         }
     }
-    model.channels.get(&channel.to_string())
+    model.channels.get(&channel.to_string()).map(|cm| (cm, model.measures))
 }
 
 /// Un modèle mélodique est-il « cohérent » (assez de données + figure nette) ?
@@ -1525,31 +1541,94 @@ fn melodic_confident(cm: &ChannelModel) -> bool {
 
 /// Modèle MÉLODIQUE (degrés) de canal pour une mesure : section courante si
 /// elle est étayée ET cohérente, sinon modèle global (s'il est cohérent).
-/// `None` = aucune donnée crivable → le moteur garde sa piste.
+/// `None` = aucune donnée criblable → le moteur garde sa piste.
 fn pick_channel_melodic<'a>(
     model: &'a StyleModel,
     section: Option<&str>,
     channel: u8,
-) -> Option<&'a ChannelModel> {
+) -> Option<(&'a ChannelModel, u32)> {
     if let Some(sec) = section {
         if let Some(sm) = model.sections.get(sec) {
             if sm.measures >= MIN_SECTION_MEASURES {
                 if let Some(cm) = sm.channels.get(&channel.to_string()) {
                     if !cm.degrees.is_empty() && melodic_confident(cm) {
-                        return Some(cm);
+                        return Some((cm, sm.measures));
                     }
                 }
             }
         }
     }
-    model.channels.get(&channel.to_string()).filter(|cm| melodic_confident(cm))
+    model
+        .channels
+        .get(&channel.to_string())
+        .filter(|cm| melodic_confident(cm))
+        .map(|cm| (cm, model.measures))
 }
 
-/// Coups depuis le PROFIL ACTIF (lecture de l'état global) — appelé par le
-/// moteur (`render.rs`). `section` = balise de section couvrant la mesure
-/// (le modèle de section a PRIORITÉ sur le modèle global). `None` = pas de
-/// profil actif / pas de style appris / pas de motifs → le moteur garde son
-/// pattern historique.
+/// INFLUENCE des coups de PERCUSSION du moteur par le profil appris — le moteur
+/// joue, le profil le PONDÈRE (jamais de remplacement) :
+///  · un coup du MOTEUR que le corpus ne connaît pas (ou rarement) est ATTÉNUÉ
+///    (probabilité `1 - infl·(1 - taux_corpus)`) ;
+///  · un motif FRÉQUENT du corpus que le moteur ne joue pas est AJOUTÉ
+///    (probabilité `infl · taux_corpus`).
+/// `infl = 0` → moteur inchangé ; `infl → 1` → le profil prend le pas.
+/// Déterministe (mêmes coups en Navig et en Live).
+pub fn influence_hits(
+    pattern: &str,
+    groove: &str,
+    channel: u8,
+    section: Option<&str>,
+    engine: &[(u8, u8, u8, u8)],
+    seed: u64,
+    host_seed: u64,
+    mes_abs: u32,
+) -> Vec<(u8, u8, u8, u8)> {
+    let Some(active) = active() else { return engine.to_vec() };
+    let Some(model) = active.model(pattern, groove) else { return engine.to_vec() };
+    let Some((cm, measures)) = pick_channel(&model, section, channel) else {
+        return engine.to_vec();
+    };
+    let infl = influence_of(measures);
+    if infl <= 0.0 {
+        return engine.to_vec();
+    }
+    let sub = grid_sub(&model.groove);
+    let mw = active.manual_weight;
+    let rate_at = |note: u8, idx: i32| -> f64 {
+        cm.hits
+            .iter()
+            .find(|h| h.note == note && (h.pos * sub).round().max(0.0) as i32 == idx)
+            .map(|h| effective_rate(h, cm, mw))
+            .unwrap_or(0.0)
+    };
+    let mut out: Vec<(u8, u8, u8, u8)> = Vec::new();
+    let mut seen: std::collections::HashSet<(u8, i32)> = std::collections::HashSet::new();
+    for &(pt, note, vel, dur) in engine {
+        let idx = pt as i32;
+        seen.insert((note, idx));
+        let r = rate_at(note, idx).min(1.0);
+        let keep = 1.0 - infl * (1.0 - r);
+        if r >= 1.0 || h01(seed, host_seed, mes_abs, note, idx) < keep {
+            out.push((pt, note, vel, dur));
+        }
+    }
+    for h in &cm.hits {
+        let idx = (h.pos * sub).round().max(0.0) as i32;
+        if seen.contains(&(h.note, idx)) {
+            continue;
+        }
+        let r = effective_rate(h, cm, mw);
+        if r > 0.0 && h01(seed, host_seed, mes_abs, h.note, idx) < infl * r {
+            let dur_sub = (h.dur * sub).round().clamp(1.0, 255.0) as u8;
+            out.push((idx.min(255) as u8, h.note, h.vel, dur_sub));
+        }
+    }
+    out
+}
+
+/// (Conservé pour compat/tests) Coups d'une mesure depuis le PROFIL, sans
+/// influence du moteur (influence = remplacement pur).
+#[allow(dead_code)]
 pub fn learned_hits(
     pattern: &str,
     groove: &str,
@@ -1561,7 +1640,7 @@ pub fn learned_hits(
 ) -> Option<Vec<(u8, u8, u8, u8)>> {
     let active = active()?;
     let model = active.model(pattern, groove)?;
-    let cm = pick_channel(&model, section, channel)?;
+    let (cm, _measures) = pick_channel(&model, section, channel)?;
     hits_from_cm(cm, &model.groove, seed, host_seed, mes_abs, active.manual_weight)
 }
 
@@ -1637,11 +1716,12 @@ pub struct MelodicNote {
     pub vel: u8,
 }
 
-/// Notes MÉLODIQUES générées depuis le profil appris : pour chaque accord,
-/// la fondamentale de RÉFÉRENCE est la note la plus grave du voicing ramenée
-/// dans l'octave de référence (48..59) — même convention que l'extraction —
-/// et chaque degré appris est rejoué comme `fondamentale + degré`.
-/// `None` = aucun canal mélodique couvert (le moteur garde ses pistes).
+/// Notes MÉLODIQUES issues du profil appris, à AJOUTER aux pistes du moteur
+/// (INFLUENCE, jamais de remplacement) — seuls les canaux jugés CONFIABLES
+/// contribuent, et chaque degré n'est ajouté qu'avec la probabilité
+/// `influence · taux`. Les hauteurs sont relatives à la TONALITÉ de la partie,
+/// rejouées sur la tonalité cible, registre borné, accrochées à la gamme.
+/// `None` = rien à ajouter.
 pub fn melodic_profile_notes(
     pattern: &str,
     groove: &str,
@@ -1702,12 +1782,18 @@ pub fn melodic_profile_notes(
             // modèle appris de la section, sinon modèle global du style.
             let section = crate::render::section_name_at(structure, mes_abs, bpb);
             for c in &covered {
-                let Some(cm) = pick_channel_melodic(&model, section, *c) else { continue };
+                let Some((cm, measures)) = pick_channel_melodic(&model, section, *c) else { continue };
                 if cm.degrees.is_empty() {
                     continue;
                 }
+                // INFLUENCE graduée : le profil n'ajoute des notes qu'à hauteur
+                // de son influence (qui grandit avec les données).
+                let infl = influence_of(measures);
+                if infl <= 0.0 {
+                    continue;
+                }
                 for d in &cm.degrees {
-                    let t = effective_rate_d(d, cm, active.manual_weight);
+                    let t = effective_rate_d(d, cm, active.manual_weight) * infl;
                     if t <= 0.0 {
                         continue;
                     }
@@ -2069,6 +2155,7 @@ mod tests {
         let mut m = StyleModel {
             pattern: "testxyz".into(),
             groove: "binaire".into(),
+            measures: 20000,
             ..Default::default()
         };
         m.channels.insert(
@@ -2310,5 +2397,52 @@ mod tests {
         assert_eq!(secs[0]["name"], serde_json::json!("Intro"));
         assert_eq!(secs[0]["measures"], serde_json::json!(4));
         assert!(rep["text"].as_str().unwrap().contains("Intro"));
+    }
+
+    #[test]
+    fn influence_pondere_sans_remplacer() {
+        let _guard = ACTIVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = StyleModel {
+            pattern: "testinf".into(),
+            groove: "binaire".into(),
+            measures: 20000,
+            ..Default::default()
+        };
+        // Corpus : rim (37) au T3 (pos 2 -> pt 4) à 100 %, jamais le kick (36).
+        m.channels.insert(
+            "9".into(),
+            ChannelModel {
+                measures: 20000,
+                measures_terrain: 20000,
+                hits: vec![HitStat {
+                    note: 37, pos: 2.0, count: 20000, manual: 0, auto: 20000,
+                    rate: 1.0, rate_manual: 0.0, vel: 90, dur: 0.5,
+                }],
+                ..Default::default()
+            },
+        );
+        let mut p = LearnedProfile::default();
+        p.styles.insert("testinf|binaire".into(), m);
+        set_active(Some(p), 100);
+
+        // Moteur : un kick (36) au T1.
+        let engine = vec![(0u8, 36u8, 100u8, 2u8)];
+        let (mut kick, mut rim) = (0u32, 0u32);
+        for mes in 0..400u32 {
+            let h = influence_hits("testinf", "binaire", 9, None, &engine, 12345, 999, mes);
+            if h.iter().any(|&(_, n, _, _)| n == 36) {
+                kick += 1;
+            }
+            if h.iter().any(|&(_, n, _, _)| n == 37) {
+                rim += 1;
+            }
+        }
+        // Le kick du MOTEUR (inconnu du corpus) est ATTÉNUÉ mais pas éliminé.
+        assert!(kick > 0 && kick < 400, "kick atténué (obtenu {kick}/400)");
+        // Le rim du CORPUS (100 %) est AJOUTÉ souvent.
+        assert!(rim > 200, "rim ajouté (obtenu {rim}/400)");
+        set_active(None, 100);
+        // Sans profil actif → moteur inchangé.
+        assert_eq!(influence_hits("testinf", "binaire", 9, None, &engine, 12345, 999, 0), engine);
     }
 }
