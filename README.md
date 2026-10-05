@@ -217,6 +217,20 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 - `grilles.rs` — persistance des grilles (fichiers JSON dans `~/ChordZIC/grilles/`, liste légère + chargement complet, suppression)
 - `midi_export.rs` — **export MIDI** : regroupement des notes par PISTE DU PROJET (jamais par canal : Drums et Percus restent deux pistes), écriture **SMF format 1** (piste conducteur tempo/signature + une MTrk nommée par piste, meta 0x03), export d'une piste en format 0, nommage de fichier sûr
 - `presets.rs` — **presets de session** (fichiers JSON dans `~/ChordZIC/presets/` : kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX — liste légère avec badges `pattern`/`groove`/`tracks`/`kits`, sauvegarde, chargement, suppression)
+- `learn.rs` — **moteur d'APPRENTISSAGE** : ingère un corpus d'exemples
+  (`~/ChordZIC/corpus/*.json`), produit un profil de règles (`.rules.json`,
+  écriture atomique) qui **affine le générateur**. Apprentissage **par style**
+  (`pattern|groove`), **par canal** — percussion (hauteur + position) ET
+  mélodique (degrés relatifs à l'accord, transposables) — et **par SECTION**
+  (balises `<Intro>`, `<Couplet>`, `<Refrain>`… : la dynamique d'une intro n'est
+  pas celle d'un refrain). Les notes manuelles (id ≠ `seed-*`) = vérité terrain,
+  pondérées séparément des notes auto. Résilient : fichier illisible écarté et
+  listé, jamais de panic. Routes `/corpus`, `/learn`, `/rules`,
+  `/rules-enabled`, `/rules-report`.
+- `chordtheory.rs` — parseur d'accords **serveur minimal** dédié à
+  l'apprentissage (nom → intervalles, ~45 qualités) : `parse_grille_sections`
+  place les accords EN TEMPS **et** rend les **plages de balises** (`<Intro>…`) —
+  base de l'apprentissage par section.
 
 ## Dépendances principales
 
@@ -250,6 +264,25 @@ Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
 normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **Apprentissage par SECTION (05/10/2026)** — 🎓 le moteur d'apprentissage
+  prend désormais en compte les **balises** des morceaux (`<Intro>`, `<Couplet>`,
+  `<Refrain>`, `<PreIntro>`, `<Interlude>`…), qui portent la **dynamique**
+  (une intro ne se joue pas comme un refrain). Concrètement :
+  * `chordtheory::parse_grille_sections` rend, en plus des accords, les
+    **plages** de chaque balise (temps début/fin) ; les annotations
+    (`<DRUMS ONLY>`, `<BREAK>`, `<SHOT>`…) ne sont pas des sections ;
+  * le profil appris gagne `StyleModel.sections` : un **modèle par type de
+    section** (mesures cumulées + canaux percussion/mélodiques), à côté du
+    modèle global ;
+  * le **générateur** résout la section de chaque mesure
+    (`render::section_name_at`) et donne **priorité au modèle de section**
+    (batterie, percussions et pistes mélodiques) ; hors balise → modèle global ;
+  * `/rules-report` liste les sections apprises (texte + JSON).
+  Preuve : corpus d'Eric (12 fichiers) → 8 sections (binaire) / 10 (ternaire),
+  dont `Intro` (4 fichiers) ; rendu d'un morceau `<Intro>`→`<Couplet>` : la
+  batterie **change** quand le profil est actif. Profil inactif = **aucune
+  dérive** (11 golden snapshots conformes). Tests : 380 serveur, 0 warning.
 
 - **Refacto interne (24/09/2026)** — 🧹 **SOURCE UNIQUE des helpers partagés** :
   nouveau module **`util.rs`** (`epoch_ms`, `write_vlq`, `next_temp_tag`,

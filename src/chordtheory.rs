@@ -100,6 +100,20 @@ pub fn quality_intervals(q: &str) -> &'static [i32] {
     }
 }
 
+/// Une PLAGE de SECTION d'un morceau d'exemple (`<Intro>…</Intro>`, `<Couplet>…`),
+/// en TEMPS (noires) — les balises portent la DYNAMIQUE (une intro ne se joue
+/// pas comme un refrain). Ajouté le 05/10/2026 (demande Eric : apprendre les
+/// balises des morceaux, notamment les Intros).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionSpan {
+    /// Nom de la balise (sans `< >`), ex. « Intro », « Couplet », « Refrain ».
+    pub name: String,
+    /// Début de la section, en temps.
+    pub start: f64,
+    /// Fin de la section, en temps (exclusive).
+    pub end: f64,
+}
+
 /// Un accord de grille placé dans le temps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrilleChord {
@@ -157,15 +171,86 @@ pub fn parse_chord_token(tok: &str) -> Option<(f64, u32, Vec<u8>)> {
     Some((dur, repeat, notes))
 }
 
+/// Extrait les balises d'une ligne, dans l'ordre : `(fermante, nom, auto-fermante)`.
+/// `</Couplet>` → (true, "Couplet", false) · `<Couplet/>` → (false, "Couplet", true).
+fn tags_of(line: &str) -> Vec<(bool, String, bool)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            match line[i + 1..].find('>') {
+                Some(rel) => {
+                    let inner = &line[i + 1..i + 1 + rel];
+                    i = i + 1 + rel + 1;
+                    let close = inner.starts_with('/');
+                    let body = inner.trim_start_matches('/');
+                    let selfc = body.ends_with('/');
+                    let name = body.trim_end_matches('/').trim().to_string();
+                    if !name.is_empty() {
+                        out.push((close, name, selfc));
+                    }
+                }
+                None => break,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Parse une grille texte → accords placés en temps.
 /// Balises `<…>`, commentaires `**` et lignes vides sont ignorés : seul le
 /// placement harmonique compte pour l'apprentissage.
+/// (Conservé pour les tests/usage direct ; le moteur d'apprentissage utilise
+/// `parse_grille_sections`, qui rend AUSSI les plages de balises.)
+#[allow(dead_code)]
 pub fn parse_grille(input: &str) -> Vec<GrilleChord> {
+    parse_grille_sections(input).0
+}
+
+/// Parse une grille texte → (accords placés en temps, PLAGES DE SECTIONS des
+/// balises `<Intro>…</Intro>`). Les annotations (`<DRUMS ONLY>`, `<BREAK>`,
+/// `<SHOT>`…) ne sont PAS des sections (vocabulaire du moteur) : elles
+/// n'ouvrent donc aucune plage ici.
+pub fn parse_grille_sections(input: &str) -> (Vec<GrilleChord>, Vec<SectionSpan>) {
     let mut out: Vec<GrilleChord> = Vec::new();
+    let mut spans: Vec<SectionSpan> = Vec::new();
     let mut pos = 0.0f64;
+    // Section OUVERTE courante : (nom, début en temps). Le frontend ne les
+    // imbrique pas : une nouvelle balise de section clôt la précédente.
+    let mut current: Option<(String, f64)> = None;
     for raw in input.lines() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with("**") || line.contains('<') {
+        if line.is_empty() || line.starts_with("**") {
+            continue;
+        }
+        // Ligne de STRUCTURE (balises) : on met à jour les sections, on ne
+        // parse AUCUN accord (même grammaire que le frontend).
+        if line.contains('<') {
+            for (is_close, name, self_closing) in tags_of(line) {
+                if self_closing {
+                    continue; // citation de section : n'ouvre rien
+                }
+                // Annotation (`DRUMS ONLY`, `BREAK`, `SHOT`, `SOLO`…) : pas une section.
+                if crate::render::annot_kind(&name) != crate::render::AnnotKind::None {
+                    continue;
+                }
+                if is_close {
+                    // Fermeture explicite : clôt la section ouverte (même
+                    // convention que le frontend — les sections ne s'imbriquent
+                    // pas, le nom de la fermeture n'est pas vérifié).
+                    if let Some((n, s)) = current.take() {
+                        spans.push(SectionSpan { name: n, start: s, end: pos });
+                    }
+                } else {
+                    if let Some((n, s)) = current.take() {
+                        spans.push(SectionSpan { name: n, start: s, end: pos });
+                    }
+                    current = Some((name, pos));
+                }
+            }
             continue;
         }
         for tok in line.split_whitespace() {
@@ -209,7 +294,11 @@ pub fn parse_grille(input: &str) -> Vec<GrilleChord> {
             }
         }
     }
-    out
+    // Section restée ouverte : elle court jusqu'à la fin.
+    if let Some((n, s)) = current.take() {
+        spans.push(SectionSpan { name: n, start: s, end: pos });
+    }
+    (out, spans)
 }
 
 /// Classe de hauteur de la fondamentale d'un token d'accord.
@@ -320,5 +409,31 @@ mod tests {
         for s in ["", "   ", "???", "<A>", "** x", "9:", ":", "x8", "C/"] {
             let _ = parse_grille(s);
         }
+    }
+
+    #[test]
+    fn parse_grille_sections_plages_de_balises() {
+        // Balises de SECTION vs ANNOTATIONS : seules les premières ouvrent
+        // une plage (`SHOT` est une annotation du moteur → ignorée).
+        let input = "<Intro>\n    4:C 4:F\n</Intro>\n<Couplet>\n    4:G 4:C\n</Couplet>\n<SHOT>\n    4:C\n</SHOT>";
+        let (chords, spans) = parse_grille_sections(input);
+        assert_eq!(chords.len(), 5, "2 + 2 + 1 accords");
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["Intro", "Couplet"], "SHOT n'est pas une section");
+        assert_eq!((spans[0].start, spans[0].end), (0.0, 8.0));
+        assert_eq!((spans[1].start, spans[1].end), (8.0, 16.0));
+    }
+
+    #[test]
+    fn parse_grille_sections_annotations_et_autoclose() {
+        // Annotation encadrante (`DRUMS ONLY`) et balise auto-fermée
+        // (`<Couplet/>`) n'ouvrent AUCUNE section.
+        let (_, sp) = parse_grille_sections("<DRUMS ONLY>\n4:C\n</DRUMS ONLY>\n<Couplet/>\n4:D");
+        assert!(sp.is_empty(), "aucune section : {sp:?}");
+        // Section jamais fermée : court jusqu'à la fin.
+        let (_, sp2) = parse_grille_sections("<Intro>\n4:C 4:F 4:G");
+        assert_eq!(sp2.len(), 1);
+        assert_eq!(sp2[0].start, 0.0);
+        assert_eq!(sp2[0].end, 12.0);
     }
 }

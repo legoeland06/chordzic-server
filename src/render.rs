@@ -718,6 +718,31 @@ fn has_words(text: &str, words: &[&str]) -> bool {
     tokens.windows(words.len()).any(|w| w == words)
 }
 
+/// Nom de la SECTION (balise `<Intro>`, `<Couplet>`…) couvrant la mesure
+/// `mes` — la balise la plus récente dont le temps de départ est ≤ au début de
+/// la mesure. `None` si aucune balise ne précède la mesure (morceau sans
+/// structure, ou avant la première balise).
+///
+/// Sert au moteur d'APPRENTISSAGE : un profil par section (intro, couplet…)
+/// a PRIORITÉ sur le profil global quand la mesure tombe dans la section.
+pub fn section_name_at(structure: &[StructEv], mes: u32, bpb: f64) -> Option<&str> {
+    if structure.is_empty() || bpb <= 0.0 {
+        return None;
+    }
+    let debut = mes as f64 * bpb;
+    let mut best: Option<&StructEv> = None;
+    for ev in structure {
+        if ev.tag.is_none() || ev.beat > debut + 1e-9 {
+            continue;
+        }
+        match best {
+            Some(b) if b.beat >= ev.beat => {}
+            _ => best = Some(ev),
+        }
+    }
+    best.and_then(|e| e.tag.as_deref())
+}
+
 /// Reconnaît les annotations MUSICALES du champ d'édition. Vocabulaire
 /// volontairement restreint : les paroles libres (`** Bébé je t'aime`) ne
 /// déclenchent rien — seules les instructions explicites agissent.
@@ -1697,8 +1722,11 @@ fn notes_percus(
     let pvol = sc(percus_vol, 127);
     let mes_debut = (abs_beats / bpb).floor() * bpb;
     let mes_abs = (mes_debut / bpb) as u32;
+    // SECTION couvrant la mesure (balise) → le profil appris de la section a
+    // priorité sur le modèle global.
+    let section = section_name_at(&cfg.structure, mes_abs, bpb);
     // PHASE 3 — profil appris ACTIF pour ce style ? → coups appris.
-    let hits = crate::learn::learned_hits(&cfg.pattern, &cfg.groove, percus_ch, seed, host_seed, mes_abs)
+    let hits = crate::learn::learned_hits(&cfg.pattern, &cfg.groove, percus_ch, section, seed, host_seed, mes_abs)
         .unwrap_or_else(|| percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae));
     for &(pt, pp, hv, hd) in &hits {
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
@@ -1802,11 +1830,13 @@ fn notes_drums(
         let dv = sc(drums_vol, 127);
         let mes_debut = (abs_beats / bpb).floor() * bpb;
         let mes_abs = (mes_debut / bpb) as u32;
+        // SECTION couvrant la mesure (balise) → priorité au profil de section.
+        let section = section_name_at(&cfg.structure, mes_abs, bpb);
         // PHASE 3 — si un profil appris ACTIF couvre ce style, la batterie est
         // générée depuis les motifs APPRIS (le moteur « suit le corpus ») ;
         // sinon, pattern historique en dur.
         let hits: Vec<(u8, u8, u8, u8)> =
-            crate::learn::learned_hits(&cfg.pattern, &cfg.groove, CH_DRUMS, seed, host_seed, mes_abs)
+            crate::learn::learned_hits(&cfg.pattern, &cfg.groove, CH_DRUMS, section, seed, host_seed, mes_abs)
                 .unwrap_or_else(|| {
                     if cfg.pattern == "jazz" {
                         jazz_hits(seed, host_seed, mes_abs, binaire)
@@ -3085,7 +3115,7 @@ pub fn generate_notes(
     //    moteur « suit le corpus » aussi pour les hauteurs. Sans profil, ou
     //    pour un style non appris, `None` → aucune modification.
     if let Some(mel) = crate::learn::melodic_profile_notes(
-        &cfg.pattern, &cfg.groove, notes_arrays, beats, beats_per_bar as f64, seed_orig, host_seed,
+        &cfg.pattern, &cfg.groove, notes_arrays, beats, beats_per_bar as f64, &cfg.structure, seed_orig, host_seed,
     ) {
         // Piste couverte = REMPLACÉE (jamais doublée) : on retire ses notes
         // classiques, mais uniquement si la piste est ACTIVE et non muette.
@@ -5279,6 +5309,29 @@ mod tests_courtes {
         assert!(cfg.struct_flags(8, 4.0).brk);
         // Mesure 4 : rien.
         assert_eq!(cfg.struct_flags(4, 4.0), StructFlags::default());
+    }
+
+    /// APPRENTISSAGE — mapping mesure → SECTION (balise) : la balise la plus
+    /// récente avant la mesure ; `None` avant la première balise.
+    #[test]
+    fn section_name_at_par_mesure() {
+        let st = vec![
+            StructEv { beat: 0.0, tag: Some("Intro".into()), ..Default::default() },
+            StructEv { beat: 8.0, tag: Some("Couplet".into()), ..Default::default() },
+            StructEv { beat: 24.0, tag: Some("Refrain".into()), ..Default::default() },
+        ];
+        assert_eq!(section_name_at(&st, 0, 4.0), Some("Intro"));
+        assert_eq!(section_name_at(&st, 1, 4.0), Some("Intro"));
+        assert_eq!(section_name_at(&st, 2, 4.0), Some("Couplet"));
+        assert_eq!(section_name_at(&st, 5, 4.0), Some("Couplet"));
+        assert_eq!(section_name_at(&st, 6, 4.0), Some("Refrain"));
+        // Avant la première balise → None.
+        let st2 = vec![StructEv { beat: 8.0, tag: Some("Couplet".into()), ..Default::default() }];
+        assert_eq!(section_name_at(&st2, 0, 4.0), None);
+        assert_eq!(section_name_at(&st2, 2, 4.0), Some("Couplet"));
+        // Vide / bpb nul → None.
+        assert_eq!(section_name_at(&[], 0, 4.0), None);
+        assert_eq!(section_name_at(&st, 0, 0.0), None);
     }
 
     /// STRUCTURE — le générateur réagit : crash sur l'attaque de section,
