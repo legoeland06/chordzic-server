@@ -410,7 +410,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
 /// rendu est ajouté ; le test `render_cfg_from_req_alimente_tous_les_champs`
 /// échoue si un champ du `RenderCfg` reste au défaut après le mapping.
 fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
-    let tracks: Vec<render::TrackCfg> = if let Some(ref tcfg) = b.tracks {
+    let mut tracks: Vec<render::TrackCfg> = if let Some(ref tcfg) = b.tracks {
         // Liste EXACTE des pistes actives envoyée par le frontend (dynamique :
         // ajout/suppression de pistes). Les canaux absents sont traités comme
         // muets par generate_notes (lookup `map_or(false)`).
@@ -445,6 +445,16 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
         depth: e.depth,
     }).collect();
 
+    // Balise `<NAPPES>` : garantir une piste Nappes (canal 3) au son TENU —
+    // VIOLONS (String Ensemble 2, GM 48) par défaut, Pad 2 (warm, GM 89) si la
+    // balise porte le mot « PAD ». Créée MUETTE si ABSENTE : la balise
+    // l'ACTIVE sur sa plage (`generate_notes`), sans l'imposer au reste du
+    // morceau. Une piste Nappes existante est conservée telle quelle.
+    if let Some(prog) = render::nappes_tag_program(&structure) {
+        if !tracks.iter().any(|t| t.channel == render::CH_STR) {
+            tracks.push(render::TrackCfg::melodic(render::CH_STR, prog, 60).mute(true));
+        }
+    }
 
     render::RenderCfg::builder()
         .tempo(b.tempo)
@@ -2751,6 +2761,52 @@ mod tests {
         );
         let nonzero = samples.iter().filter(|&&v| v != 0).count();
         assert!(nonzero > 1000, "le WAV doit contenir du son réel (nonzero={nonzero})");
+    }
+
+    /// ✨ Balises NO SKANK / NO BASS / NAPPES (demande Eric 06/10) — via
+    /// l'API : la pompe du lead et la basse sont coupées sur leur plage, et
+    /// `<NAPPES>` force la piste Nappes (canal 3) même ABSENTE de la requête.
+    #[tokio::test]
+    async fn api_balises_no_skank_no_bass_nappes() {
+        let app = build_app(test_state());
+        let mes = |n: usize| -> Vec<serde_json::Value> {
+            (0..n)
+                .map(|_| serde_json::json!({ "notes": ["C3", "Eb3", "G3"], "beats": 4.0 }))
+                .collect()
+        };
+        // Pistes SANS le canal 3 (Nappes) : la balise doit la créer.
+        let tracks = serde_json::json!([
+            { "channel": 0, "program": 51, "volume": 60, "mute": false, "drums": false },
+            { "channel": 2, "program": 33, "volume": 70, "mute": false, "drums": false },
+            { "channel": 9, "program": 1,  "volume": 90, "mute": false, "drums": true  }
+        ]);
+        let payload = serde_json::json!({
+            "sequence": mes(6),
+            "tempo": 120, "sig": "4/4", "pattern": "reggae", "groove": "ternaire",
+            "walking": false, "seed": 5, "tracks": tracks,
+            "structure": [
+                { "beat": 4.0,  "mark": "NO SKANK", "end_beat": 8.0,  "depth": 0 },
+                { "beat": 8.0,  "mark": "NO BASS",  "end_beat": 12.0, "depth": 0 },
+                { "beat": 12.0, "mark": "NAPPES",   "end_beat": 20.0, "depth": 0 }
+            ]
+        });
+        let (s, body) = req(&app, "POST", "/render-notes", Some(payload)).await;
+        assert_eq!(s, StatusCode::OK, "render-notes : {body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let notes = v["notes"].as_array().unwrap();
+        let in_bar = |ch: u64, b0: f64| {
+            notes.iter().any(|n| {
+                n["channel"].as_u64() == Some(ch)
+                    && n["start_time"].as_f64().map_or(false, |t| t >= b0 && t < b0 + 4.0)
+            })
+        };
+        assert!(in_bar(0, 0.0), "lead (skank) présent avant NO SKANK");
+        assert!(!in_bar(0, 4.0), "NO SKANK : pompe du lead coupée (m1)");
+        assert!(in_bar(2, 0.0), "basse présente avant NO BASS");
+        assert!(!in_bar(2, 8.0), "NO BASS : basse coupée (m2)");
+        assert!(in_bar(3, 12.0) && in_bar(3, 16.0), "NAPPES : canal 3 forcé (m3/m4)");
+        assert!(!in_bar(3, 0.0) && !in_bar(3, 4.0) && !in_bar(3, 8.0),
+            "NAPPES : canal 3 muet hors plage");
     }
     // ── Métronome EXTERNE (metro1.2.py) ────────────────────────────
 

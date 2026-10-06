@@ -265,6 +265,31 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **Balises NO SKANK / NO BASS / NAPPES (06/10/2026)** — 🏷️ trois nouvelles
+  annotations de **plage** dans le champ d'édition (encadrement
+  `<…>…</…>`, comme `<DRUMS ONLY>`) :
+  * **`<NO SKANK>`** — coupe la pompe/**skank** du LEAD (canal 0) sur la
+    plage : l'harmonie, la basse et le rythme continuent ;
+  * **`<NO BASS>`** — coupe la **BASSE** (canal 2) sur la plage ;
+  * **`<NAPPES>`** — force la piste **Nappes** (canal 3) à jouer un accord
+    **TENU** sur la plage, avec un son de **violons** (String Ensemble 2,
+    GM **48**, le défaut de l'app) ou **Pad 2 (warm)** (GM **89**) si la
+    balise porte le mot `PAD` (`<NAPPES PAD>`). La piste est **créée** si
+    elle est ABSENTE (elle sert alors muette, activée seulement sur sa
+    plage). Les accords sont enchaînés par **conduite de voix**
+    (`render::pad_voicing` : chaque note à l'octave la plus proche du
+    voicing précédent, fenêtre C3…C6) — les **renversements** sont choisis
+    pour que ça sonne lié.
+  Implémentation : drapeaux `no_skank`/`no_bass`/`nappes` de `StructFlags`
+  (annotations cumulables, indépendantes des coupures) ; mutes appliqués au
+  **filtre final** mesure par mesure (les runs d'accords identiques sont donc
+  coupés correctement) ; création de la piste Nappes dans
+  `render_cfg_from_req` (programme violons/pad selon la balise). Catalogue et
+  vocabulaire frontend mis à jour (panneau Annotations automatique). Tests :
+  **387 serveur** (5 nouveaux : vocabulaire, drapeaux, mutes lead/basse,
+  piste Nappes forcée+tenue, conduite de voix, + E2E API), 0 warning ;
+  **1223 frontend**. Vérifié en réel sur :4000.
+
 - **Apprentissage par SECTION (05/10/2026)** — 🎓 le moteur d'apprentissage
   prend désormais en compte les **balises** des morceaux (`<Intro>`, `<Couplet>`,
   `<Refrain>`, `<PreIntro>`, `<Interlude>`…), qui portent la **dynamique**

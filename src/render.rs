@@ -79,7 +79,7 @@ fn write_u32(buf: &mut Vec<u8>, v: u32) { buf.extend_from_slice(&v.to_be_bytes()
 // Mêmes assignations que dans midi.rs pour la cohérence live/render.
 const CH_LEAD: u8 = 0;   // Lead — pompe skank
 const CH_BASS: u8 = 2;   // Basse — walking ou tenue
-const CH_STR: u8 = 3;    // Nappes (strings/pad)
+pub(crate) const CH_STR: u8 = 3;    // Nappes (strings/pad)
 const CH_ACC: u8 = 4;    // Accent 2&4
 const CH_PIANO: u8 = 5;  // Piano — GIMIC (figure adaptée à l'accord contextuel)
 const CH_DRUMS: u8 = 9;  // Drums (GM percussions)
@@ -157,6 +157,15 @@ pub struct StructFlags {
     /// `** WB` ou plage `<WB>…</WB>`) — active la ligne de walking même si le
     /// walking global du morceau est désactivé.
     pub wb: bool,
+    /// NO SKANK : la pompe/skank du LEAD (canal 0) est COUPÉE sur la
+    /// mesure/plage — l'harmonie, la basse et le rythme continuent.
+    pub no_skank: bool,
+    /// NO BASS : la BASSE (canal 2) est COUPÉE sur la mesure/plage.
+    pub no_bass: bool,
+    /// NAPPES : force la piste Nappes (canal 3) à jouer sur la mesure/plage
+    /// avec un son TENU — violons (String Ensemble 2, GM 48) ou Pad 2 (warm,
+    /// GM 89) via `<NAPPES PAD>` — même si la piste est muette ou ABSENTE.
+    pub nappes: bool,
 }
 
 impl StructFlags {
@@ -520,6 +529,74 @@ pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bo
     v
 }
 
+/// Programmes GM des sons TENUS de la balise `<NAPPES>` : VIOLONS
+/// (String Ensemble 2 = GM 48, le défaut de la piste Nappes de l'app) et
+/// Pad 2 (warm) = GM 89.
+pub const NAPPES_PROG_VIOLONS: u16 = 48;
+pub const NAPPES_PROG_PAD: u16 = 89;
+/// Fenêtre de registre du voicing CONDUIT des nappes tenues (C3 … C6).
+const PAD_VOICING_LO: i32 = 48;
+const PAD_VOICING_HI: i32 = 84;
+
+/// RE-VOICING « CONDUITE DE VOIX » d'un accord TENU (nappes violons/pad) :
+/// chaque note de `voicing` est placée à l'octave la plus PROCHE d'une note du
+/// voicing PRÉCÉDENT (renversement choisi pour lier les accords, sans saut de
+/// registre), dans la fenêtre [`PAD_VOICING_LO`, `PAD_VOICING_HI`]. Le résultat
+/// est trié du grave à l'aigu et dédoublonné. Sans voicing précédent : `voicing`
+/// rendu tel quel (position de départ).
+pub fn pad_voicing(voicing: &[u8], prev: Option<&[u8]>) -> Vec<u8> {
+    if voicing.is_empty() {
+        return Vec::new();
+    }
+    let Some(prev) = prev.filter(|p| !p.is_empty()) else {
+        return voicing.to_vec();
+    };
+    let mut out: Vec<u8> = Vec::with_capacity(voicing.len());
+    for &n in voicing {
+        let pc = (n % 12) as i32;
+        // Candidats = toutes les octaves de la classe de hauteur dans la fenêtre.
+        let mut best = (60 + (pc - 60).rem_euclid(12)) as u8; // repli : autour de C4
+        let mut best_d = i32::MAX;
+        let mut v = PAD_VOICING_LO + (pc - PAD_VOICING_LO).rem_euclid(12);
+        while v <= PAD_VOICING_HI {
+            // Distance à la note PRÉCÉDENTE la plus proche (conduite de voix).
+            let d = prev
+                .iter()
+                .map(|&p| (v - p as i32).abs())
+                .min()
+                .unwrap_or(i32::MAX / 2);
+            if d < best_d {
+                best_d = d;
+                best = v as u8;
+            }
+            v += 12;
+        }
+        out.push(best);
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Programme GM du son TENU demandé par la balise `<NAPPES>` : violons
+/// (GM 48) par défaut, Pad 2 (warm, GM 89) si la balise porte le mot « PAD ».
+/// `None` si la structure ne contient aucune balise `<NAPPES>`.
+pub fn nappes_tag_program(structure: &[StructEv]) -> Option<u16> {
+    let mut out: Option<u16> = None;
+    for ev in structure {
+        if let Some(m) = &ev.mark {
+            if annot_kind(m) == AnnotKind::Nappes {
+                out = Some(if has_words(m, &["PAD"]) {
+                    NAPPES_PROG_PAD
+                } else {
+                    NAPPES_PROG_VIOLONS
+                });
+            }
+        }
+    }
+    out
+}
+
 /// Configuration d'une piste pour le render.
 /// Similaire à midi::TrackCfg mais sans Option (valeurs requises).
 #[derive(Debug, Clone, Copy, serde::Serialize)]
@@ -680,6 +757,13 @@ pub enum AnnotKind {
     /// plage `<WB>…</WB>`) — active la ligne de walking sur la/les mesure(s)
     /// même si le walking global du morceau est désactivé.
     Wb,
+    /// NO SKANK : coupe la pompe/skank du lead (canal 0) sur la plage.
+    NoSkank,
+    /// NO BASS : coupe la basse (canal 2) sur la plage.
+    NoBass,
+    /// NAPPES : force la piste Nappes (canal 3) sur la plage, avec un son
+    /// TENU (violons GM 48, ou Pad 2 (warm) GM 89 si la balise porte « PAD »).
+    Nappes,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -759,8 +843,10 @@ pub fn section_name_at(structure: &[StructEv], mes: u32, bpb: f64) -> Option<&st
 ///   · VAMP                              → comping seul (lead off)
 ///   · STAB                              → accord court accentué
 ///   · RIFF                              → motif répété au lead
-///   · GIMIC / GIMMICK                   → figure de piano (accord contextuel)
-///   · GIMIC / GIMMICK                   → figure de piano adaptée à l'accord
+///   · WB / WALKING                      → walking bass localisée
+///   · NO SKANK                          → coupe la pompe/skank du lead
+///   · NO BASS                           → coupe la basse
+///   · NAPPES [PAD]                      → force la piste Nappes (son tenu)
 pub fn annot_kind(mark: &str) -> AnnotKind {
     // L'ordre compte : les instructions les plus spécifiques d'abord.
     if has_words(mark, &["DRUMS", "ONLY"])
@@ -810,6 +896,12 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         AnnotKind::Gimic
     } else if has_words(mark, &["WB"]) || has_words(mark, &["WALKING"]) {
         AnnotKind::Wb
+    } else if has_words(mark, &["NO", "SKANK"]) {
+        AnnotKind::NoSkank
+    } else if has_words(mark, &["NO", "BASS"]) {
+        AnnotKind::NoBass
+    } else if has_words(mark, &["NAPPES"]) {
+        AnnotKind::Nappes
     } else {
         AnnotKind::None
     }
@@ -836,6 +928,9 @@ impl AnnotKind {
             AnnotKind::Riff => "RIFF",
             AnnotKind::Gimic => "GIMIC",
             AnnotKind::Wb => "WB",
+            AnnotKind::NoSkank => "NO_SKANK",
+            AnnotKind::NoBass => "NO_BASS",
+            AnnotKind::Nappes => "NAPPES",
         }
     }
 }
@@ -848,7 +943,7 @@ impl AnnotKind {
 /// d'édition (frontend) reste SYSTÉMATIQUEMENT à jour des futures
 /// implémentations.
 #[cfg(test)]
-pub const ANNOT_KINDS: [AnnotKind; 14] = [
+pub const ANNOT_KINDS: [AnnotKind; 17] = [
     AnnotKind::Fill,
     AnnotKind::Break,
     AnnotKind::BreakCymbal,
@@ -863,6 +958,9 @@ pub const ANNOT_KINDS: [AnnotKind; 14] = [
     AnnotKind::Riff,
     AnnotKind::Gimic,
     AnnotKind::Wb,
+    AnnotKind::NoSkank,
+    AnnotKind::NoBass,
+    AnnotKind::Nappes,
 ];
 
 /// Fiche d'une annotation — sert le panneau « Annotations » du champ
@@ -1008,6 +1106,34 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
                      désactivé (walking localisé).",
             example: "<WB>4:Dm7 4:G7</WB>  ou  ** WB",
         },
+        AnnotInfo {
+            kind: "NO_SKANK",
+            label: "NO SKANK",
+            category: "Jeu & rôles",
+            words: &["NO SKANK"],
+            effect: "Coupe la pompe/skank du LEAD (canal 0) sur la mesure/plage : l'harmonie, la basse et le rythme \
+                     continuent (le skank se tait).",
+            example: "<NO SKANK>4:Cm7 4:F7</NO SKANK>",
+        },
+        AnnotInfo {
+            kind: "NO_BASS",
+            label: "NO BASS",
+            category: "Jeu & rôles",
+            words: &["NO BASS"],
+            effect: "Coupe la BASSE (canal 2) sur la mesure/plage : l'harmonie, le lead et le rythme continuent.",
+            example: "<NO BASS>4:Cm7 4:F7</NO BASS>",
+        },
+        AnnotInfo {
+            kind: "NAPPES",
+            label: "NAPPES",
+            category: "Harmonie",
+            words: &["NAPPES"],
+            effect: "Force la piste NAPPES (canal 3) à jouer sur la mesure/plage avec un son TENU — violons \
+                     (String Ensemble 2, GM 48) par défaut, ou Pad 2 (warm, GM 89) avec `<NAPPES PAD>` — même si la \
+                     piste est muette ou absente (elle est alors créée). Les accords sont enchaînés par conduite de \
+                     voix (renversements choisis pour sonner liés).",
+            example: "<NAPPES>4:Cm7 4:F7</NAPPES>  ou  <NAPPES PAD>4:Am 4:F</NAPPES PAD>",
+        },
     ]
 }
 
@@ -1039,6 +1165,11 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
         AnnotKind::Riff => { clear_role(f); f.riff = true; }
         AnnotKind::Gimic => { clear_role(f); f.gimic = true; }
         AnnotKind::Wb => f.wb = true,
+        // Mutes d'INSTRUMENT : cumulables (indépendants des catégories
+        // coupure/rôle) — ils ne réinitialisent AUCUN autre flag.
+        AnnotKind::NoSkank => f.no_skank = true,
+        AnnotKind::NoBass => f.no_bass = true,
+        AnnotKind::Nappes => f.nappes = true,
         AnnotKind::None => {}
     }
 }
@@ -1968,7 +2099,7 @@ fn notes_nappes(
     // Les autres instruments (nappes tenues) gardent l'ancien
     // comportement. En reggae, les nappes ne jouent que sur les accords
     // courts.
-    let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0;
+    let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0 && !sf.nappes;
     if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
         let sv = sc(str_vol, 127);
         let is_piano = str_is_piano;
@@ -2742,6 +2873,14 @@ if !cfg.structure.is_empty() {
             }
             return true;
         }
+        // NO SKANK / NO BASS : coupe la pompe/skank du lead / la basse sur
+        // la mesure (indépendamment des autres coupures).
+        if n.channel == CH_LEAD && sf.no_skank {
+            return false;
+        }
+        if n.channel == CH_BASS && sf.no_bass {
+            return false;
+        }
         !sf.melodic_muted()
     });
 }
@@ -2916,6 +3055,9 @@ pub fn generate_notes(
     let reggae_chop = if binaire { 1.0 / 16.0 } else { 1.0 / 12.0 };
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
+    // DERNIER voicing des nappes TENUES (balise `<NAPPES>`) — conduit par
+    // proximité au suivant (renversements choisis, conduite de voix).
+    let mut last_pad_voicing: Option<Vec<u8>> = None;
     // APPIUS d'arrangement (pistes Lead/Accent) : un accord plaqué TENU
     // 1 temps. Règle (Eric) : les appuis Lead et Accent ne doivent JAMAIS
     // être simultanés ni trop proches — un seul kind par mesure (hash), et
@@ -2996,6 +3138,16 @@ pub fn generate_notes(
         // mesure (modulations comprises). La mélodie, la basse, la pompe et
         // les drums ne sont jamais concernés.
         let harm_voicing: Vec<u8> = harmony_voicing(chord, bass_note, keymap.at(mes_cour), cfg.diatonic_ext);
+        // NAPPES (balise `<NAPPES>`) : le voicing suit une CONDUITE DE VOIX
+        // (renversements choisis par proximité au voicing précédent) pour un
+        // enchaînement tenu et lié. Hors balise : voicing d'harmonie habituel.
+        let nappes_voicing: Vec<u8> = if sf.nappes {
+            let v = pad_voicing(&harm_voicing, last_pad_voicing.as_deref());
+            last_pad_voicing = Some(v.clone());
+            v
+        } else {
+            harm_voicing.clone()
+        };
         // VOIX DU LEAD (pompe/plaqué par style) : c'est aussi un ACCORD
         // PLAQUÉ → même voicing REGROUPÉ, sauf le skank REGGAE qui garde son
         // registre grave historique (transposé −12 pour descendre près de la
@@ -3068,9 +3220,9 @@ pub fn generate_notes(
         // ── Nappes (canal 3) — comping piano ou accord tenu. Voir
         //    `notes_nappes`.
         out.extend(notes_nappes(
-            cfg, &sf, str_mute, str_vol,
+            cfg, &sf, str_mute && !sf.nappes, str_vol,
             str_cfg.map_or(false, |t| t.program == 0),
-            &harm_voicing, seed, host_seed, ci, notes, notes_arrays,
+            &nappes_voicing, seed, host_seed, ci, notes, notes_arrays,
             bc, abs_beats, beats_per_bar as f64, &mut last_piano_abs,
         ));
         // ── Drums JAZZ / REGGAE + STRUCTURE — pattern du style par seed
@@ -4999,6 +5151,110 @@ mod tests_courtes {
         assert!(cfg.struct_flags(6, 4.0).stab);
         // Une annotation inconnue reste inerte.
         assert_eq!(cfg.struct_flags(7, 4.0), StructFlags::default());
+    }
+
+    /// NOUVEAUTES — `annot_kind` reconnaît NO SKANK, NO BASS et NAPPES.
+    #[test]
+    fn annot_kind_no_skank_no_bass_nappes() {
+        assert_eq!(annot_kind("NO SKANK"), AnnotKind::NoSkank);
+        assert_eq!(annot_kind("no skank"), AnnotKind::NoSkank);
+        assert_eq!(annot_kind("** NO SKANK"), AnnotKind::NoSkank);
+        assert_eq!(annot_kind("NO BASS"), AnnotKind::NoBass);
+        assert_eq!(annot_kind("** No Bass"), AnnotKind::NoBass);
+        assert_eq!(annot_kind("NAPPES"), AnnotKind::Nappes);
+        assert_eq!(annot_kind("NAPPES PAD"), AnnotKind::Nappes);
+        // « NO BASS » n'est pas confondu avec « NO DRUMS ».
+        assert_ne!(annot_kind("NO BASS"), AnnotKind::NoDrums);
+    }
+
+    /// NOUVEAUTES — drapeaux par mesure + catalogue.
+    #[test]
+    fn struct_flags_no_skank_no_bass_nappes() {
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 4.0, mark: Some("NO SKANK".into()), tag: None, ..Default::default() },
+            StructEv { beat: 8.0, mark: Some("NO BASS".into()), tag: None, ..Default::default() },
+            StructEv { beat: 12.0, end_beat: Some(16.0), mark: Some("NAPPES".into()), tag: None, ..Default::default() },
+        ];
+        assert!(cfg.struct_flags(1, 4.0).no_skank);
+        assert!(cfg.struct_flags(2, 4.0).no_bass);
+        let f = cfg.struct_flags(3, 4.0);
+        assert!(f.nappes && !f.melodic_muted() && !f.drums_muted());
+        // Aucune de ces annotations ne coupe le MÉLODIQUE entier.
+        assert!(!cfg.struct_flags(1, 4.0).melodic_muted());
+        assert!(!cfg.struct_flags(2, 4.0).melodic_muted());
+        // Programme du son tenu : violons par défaut, Pad 2 (warm) avec « PAD ».
+        assert_eq!(nappes_tag_program(&cfg.structure), Some(NAPPES_PROG_VIOLONS));
+        let pad = vec![StructEv { beat: 0.0, mark: Some("NAPPES PAD".into()), ..Default::default() }];
+        assert_eq!(nappes_tag_program(&pad), Some(NAPPES_PROG_PAD));
+        assert_eq!(nappes_tag_program(&[]), None);
+    }
+
+    /// NOUVEAUTES — le générateur coupe la pompe du lead (NO SKANK) et la
+    /// basse (NO BASS) sur leur plage, SANS toucher au reste.
+    #[test]
+    fn generate_notes_no_skank_no_bass_coupent_les_pistes() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
+        let beats = vec![4.0; 8];
+        let mut cfg = cfg_test();
+        cfg.structure = vec![
+            StructEv { beat: 4.0, mark: Some("NO SKANK".into()), tag: None, ..Default::default() }, // m1
+            StructEv { beat: 8.0, mark: Some("NO BASS".into()), tag: None, ..Default::default() },  // m2
+        ];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let in_bar = |ch: u8, b0: f64| {
+            out.iter().any(|n| n.channel == ch && n.start_time >= b0 && n.start_time < b0 + 4.0)
+        };
+        // Lead coupé en m1, présent en m0.
+        assert!(in_bar(CH_LEAD, 0.0), "lead présent avant la balise");
+        assert!(!in_bar(CH_LEAD, 4.0), "NO SKANK : pompe du lead coupée (m1)");
+        // Basse coupée en m2, présente en m3 (run d'accords identiques filtré
+        // mesure par mesure).
+        assert!(!in_bar(CH_BASS, 8.0), "NO BASS : basse coupée (m2)");
+        assert!(in_bar(CH_BASS, 12.0), "basse présente après la balise (m3)");
+    }
+
+    /// NOUVEAUTES — la balise `<NAPPES>` force la piste Nappes (canal 3)
+    /// même si ELLE EST ABSENTE, avec un son TENU (durée = accord) dans sa
+    /// plage uniquement.
+    #[test]
+    fn generate_notes_nappes_force_la_piste_meme_absente() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 4];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.tracks.retain(|t| t.channel != CH_STR); // piste Nappes SUPPRIMÉE
+        // Sans balise : aucune note nappes.
+        let out0 = generate_notes(&notes_arrays, &beats, &cfg);
+        assert!(!out0.iter().any(|n| n.channel == CH_STR), "sans balise : nappes muettes");
+        // <NAPPES> sur la plage m1..m3 : notes TENUES sur CH_STR.
+        cfg.structure = vec![StructEv {
+            beat: 4.0, end_beat: Some(12.0), mark: Some("NAPPES".into()), tag: None, ..Default::default()
+        }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let nappes: Vec<&CustomNote> = out.iter().filter(|n| n.channel == CH_STR).collect();
+        assert!(!nappes.is_empty(), "balise <NAPPES> : nappes attendues");
+        assert!(nappes.iter().all(|n| n.start_time >= 4.0 && n.start_time < 12.0),
+            "nappes uniquement dans la plage");
+        assert!(nappes.iter().any(|n| (n.duration - 4.0).abs() < 1e-9),
+            "accord TENU sur la mesure");
+    }
+
+    /// NOUVEAUTES — conduite de voix des nappes : chaque note est placée à
+    /// l'octave la plus proche du voicing précédent (renversement choisi).
+    #[test]
+    fn pad_voicing_conduite_de_voix() {
+        let c = voicing_regroupe(&[60, 64, 67]); // C E G
+        assert_eq!(pad_voicing(&c, None), c, "sans précédent : inchangé");
+        assert_eq!(pad_voicing(&[], Some(&[48])), Vec::<u8>::new());
+        let prev = vec![48u8, 52, 55];
+        let v = pad_voicing(&c, Some(&prev));
+        assert_eq!(v.len(), 3);
+        for pc in [0u8, 4, 7] {
+            assert!(v.iter().any(|&p| p % 12 == pc), "classe {pc} absente");
+        }
+        assert!(v.iter().all(|&p| (48..=84).contains(&p)), "hors fenêtre de registre");
+        // Le voicing conduit colle au précédent : distance nulle ici.
+        assert_eq!(v, vec![48u8, 52, 55], "renversement au plus près du précédent");
     }
 
     /// STRUCTURE — DROP = retour PLEIN : annule les réductions de la mesure.
