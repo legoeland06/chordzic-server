@@ -445,13 +445,16 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
         depth: e.depth,
     }).collect();
 
-    // Balise `<NAPPES>` : garantir une piste Nappes (canal 3) au son TENU —
+    // Balise `<NAPPES>` : IMPOSE l'instrument de la piste Nappes (canal 3) —
     // VIOLONS (String Ensemble 2, GM 48) par défaut, Pad 2 (warm, GM 89) si la
-    // balise porte le mot « PAD ». Créée MUETTE si ABSENTE : la balise
-    // l'ACTIVE sur sa plage (`generate_notes`), sans l'imposer au reste du
-    // morceau. Une piste Nappes existante est conservée telle quelle.
+    // balise porte le mot « PAD ». La piste est créée (MUETTE) si elle est
+    // ABSENTE ; sinon son PROGRAMME est REMPLACÉ (mute/volume conservés) :
+    // c'est la balise qui décide de la couleur du pad, pas l'instrument réglé
+    // sur la piste.
     if let Some(prog) = render::nappes_tag_program(&structure) {
-        if !tracks.iter().any(|t| t.channel == render::CH_STR) {
+        if let Some(t) = tracks.iter_mut().find(|t| t.channel == render::CH_STR) {
+            t.program = prog;
+        } else {
             tracks.push(render::TrackCfg::melodic(render::CH_STR, prog, 60).mute(true));
         }
     }
@@ -2810,6 +2813,37 @@ mod tests {
         assert!(in_bar(3, 12.0) && in_bar(3, 16.0), "NAPPES : canal 3 forcé (m3/m4)");
         assert!(!in_bar(3, 0.0) && !in_bar(3, 4.0) && !in_bar(3, 8.0),
             "NAPPES : canal 3 muet hors plage");
+    }
+
+    /// `<NAPPES>` / `<NAPPES PAD>` IMPOSE l'instrument de la piste Nappes
+    /// (même si elle existe déjà avec un autre programme) — demande Eric
+    /// 06/10 : « la balise provoque ce changement d'instrument ».
+    #[test]
+    fn nappes_tag_impose_l_instrument() {
+        let mk = |mark: Option<&str>, with_track: bool| {
+            let mut tr = vec![serde_json::json!({ "channel": 3, "program": 0, "volume": 60, "mute": false, "drums": false })];
+            if !with_track {
+                tr.clear();
+            }
+            let mut v = serde_json::json!({
+                "sequence": [{ "notes": ["C3", "Eb3", "G3"], "beats": 4.0 }],
+                "tracks": tr
+            });
+            if let Some(m) = mark {
+                v["structure"] = serde_json::json!([{ "beat": 0.0, "mark": m, "end_beat": 4.0, "depth": 0 }]);
+            }
+            let b: PlayReq = serde_json::from_value(v).unwrap();
+            render_cfg_from_req(&b)
+        };
+        let prog_of = |c: &render::RenderCfg| c.tracks.iter().find(|t| t.channel == 3).map(|t| (t.program, t.mute));
+        // Piste EXISTANTE (program 0 = piano) : remplacée par violons (48).
+        assert_eq!(prog_of(&mk(Some("NAPPES"), true)), Some((render::NAPPES_PROG_VIOLONS, false)));
+        // ... par Pad 2 (warm) (89) avec PAD.
+        assert_eq!(prog_of(&mk(Some("NAPPES PAD"), true)), Some((render::NAPPES_PROG_PAD, false)));
+        // Piste ABSENTE : créée MUETTE au bon programme (activée par la balise).
+        assert_eq!(prog_of(&mk(Some("NAPPES"), false)), Some((render::NAPPES_PROG_VIOLONS, true)));
+        // Sans balise : programme de la piste conservé tel quel (piano).
+        assert_eq!(prog_of(&mk(None, true)), Some((0, false)));
     }
     // ── Métronome EXTERNE (metro1.2.py) ────────────────────────────
 

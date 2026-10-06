@@ -287,14 +287,15 @@ normalisation anti-saturation, cycle de vie des grilles.
   (annotations cumulables, indépendantes des coupures) ; la pompe lead est
   coupée dès la génération (`notes_lead`, pour préserver le RIFF) et l'Accent
   au **filtre final** mesure par mesure (les runs d'accords identiques sont
-  donc coupés correctement) ; création de la piste Nappes dans
-  `render_cfg_from_req` (programme violons/pad selon la balise) et côté
+  donc coupés correctement) ; piste Nappes dans
+  `render_cfg_from_req` (**programme violons/pad IMPOSÉ** selon la balise —
+  piste remplacée ou créée muette) et côté
   frontend (`lib/nappesTrack.ts`). Catalogue et vocabulaire frontend mis à
-  jour (panneau Annotations automatique). Tests : **388 serveur** (6 nouveaux :
+  jour (panneau Annotations automatique). Tests : **389 serveur** (7 nouveaux :
   vocabulaire, drapeaux, mutes lead/basse/accent, RIFF conservé, piste Nappes
-  forcée + **legato** même en piste piano, conduite de voix, + E2E API),
-  0 warning ; **1230 frontend** (dont `nappesTrack` + balises composées). Vérifié
-  en réel sur :4000.
+  forcée + **legato** même en piste piano, **instrument IMPOSÉ**, conduite de
+  voix, + E2E API), 0 warning ; **1230 frontend** (dont `nappesTrack` + balises
+  composées). Vérifié en réel sur :4000.
 
   🔧 **Correctif parsing (06/10, soir)** — les balises **composées** (`<NO SKANK>`,
   `<NAPPES PAD>`, `<DRUMS ONLY>`…) cassaient le **regroupement en capsules** et la
