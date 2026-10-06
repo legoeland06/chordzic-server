@@ -293,7 +293,19 @@ normalisation anti-saturation, cycle de vie des grilles.
   jour (panneau Annotations automatique). Tests : **388 serveur** (6 nouveaux :
   vocabulaire, drapeaux, mutes lead/basse/accent, RIFF conservé, piste Nappes
   forcée + **legato** même en piste piano, conduite de voix, + E2E API),
-  0 warning ; **1227 frontend** (dont 4 `nappesTrack`). Vérifié en réel sur :4000.
+  0 warning ; **1230 frontend** (dont `nappesTrack` + balises composées). Vérifié
+  en réel sur :4000.
+
+  🔧 **Correctif parsing (06/10, soir)** — les balises **composées** (`<NO SKANK>`,
+  `<NAPPES PAD>`, `<DRUMS ONLY>`…) cassaient le **regroupement en capsules** et la
+  segmentation du champ d'édition : deux regexs frontend n'acceptaient que des
+  noms d'un SEUL mot (`[A-Za-z][A-Za-z0-9]*` → la ligne `<NO SKANK>` était comptée
+  comme des accords). Corrigé par des helpers partagés (`types/chord.ts` :
+  `hasTag` + `tagSegments`, noms QUELCONQUES `[^<>]+` — **espaces, underscore**
+  **et tiret** admis) utilisés par `grilleGroups` (capsules) et `inputSegments`
+  (édition), et `stripSectionTags` élargi. Le contrôle des commentaires passe
+  AVANT les balises (ordre de `parseGrille`). Tests : 1230 frontend ; le serveur
+  acceptait déjà les variantes (`annot_kind` tokenise espaces/underscore/tiret).
 
 - **Apprentissage par SECTION (05/10/2026)** — 🎓 le moteur d'apprentissage
   prend désormais en compte les **balises** des morceaux (`<Intro>`, `<Couplet>`,

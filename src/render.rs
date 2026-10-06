@@ -5170,6 +5170,11 @@ mod tests_courtes {
         assert_eq!(annot_kind("** No Bass"), AnnotKind::NoBass);
         assert_eq!(annot_kind("NAPPES"), AnnotKind::Nappes);
         assert_eq!(annot_kind("NAPPES PAD"), AnnotKind::Nappes);
+        // Variantes underscore / tiret (mêmes précautions que le frontend).
+        assert_eq!(annot_kind("NO_SKANK"), AnnotKind::NoSkank);
+        assert_eq!(annot_kind("NO-SKANK"), AnnotKind::NoSkank);
+        assert_eq!(annot_kind("NO_BASS"), AnnotKind::NoBass);
+        assert_eq!(annot_kind("NAPPES_PAD"), AnnotKind::Nappes);
         // « NO BASS » n'est pas confondu avec « NO DRUMS ».
         assert_ne!(annot_kind("NO BASS"), AnnotKind::NoDrums);
     }
