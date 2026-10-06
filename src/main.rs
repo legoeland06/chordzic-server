@@ -2778,6 +2778,7 @@ mod tests {
         let tracks = serde_json::json!([
             { "channel": 0, "program": 51, "volume": 60, "mute": false, "drums": false },
             { "channel": 2, "program": 33, "volume": 70, "mute": false, "drums": false },
+            { "channel": 4, "program": 2,  "volume": 50, "mute": false, "drums": false },
             { "channel": 9, "program": 1,  "volume": 90, "mute": false, "drums": true  }
         ]);
         let payload = serde_json::json!({
@@ -2802,6 +2803,8 @@ mod tests {
         };
         assert!(in_bar(0, 0.0), "lead (skank) présent avant NO SKANK");
         assert!(!in_bar(0, 4.0), "NO SKANK : pompe du lead coupée (m1)");
+        assert!(in_bar(4, 0.0), "accent présent avant NO SKANK");
+        assert!(!in_bar(4, 4.0), "NO SKANK : canal Accent coupé (m1)");
         assert!(in_bar(2, 0.0), "basse présente avant NO BASS");
         assert!(!in_bar(2, 8.0), "NO BASS : basse coupée (m2)");
         assert!(in_bar(3, 12.0) && in_bar(3, 16.0), "NAPPES : canal 3 forcé (m3/m4)");

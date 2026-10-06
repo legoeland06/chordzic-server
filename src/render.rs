@@ -2103,7 +2103,9 @@ fn notes_nappes(
     if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
         let sv = sc(str_vol, 127);
         let is_piano = str_is_piano;
-        if is_piano {
+        // La balise `<NAPPES>` impose des nappes TENUES (legato) : même sur
+        // une piste piano (program 0), on joue l'accord tenu, pas le comping.
+        if is_piano && !sf.nappes {
             if bc < 2.0 {
                 // Règle 2 (Eric) : accords de MOINS de 2 temps → toutes
                 // les règles de comping disparaissent, plaqué simple sur
@@ -2448,8 +2450,11 @@ fn notes_lead(
 // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
 // la walking bass, le comping piano et la drums faire le travail.
 if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
-    && !sf.vamp && !sf.stab && !sf.riff
+    && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank
 {
+    // (<NO SKANK> : la pompe/skank est coupée sur la mesure ; le RIFF —
+    //  autre usage du canal lead — reste joué, et l'Accent est coupé plus
+    //  loin par le filtre final.)
     let lv = sc(lead_vol, 127);
     let reggae_pompe = cfg.pattern == "reggae";
     // REGGAE (binaire ET ternaire) : la pompe lead est transposée
@@ -2873,11 +2878,13 @@ if !cfg.structure.is_empty() {
             }
             return true;
         }
-        // NO SKANK / NO BASS : coupe la pompe/skank du lead / la basse sur
-        // la mesure (indépendamment des autres coupures).
-        if n.channel == CH_LEAD && sf.no_skank {
+        // NO SKANK : coupe aussi le canal ACCENT (2&4 + appuis) sur la
+        // mesure — la pompe du lead est, elle, coupée dès la génération
+        // (`notes_lead`, pour préserver un éventuel RIFF sur le canal lead).
+        if n.channel == CH_ACC && sf.no_skank {
             return false;
         }
+        // NO BASS : coupe la basse sur la mesure.
         if n.channel == CH_BASS && sf.no_bass {
             return false;
         }
@@ -5208,10 +5215,40 @@ mod tests_courtes {
         // Lead coupé en m1, présent en m0.
         assert!(in_bar(CH_LEAD, 0.0), "lead présent avant la balise");
         assert!(!in_bar(CH_LEAD, 4.0), "NO SKANK : pompe du lead coupée (m1)");
+        // Accent coupé aussi sur la plage (règle Eric 06/10).
+        assert!(in_bar(CH_ACC, 0.0), "accent présent avant la balise");
+        assert!(!in_bar(CH_ACC, 4.0), "NO SKANK : canal Accent coupé (m1)");
         // Basse coupée en m2, présente en m3 (run d'accords identiques filtré
         // mesure par mesure).
         assert!(!in_bar(CH_BASS, 8.0), "NO BASS : basse coupée (m2)");
         assert!(in_bar(CH_BASS, 12.0), "basse présente après la balise (m3)");
+    }
+
+    /// NO SKANK coupe la POMPE mais PRÉSERVE un éventuel RIFF (canal lead).
+    #[test]
+    fn no_skank_coupe_la_pompe_mais_garde_le_riff() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 4];
+        let beats = vec![4.0; 4];
+        let lead_count = |structure: Vec<StructEv>| {
+            let mut cfg = cfg_test();
+            cfg.reggae.riff_human = 0;
+            cfg.structure = structure;
+            generate_notes(&notes_arrays, &beats, &cfg)
+                .iter()
+                .filter(|n| n.channel == CH_LEAD)
+                .count()
+        };
+        // NO SKANK seul sur toute la plage : aucune note lead (pompe coupée).
+        let sans = lead_count(vec![StructEv {
+            beat: 0.0, end_beat: Some(16.0), mark: Some("NO SKANK".into()), tag: None, ..Default::default()
+        }]);
+        assert_eq!(sans, 0, "NO SKANK : la pompe est coupée");
+        // NO SKANK + RIFF : le motif reste joué sur le canal lead.
+        let avec = lead_count(vec![
+            StructEv { beat: 0.0, end_beat: Some(16.0), mark: Some("NO SKANK".into()), tag: None, ..Default::default() },
+            StructEv { beat: 0.0, mark: Some("RIFF".into()), tag: None, ..Default::default() },
+        ]);
+        assert!(avec > 0, "NO SKANK : le RIFF doit rester (obtenu {avec})");
     }
 
     /// NOUVEAUTES — la balise `<NAPPES>` force la piste Nappes (canal 3)
@@ -5237,6 +5274,23 @@ mod tests_courtes {
             "nappes uniquement dans la plage");
         assert!(nappes.iter().any(|n| (n.duration - 4.0).abs() < 1e-9),
             "accord TENU sur la mesure");
+        // Même sur une piste Nappes PIANO (program 0), `<NAPPES>` reste
+        // LEGATO (accord tenu) — jamais le comping plaqué/espacé.
+        let mut cfg2 = cfg_test();
+        for t in cfg2.tracks.iter_mut() {
+            if t.channel == CH_STR { t.program = 0; }
+        }
+        cfg2.structure = vec![StructEv {
+            beat: 4.0, end_beat: Some(12.0), mark: Some("NAPPES".into()), tag: None, ..Default::default()
+        }];
+        let out2 = generate_notes(&notes_arrays, &beats, &cfg2);
+        let n2: Vec<&CustomNote> = out2
+            .iter()
+            .filter(|n| n.channel == CH_STR && n.start_time >= 4.0 && n.start_time < 12.0)
+            .collect();
+        assert!(!n2.is_empty(), "NAPPES piano : nappes attendues");
+        assert!(n2.iter().all(|n| (n.duration - 4.0).abs() < 1e-9),
+            "NAPPES : accords TENUS (legato) même en piste piano");
     }
 
     /// NOUVEAUTES — conduite de voix des nappes : chaque note est placée à
