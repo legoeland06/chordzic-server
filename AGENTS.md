@@ -100,7 +100,7 @@ dossier `tests/` externe.
   `CustomNote::drums(...)`, `CustomNote::plaque(...)`.
 - **0 warning** à la compilation : `cargo build` doit être silencieux (le code mort se
   supprime, ou passe en `#[cfg(test)]` s'il n'est utilisé que par les tests).
-- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 389,
+- Tout nouveau comportement musical ⇒ **test serveur** ajouté (compteur actuel : 392,
   à mettre à jour dans README + ce fichier).
 - Correspondance Live ≡ Navig : la lecture passe par le **même** `build_all_notes` /
   `generate_notes` que le rendu (ne jamais réécrire un chemin de lecture parallèle —

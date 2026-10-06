@@ -95,6 +95,7 @@ use routes::render::{
     render_wav, samples_list,
 };
 use routes::mpe::{mpe, mpe_reset, mpe_state, rec_midi, rec_midi_state};
+use routes::telemetry::{telemetry_ingest, telemetry_report, telemetry_reset};
 use routes::metro::{get_click, metro_calibrate, metro_devices, metro_start, metro_state, metro_stop, metro_sync, navig_click_start, navig_click_stop, post_click};
 use midi::{init_midi, note_midi, ChordEv, Live, LiveTrack};
 
@@ -726,6 +727,10 @@ fn build_app(state: AppState) -> Router {
         .route("/piano-note", post(piano_note))
         .route("/samples-list", get(samples_list))
         .route("/annotations", get(annotations))
+        .route(
+            "/telemetry",
+            post(telemetry_ingest).get(telemetry_report).delete(telemetry_reset),
+        )
         .route("/sample-file/:name", get(sample_file))
         .route("/pad-sample", post(pad_upload).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/pad-samples", get(pad_samples))
@@ -2844,6 +2849,37 @@ mod tests {
         assert_eq!(prog_of(&mk(Some("NAPPES"), false)), Some((render::NAPPES_PROG_VIOLONS, true)));
         // Sans balise : programme de la piste conservé tel quel (piano).
         assert_eq!(prog_of(&mk(None, true)), Some((0, false)));
+    }
+
+    /// TÉLÉMÉTRIE d'usage (07/10) : ingestion d'un lot → agrégat → remise à zéro.
+    /// Écrit dans un dossier TEMPORAIRE (env CHORDZIC_TELEMETRY_DIR) — les
+    /// compteurs réels de l'utilisateur ne sont jamais touchés.
+    #[tokio::test]
+    async fn api_telemetry_ingest_report_reset() {
+        let tmp = std::env::temp_dir().join(format!("cz_tel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::env::set_var("CHORDZIC_TELEMETRY_DIR", &tmp);
+        let app = build_app(test_state());
+        let (_s, _b) = req(&app, "DELETE", "/telemetry", None).await; // propre
+        let body = serde_json::json!({ "events": [
+            { "kind": "click", "id": "transport|Play" },
+            { "kind": "click", "id": "transport|Play" },
+            { "kind": "range", "id": "reggae|fill_rate" }
+        ]});
+        let (s, b) = req(&app, "POST", "/telemetry", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let (_s, b) = req(&app, "GET", "/telemetry", None).await;
+        let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["events"], 3, "{b}");
+        assert_eq!(v["counters"]["click|transport|Play"], 2, "{b}");
+        assert_eq!(v["counters"]["range|reggae|fill_rate"], 1, "{b}");
+        // Remise à zéro.
+        let (_s, _b) = req(&app, "DELETE", "/telemetry", None).await;
+        let (_s, b) = req(&app, "GET", "/telemetry", None).await;
+        let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["events"], 0, "{b}");
+        std::env::remove_var("CHORDZIC_TELEMETRY_DIR");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
     // ── Métronome EXTERNE (metro1.2.py) ────────────────────────────
 

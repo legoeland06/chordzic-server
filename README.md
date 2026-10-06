@@ -173,6 +173,7 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | GET | `/presets` · GET/POST/DELETE `/presets/:name` | **PRESETS DE SESSION** (kit par piste, instruments, pattern, groove, walking, variabilité reggae, FX) — fichiers JSON dans `~/ChordZIC/presets/` ; liste légère (badges) puis document complet |
 | POST | `/export-midi` | **EXPORT MIDI** de l'arrangement (même body que `/render-wav`) → fichier `.mid` : **SMF format 1** multi-pistes (une piste nommée par piste du projet, tempo + signature en piste conducteur) ; `midi_channel` = export d'UNE piste (format 0), `include_muted` = inclure les pistes muettes, `filename` = nom du morceau |
 | (champ) | `tonality: { tonic, minor }` | **TONALITÉ** (assistant d'harmonie, frontend) sur `/play`, `/render-wav`, `/render-notes`, `/export-midi`… : figures diatoniques (**RIFF** puisant dans la gamme, **approche de BREAK**) |
+| GET/POST/DELETE | `/telemetry` | **TÉLÉMÉTRIE D'USAGE LOCALE** — `POST` ingère des compteurs `{kind,id}` (le frontend envoie l'usage des contrôles par lots), `GET` renvoie l'agrégat, `DELETE` remet à zéro. Stockage `~/ChordZIC/telemetry/usage.json`. **Aucune donnée ne quitte la machine** (pas de contenu, pas d'identifiant) |
 
 ## Tracks MIDI par défaut
 
@@ -264,6 +265,19 @@ Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
 normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **Télémétrie d'usage LOCALE (07/10/2026)** — 📊 savoir quels **contrôles** de
+  l'interface sont réellement utilisés (boutons, curseurs, menus), pour guider
+  l'ergonomie. Le **frontend** pose un écouteur global en phase de capture
+  (`lib/telemetry.ts` : `click` + `change` sur `button`/`range`/`select`…) et
+  envoie des **compteurs agrégés** par lots (`POST /telemetry`) ; l'identifiant
+  d'un contrôle est `zone|libellé` (`data-tel` prioritaire, sinon `aria-label`/
+  `title`/texte). Le **serveur** (`routes/telemetry.rs`) accumule dans
+  `~/ChordZIC/telemetry/usage.json` (écriture atomique, bornes anti-emballement).
+  **Aucune donnée ne quitte la machine** : pas de contenu, pas d'horodatage par
+  événement, uniquement des **totaux par contrôle**. Désactivable :
+  `localStorage['chordzic_telemetry']='off'`. Routes : `GET/POST/DELETE /telemetry`.
+  Tests : 392 serveur (+3), 1236 frontend (+6), 0 warning.
 
 - **Balises NO SKANK / NO BASS / NAPPES (06/10/2026)** — 🏷️ trois nouvelles
   annotations de **plage** dans le champ d'édition (encadrement

@@ -11,3 +11,4 @@ pub(crate) mod misc;
 pub(crate) mod play;
 pub(crate) mod render;
 pub(crate) mod mpe;
+pub(crate) mod telemetry;
