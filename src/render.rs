@@ -612,6 +612,11 @@ pub struct TrackCfg {
     pub bank_msb: u8,
     pub bank_lsb: u8,
     pub fx: crate::dsp::Fx,  // Effets par piste (reverb/chorus/delay/drive)
+    /// TRANSPOSITION GLOBALE de la piste (demi-tons, −36..+36). Toutes les
+    /// notes de la piste sont décalées chromatiquement au rendu / à la
+    /// lecture. JAMAIS appliquée aux pistes de percussion (hauteur des kits
+    /// GM — canal 9 natif ou piste marquée `drums`). 0 = aucun décalage.
+    pub transpose: i32,
 }
 
 /// Constructeurs de piste (refacto 24/09/2026).
@@ -633,6 +638,7 @@ impl TrackCfg {
             bank_msb: 0,
             bank_lsb: 0,
             fx: crate::dsp::Fx::default(),
+            transpose: 0,
         }
     }
 
@@ -667,6 +673,43 @@ impl TrackCfg {
     pub fn fx(mut self, fx: crate::dsp::Fx) -> Self {
         self.fx = fx;
         self
+    }
+
+    /// TRANSPOSITION GLOBALE de la piste (demi-tons, −36..+36). Bornée à la
+    /// plage demandée ; sans effet sur les pistes de percussion (voir
+    /// `transpose_of`).
+    pub fn transpose(mut self, semi: i32) -> Self {
+        self.transpose = semi.clamp(-36, 36);
+        self
+    }
+}
+
+/// TRANSPOSITION d'une piste : nombre de demi-tons à appliquer au canal
+/// `channel`, ou 0 si la piste n'existe pas / est une piste de percussion.
+///
+/// Les pistes de percussion (canal 9 natif, ou piste marquée `drums`) ne sont
+/// JAMAIS transposées : une note de kit GM n'a pas de hauteur musicale — la
+/// décaler produirait un autre instrument, pas une transposition.
+/// Fonction pure (testée).
+pub fn transpose_of(tracks: &[TrackCfg], channel: u8) -> i32 {
+    if channel == CH_DRUMS {
+        return 0;
+    }
+    match tracks.iter().find(|t| t.channel == channel) {
+        Some(t) if !t.drums => t.transpose.clamp(-36, 36),
+        _ => 0,
+    }
+}
+
+/// Applique la TRANSPOSITION GLOBALE des pistes à une liste de notes :
+/// chaque note est décalée des demi-tons de sa piste (clamp 0..127). Les
+/// pistes de percussion sont ignorées. Fonction pure (testée).
+pub fn apply_transpose(notes: &mut [CustomNote], tracks: &[TrackCfg]) {
+    for n in notes.iter_mut() {
+        let d = transpose_of(tracks, n.channel);
+        if d != 0 {
+            n.pitch = (n.pitch as i32 + d).clamp(0, 127) as u8;
+        }
     }
 }
 
@@ -1296,6 +1339,10 @@ pub fn generate_smf_fmt0(
     // La génération musicale est centralisée dans `generate_notes()`,
     // partagée avec le PianoRoll via l'endpoint /render-notes.
     let mut notes = generate_notes(notes_arrays, beats, cfg);
+    // TRANSPOSITION GLOBALE des pistes (hors percussion) — appliquée AVANT
+    // la redirection des pistes drums vers le canal 9, pour que le décalage
+    // soit résolu sur le canal de la piste.
+    apply_transpose(&mut notes, &cfg.tracks);
     // Pistes percussion (drums, canal ≠ 9 — ex. « Percus » canal 1) :
     // leurs notes sont redirigées vers le canal drums natif 9 (le kit
     // sonne quel que soit le canal de saisie — le PianoRoll, lui, garde
@@ -4001,7 +4048,7 @@ mod tests {
             use432: false,
             tracks: vec![TrackCfg {
                 channel: 5, program: 1, volume: 100, mute: false, drums: true,
-                bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+                bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
             }],
         };
         let notes = vec![CustomNote::drums(0.0, 36, 0.25, 100)];
@@ -4024,11 +4071,11 @@ mod tests {
             tracks: vec![
                 TrackCfg {
                     channel: 5, program: 1, volume: 100, mute: false, drums: true,
-                    bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+                    bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
                 },
                 TrackCfg {
                     channel: 9, program: 1, volume: 100, mute: false, drums: false,
-                    bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+                    bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
                 },
             ],
         };
@@ -4258,6 +4305,41 @@ mod tests {
         assert_eq!(evs[0], (15, 55, 127));
     }
 
+    /// TRANSPOSITION GLOBALE (12/10/2026) : la transposition d'une piste
+    /// décale TOUTES les notes du SMF rendu (canal mélodique), sans toucher
+    /// la percussion (canal 9).
+    #[test]
+    fn generate_smf_fmt0_applique_la_transposition_des_pistes() {
+        let notes_arrays = vec![vec![60u8, 64, 67]]; // C4 E4 G4
+        let beats = vec![4.0];
+        let mk = |semi: i32| {
+            RenderCfg::builder()
+                .tempo(120).pattern("rock").groove("ternaire").sig("4/4")
+                .seed(Some(0))
+                .tracks(vec![
+                    TrackCfg::melodic(0, 51, 100).transpose(semi),
+                    TrackCfg::melodic(2, 33, 100),
+                    TrackCfg::drums(9, 1, 90),
+                ])
+                .build()
+        };
+        let smf0 = generate_smf_fmt0(&notes_arrays, &beats, &mk(0));
+        let smf12 = generate_smf_fmt0(&notes_arrays, &beats, &mk(12));
+        let lead = |smf: &[u8]| -> Vec<u8> {
+            parse_smf_notes(smf).iter().filter(|(c, _, _)| *c == 0).map(|(_, p, _)| *p).collect()
+        };
+        let (l0, l12) = (lead(&smf0), lead(&smf12));
+        assert!(!l0.is_empty(), "le lead doit produire des notes");
+        assert_eq!(l0.len(), l12.len());
+        for (a, b) in l0.iter().zip(l12.iter()) {
+            assert_eq!(*a as i32 + 12, *b as i32, "chaque note du lead doit monter de 12");
+        }
+        let drums = |smf: &[u8]| -> Vec<u8> {
+            parse_smf_notes(smf).iter().filter(|(c, _, _)| *c == 9).map(|(_, p, _)| *p).collect()
+        };
+        assert_eq!(drums(&smf0), drums(&smf12), "la percussion ne doit jamais être transposée");
+    }
+
     /// PERCUS : une piste percussion sur un canal ≠ 9 (ex. « Percus » canal
     /// 1 de coolre.json) reçoit automatiquement les notes du générateur
     /// percus — cycle de 8 mesures ternaire/binaire (bongos, congas,
@@ -4273,11 +4355,11 @@ mod tests {
             diatonic_ext: false,
             use432: false,
             tracks: vec![
-                TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 9, program: 1, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 0, program: 16, volume: 114, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: 2, program: 32, volume: 109, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: 9, program: 1, volume: 127, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
                 // Piste PERCUS (comme coolre.json) : drums sur le canal 1.
-                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: 1, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ],
         };
         // 8 mesures de Cmaj (4 temps) = un cycle de percus complet.
@@ -4347,10 +4429,10 @@ mod tests {
     #[test]
     fn smf_custom_redirige_les_pistes_drums_vers_le_canal_9() {
         let tracks = vec![
-            TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            TrackCfg { channel: 1, program: 0,  volume: 80, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            TrackCfg { channel: 5, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-            TrackCfg { channel: 9, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+            TrackCfg { channel: 0, program: 51, volume: 60, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+            TrackCfg { channel: 1, program: 0,  volume: 80, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+            TrackCfg { channel: 5, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+            TrackCfg { channel: 9, program: 1,  volume: 90, mute: false, drums: true,  bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
         ];
         let notes = vec![
             CustomNote::note(0, 0.0, 60, 2.0, 100),
@@ -4400,12 +4482,12 @@ mod tests {
             diatonic_ext: false,
             use432: false,
             tracks: vec![
-                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: 5, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: 5, program: 0, volume: 80, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ],
         };
         let _ = &mut cfg;
@@ -4433,11 +4515,11 @@ mod tests_courtes {
             .sig("4/4").lead_inst(51)
             .seed(Some(0)) // déterministe pour les tests
             .tracks(vec![
-                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_STR, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_ACC, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ])
             .build()
     }
@@ -4452,7 +4534,7 @@ mod tests_courtes {
             .tempo(120).pattern("reggae").groove("binaire").sig("4/4")
             .seed(Some(7))
             .tracks(vec![
-                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ])
             .build();
         // Un seul accord de 8 temps (= 2 mesures en 4/4).
@@ -5504,7 +5586,7 @@ mod tests_courtes {
         cfg.groove = "binaire".into(); // positions de référence (croches droites)
         cfg.tracks.push(TrackCfg {
             channel: CH_PIANO, program: 0, volume: 100, mute: false, drums: false,
-            bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+            bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
         });
         // Sans annotation : AUCUNE note sur le canal Piano.
         let out = generate_notes(&notes_arrays, &beats, &cfg);
@@ -5556,7 +5638,7 @@ mod tests_courtes {
             cfg.groove = groove.into();
             cfg.tracks.push(TrackCfg {
                 channel: CH_PIANO, program: 0, volume: 100, mute: false,
-                drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default(),
+                drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
             });
             cfg.structure = vec![StructEv { beat: 4.0, mark: Some(mark.into()), tag: None,
                                               end_beat: None, depth: 0 }];
@@ -6423,7 +6505,7 @@ mod tests_courtes {
             .structure(vec![StructEv { beat: 0.0, mark: Some("RIFF".into()), ..Default::default() }])
             .tonality(ton)
             .tracks(vec![
-                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ])
             .build();
         let pcs = |ns: &[CustomNote]| {
@@ -6477,7 +6559,7 @@ mod tests_courtes {
             .structure(vec![StructEv { beat: 0.0, mark: Some("BREAK".into()), ..Default::default() }])
             .tonality(ton)
             .tracks(vec![
-                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_LEAD, program: 51, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ])
             .build();
         // Sans tonalité FOURNIE : la tonalité est DÉTECTÉE sur les accords
@@ -6518,9 +6600,9 @@ mod tests_triolets {
             diatonic_ext: false,
             use432: false,
             tracks: vec![
-                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
-                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, fx: Default::default() },
+                TrackCfg { channel: CH_LEAD, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_BASS, program: 1, volume: 100, mute: false, drums: false, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
+                TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
             ],
         }
     }
@@ -6934,7 +7016,7 @@ mod tests_triolets {
     fn constructeurs_trackcfg_posent_tous_les_champs() {
         let attendu = TrackCfg {
             channel: 3, program: 48, volume: 60, mute: false, drums: false,
-            bank_msb: 0, bank_lsb: 0, fx: crate::dsp::Fx::default(),
+            bank_msb: 0, bank_lsb: 0, transpose: 0, fx: crate::dsp::Fx::default(),
         };
         assert_eq!(format!("{:?}", TrackCfg::melodic(3, 48, 60)), format!("{attendu:?}"));
 
@@ -6948,12 +7030,55 @@ mod tests_triolets {
             .percus(true)
             .mute(true)
             .bank(128, 1)
+            .transpose(12)
             .fx(crate::dsp::Fx { reverb: 40, ..Default::default() });
         assert_eq!((chaine.channel, chaine.program, chaine.volume), (5, 4, 70));
         assert!(chaine.drums && chaine.mute);
         assert_eq!((chaine.bank_msb, chaine.bank_lsb), (128, 1));
+        assert_eq!(chaine.transpose, 12);
         assert_ne!(chaine.fx, crate::dsp::Fx::default());
         assert_eq!(chaine.fx.reverb, 40);
         assert_eq!(chaine.fx.chorus, 0);
+    }
+
+    /// TRANSPOSITION GLOBALE d'une piste (12/10/2026) : `transpose_of` renvoie
+    /// le décalage d'une piste mélodique, et 0 pour la percussion / l'inconnu.
+    #[test]
+    fn transpose_of_pistes_melodiques_et_percussion() {
+        let tracks = vec![
+            TrackCfg::melodic(0, 51, 60).transpose(12),
+            TrackCfg::melodic(2, 33, 70).transpose(-7),
+            TrackCfg::drums(1, 0, 80).transpose(24),   // percussion : ignorée
+            TrackCfg::melodic(9, 1, 90).transpose(5),  // canal 9 : ignoré
+        ];
+        assert_eq!(transpose_of(&tracks, 0), 12);
+        assert_eq!(transpose_of(&tracks, 2), -7);
+        assert_eq!(transpose_of(&tracks, 1), 0, "percus jamais transposée");
+        assert_eq!(transpose_of(&tracks, 9), 0, "canal 9 (kit) jamais transposé");
+        assert_eq!(transpose_of(&tracks, 7), 0, "piste absente → 0");
+        // Hors plage → bornée (le setter comme transpose_of clamment −36..+36).
+        assert_eq!(transpose_of(&vec![TrackCfg::melodic(4, 1, 60).transpose(99)], 4), 36);
+    }
+
+    /// `apply_transpose` décale les notes des pistes mélodiques, laisse la
+    /// percussion intacte, et borne le pitch à 0..127.
+    #[test]
+    fn apply_transpose_decale_clamp_et_ignore_percussion() {
+        let tracks = vec![
+            TrackCfg::melodic(0, 51, 60).transpose(12),
+            TrackCfg::melodic(2, 33, 70).transpose(-36),
+            TrackCfg::drums(1, 0, 80).transpose(12),
+        ];
+        let mut notes = vec![
+            CustomNote::note(0, 0.0, 60, 1.0, 100),   // lead → 72
+            CustomNote::note(2, 0.0, 24, 1.0, 100),   // bass −36 → 0 (clamp)
+            CustomNote::note(1, 0.0, 36, 1.0, 100),   // percus → inchangé
+            CustomNote::note(0, 1.0, 120, 1.0, 100),  // lead → 127 (clamp)
+        ];
+        apply_transpose(&mut notes, &tracks);
+        assert_eq!(notes[0].pitch, 72);
+        assert_eq!(notes[1].pitch, 0);
+        assert_eq!(notes[2].pitch, 36);
+        assert_eq!(notes[3].pitch, 127);
     }
 }

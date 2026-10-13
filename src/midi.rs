@@ -409,6 +409,11 @@ pub struct TrackCfg {
     pub bank_lsb: Option<u8>,
     /// Effets (reverb/chorus appliqués en live via CC MIDI 91/93).
     pub effects: Option<crate::dsp::Fx>,
+    /// TRANSPOSITION GLOBALE de la piste (demi-tons, −36..+36). Optionnel —
+    /// les clients qui ne l'envoient pas gardent la piste non transposée.
+    /// Jamais appliquée aux pistes de percussion.
+    #[serde(default)]
+    pub transpose: Option<i32>,
     /// Libellé de la piste (« Lead », « Drums », « Percus »…) — utilisé par
     /// l'EXPORT MIDI pour NOMMER les pistes du fichier (meta 0x03).
     /// Optionnel : les clients historiques ne l'envoient pas.
@@ -459,7 +464,7 @@ mod tests {
             channel: 5, program: Some(80), volume: Some(90), mute: Some(false),
             drums: None,
             bank_msb: None, bank_lsb: None,
-            effects: None, label: None,
+            effects: None, label: None, transpose: None,
         }]);
         let tracks = lc.tracks.lock().unwrap();
         assert_eq!(tracks.len(), 2, "la nouvelle piste doit être ajoutée");
@@ -479,7 +484,7 @@ mod tests {
             channel: 2, program: Some(40), volume: Some(55), mute: Some(false),
             drums: None,
             bank_msb: None, bank_lsb: None,
-            effects: None, label: None,
+            effects: None, label: None, transpose: None,
         }]);
         let tracks = lc.tracks.lock().unwrap();
         let t2 = tracks.iter().find(|t| t.channel == 2).unwrap();
@@ -497,7 +502,7 @@ mod tests {
             channel: 0, program: Some(10), volume: None, mute: None,
             drums: None,
             bank_msb: None, bank_lsb: None,
-            effects: None, label: None,
+            effects: None, label: None, transpose: None,
         }]);
         let tracks = lc.tracks.lock().unwrap();
         assert_eq!(tracks.len(), 1, "mise à jour sans duplication");

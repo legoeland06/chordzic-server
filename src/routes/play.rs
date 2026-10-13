@@ -557,6 +557,9 @@ pub(crate) async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>
                 velocity: v,
             });
         }
+        // TRANSPOSITION GLOBALE des pistes (hors percussion) — notes custom
+        // transposées AVANT le SMF ET le WAV (même liste).
+        render::apply_transpose(&mut merged, &rcfg.tracks);
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
         let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
         let tb = merged.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max);
@@ -564,7 +567,10 @@ pub(crate) async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>
     } else {
         let smf = render::generate_smf_fmt0(&notes_arrays, &beats, &rcfg);
         let tb = beats.iter().sum();
-        let classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
+        let mut classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
+        // TRANSPOSITION GLOBALE des pistes (hors percussion) pour le chemin
+        // MIXÉ / par moteur (le SMF ci-dessus l'applique déjà en interne).
+        render::apply_transpose(&mut classic, &rcfg.tracks);
         (smf, tb, classic)
     };
 

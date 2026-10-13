@@ -209,6 +209,9 @@ pub(crate) async fn render_wav(
             });
         }
 
+        // TRANSPOSITION GLOBALE des pistes (hors percussion) — appliquée aux
+        // notes custom AVANT de construire le SMF ET le WAV mixé (même liste).
+        render::apply_transpose(&mut merged, &rcfg.tracks);
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
         let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
         let tb = merged.iter()
@@ -218,7 +221,11 @@ pub(crate) async fn render_wav(
     } else {
         let smf = render::generate_smf_fmt0(&notes_arrays, &beats, &rcfg);
         let tb = beats.iter().sum();
-        let classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
+        let mut classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
+        // TRANSPOSITION GLOBALE des pistes (hors percussion) — le SMF ci-dessus
+        // l'applique déjà en interne ; ici c'est la liste utilisée pour le
+        // rendu MIXÉ (effets/kit) et le rendu par moteur.
+        render::apply_transpose(&mut classic, &rcfg.tracks);
         (smf, tb, classic)
     };
 

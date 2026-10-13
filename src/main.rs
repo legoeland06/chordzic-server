@@ -422,6 +422,7 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
                     .mute(tc.mute.unwrap_or(false))
                     .bank(tc.bank_msb.unwrap_or(0), tc.bank_lsb.unwrap_or(0))
                     .fx(tc.effects.unwrap_or_default())
+                    .transpose(tc.transpose.unwrap_or(0))
             })
             .collect()
     } else {
@@ -521,7 +522,7 @@ fn build_all_notes(
     rcfg: &render::RenderCfg,
 ) -> Vec<render::CustomNote> {
     let excluded = b.exclude_channel;
-    let out = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
+    let mut out = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
         let custom_channels: std::collections::HashSet<u8> = b
             .custom_channels
             .iter()
@@ -556,6 +557,11 @@ fn build_all_notes(
     } else {
         render::generate_notes(notes_arrays, beats, rcfg)
     };
+    // TRANSPOSITION GLOBALE des pistes (hors percussion) : appliquée au
+    // résultat FINAL (notes classiques ET notes PianoRoll custom), APRÈS la
+    // redirection des pistes drums vers le canal 9 — les notes de kit
+    // (canal 9) ne sont donc jamais transposées (voir render::transpose_of).
+    render::apply_transpose(&mut out, &rcfg.tracks);
     // Play-along REC : le canal en cours d'enregistrement est EXCLU de la
     // lecture (l'utilisateur joue cette piste lui-même — il entend les
     // autres en accompagnement).
@@ -1235,6 +1241,54 @@ mod tests {
             oublies.is_empty(),
             "champ(s) de RenderCfg NON alimentés par render_cfg_from_req : {oublies:?}"
         );
+    }
+
+    /// TRANSPOSITION GLOBALE (12/10/2026) : `render_cfg_from_req` reporte le
+    /// champ `transpose` du payload sur la piste de rendu.
+    #[test]
+    fn render_cfg_from_req_mappe_la_transposition() {
+        let b: PlayReq = serde_json::from_value(serde_json::json!({
+            "tracks": [{ "channel": 2, "program": 33, "volume": 70, "transpose": -5 }]
+        }))
+        .expect("PlayReq de test");
+        let cfg = render_cfg_from_req(&b);
+        let bass = cfg.tracks.iter().find(|t| t.channel == 2).expect("piste 2");
+        assert_eq!(bass.transpose, -5);
+    }
+
+    /// La transposition GLOBALE d'une piste est appliquée aux notes de
+    /// `build_all_notes` (chemin LIVE / navig-play-midi) — et JAMAIS à la
+    /// percussion (canal 9).
+    #[test]
+    fn build_all_notes_applique_la_transposition_des_pistes() {
+        let mk = |semi: i32| {
+            let b: PlayReq = serde_json::from_value(serde_json::json!({
+                "seq": [{ "notes": ["C4", "E4", "G4"], "beats": 4.0 }],
+                "tempo": 120, "pattern": "rock", "groove": "ternaire", "seed": 1,
+                "tracks": [
+                    { "channel": 0, "program": 51, "volume": 100, "transpose": semi },
+                    { "channel": 9, "program": 1, "volume": 90, "drums": true }
+                ]
+            }))
+            .expect("PlayReq");
+            let (na, beats, rcfg) = render_inputs(&b);
+            build_all_notes(&b, &na, &beats, &rcfg)
+        };
+        let n0 = mk(0);
+        let n12 = mk(12);
+        let lead = |v: &[render::CustomNote]| -> Vec<u8> {
+            v.iter().filter(|n| n.channel == 0).map(|n| n.pitch).collect()
+        };
+        let (l0, l12) = (lead(&n0), lead(&n12));
+        assert!(!l0.is_empty(), "le lead doit produire des notes");
+        assert_eq!(l0.len(), l12.len());
+        for (a, b) in l0.iter().zip(l12.iter()) {
+            assert_eq!(*a as i32 + 12, *b as i32, "chaque note du lead +12");
+        }
+        let drums = |v: &[render::CustomNote]| -> Vec<u8> {
+            v.iter().filter(|n| n.channel == 9).map(|n| n.pitch).collect()
+        };
+        assert_eq!(drums(&n0), drums(&n12), "la percussion n'est jamais transposée");
     }
 
     #[test]
