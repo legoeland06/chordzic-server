@@ -522,7 +522,7 @@ fn build_all_notes(
     rcfg: &render::RenderCfg,
 ) -> Vec<render::CustomNote> {
     let excluded = b.exclude_channel;
-    let mut out = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
+    let out = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
         let custom_channels: std::collections::HashSet<u8> = b
             .custom_channels
             .iter()
@@ -557,14 +557,12 @@ fn build_all_notes(
     } else {
         render::generate_notes(notes_arrays, beats, rcfg)
     };
-    // TRANSPOSITION GLOBALE des pistes (hors percussion) : appliquée au
-    // résultat FINAL (notes classiques ET notes PianoRoll custom), APRÈS la
-    // redirection des pistes drums vers le canal 9 — les notes de kit
-    // (canal 9) ne sont donc jamais transposées (voir render::transpose_of).
-    render::apply_transpose(&mut out, &rcfg.tracks);
     // Play-along REC : le canal en cours d'enregistrement est EXCLU de la
     // lecture (l'utilisateur joue cette piste lui-même — il entend les
     // autres en accompagnement).
+    // NOTE : la TRANSPOSITION globale des pistes est appliquée dans
+    // `generate_notes` (notes classiques) ; les notes CUSTOM du Piano Roll
+    // arrivent DÉJÀ transposées du frontend → jamais de double décalage.
     filter_excluded(out, excluded)
 }
 

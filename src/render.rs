@@ -1339,10 +1339,6 @@ pub fn generate_smf_fmt0(
     // La génération musicale est centralisée dans `generate_notes()`,
     // partagée avec le PianoRoll via l'endpoint /render-notes.
     let mut notes = generate_notes(notes_arrays, beats, cfg);
-    // TRANSPOSITION GLOBALE des pistes (hors percussion) — appliquée AVANT
-    // la redirection des pistes drums vers le canal 9, pour que le décalage
-    // soit résolu sur le canal de la piste.
-    apply_transpose(&mut notes, &cfg.tracks);
     // Pistes percussion (drums, canal ≠ 9 — ex. « Percus » canal 1) :
     // leurs notes sont redirigées vers le canal drums natif 9 (le kit
     // sonne quel que soit le canal de saisie — le PianoRoll, lui, garde
@@ -3346,6 +3342,13 @@ pub fn generate_notes(
         }
     }
 
+    // TRANSPOSITION GLOBALE des pistes (hors percussion) : appliquée à la
+    // TOUTE DERNIÈRE étape de la génération → elle couvre TOUS les chemins
+    // de notes (affichage `/render-notes`, rendu WAV, lecture MIDI, exports,
+    // pré-écoutes). Les notes CUSTOM (Piano Roll) reçues du frontend sont, à
+    // l'inverse, DÉJÀ transposées : elles ne passent jamais par ici (voir
+    // `build_all_notes` : les canaux custom ne sont pas régénérés).
+    apply_transpose(&mut out, &cfg.tracks);
     out
 }
 
@@ -4338,6 +4341,39 @@ mod tests {
             parse_smf_notes(smf).iter().filter(|(c, _, _)| *c == 9).map(|(_, p, _)| *p).collect()
         };
         assert_eq!(drums(&smf0), drums(&smf12), "la percussion ne doit jamais être transposée");
+    }
+
+    /// TRANSPOSITION : `generate_notes` décale toutes les notes d'une piste
+    /// mélodique — c'est le CHOKE POINT de tous les chemins (affichage
+    /// /render-notes, WAV, MIDI, exports, pré-écoutes), et JAMAIS la percussion.
+    #[test]
+    fn generate_notes_applique_la_transposition_des_pistes() {
+        let notes_arrays = vec![vec![60u8, 64, 67]];
+        let beats = vec![4.0];
+        let mk = |semi: i32| {
+            RenderCfg::builder()
+                .tempo(120).pattern("rock").groove("ternaire").sig("4/4").seed(Some(0))
+                .tracks(vec![
+                    TrackCfg::melodic(0, 51, 100).transpose(semi),
+                    TrackCfg::melodic(2, 33, 100),
+                    TrackCfg::drums(9, 1, 90),
+                ])
+                .build()
+        };
+        let lead = |v: &[CustomNote]| -> Vec<u8> {
+            v.iter().filter(|n| n.channel == 0).map(|n| n.pitch).collect()
+        };
+        let (n0, n12) = (generate_notes(&notes_arrays, &beats, &mk(0)), generate_notes(&notes_arrays, &beats, &mk(12)));
+        let (l0, l12) = (lead(&n0), lead(&n12));
+        assert!(!l0.is_empty(), "le lead doit produire des notes");
+        assert_eq!(l0.len(), l12.len());
+        for (a, b) in l0.iter().zip(l12.iter()) {
+            assert_eq!(*a as i32 + 12, *b as i32, "chaque note du lead doit monter de 12");
+        }
+        let drums = |v: &[CustomNote]| -> Vec<u8> {
+            v.iter().filter(|n| n.channel == 9).map(|n| n.pitch).collect()
+        };
+        assert_eq!(drums(&n0), drums(&n12), "la percussion ne doit jamais être transposée");
     }
 
     /// PERCUS : une piste percussion sur un canal ≠ 9 (ex. « Percus » canal
