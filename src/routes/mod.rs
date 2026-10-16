@@ -8,6 +8,7 @@ pub(crate) mod learn;
 pub(crate) mod live;
 pub(crate) mod metro;
 pub(crate) mod misc;
+pub(crate) mod pdf_import;
 pub(crate) mod play;
 pub(crate) mod render;
 pub(crate) mod mpe;

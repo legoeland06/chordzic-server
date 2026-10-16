@@ -86,6 +86,7 @@ use routes::learn::{
 };
 #[cfg(not(feature = "standalone"))]
 use routes::misc::idx;
+use routes::pdf_import::import_grille_pdf;
 use routes::play::{
     conf, navig_last_wav, navig_play, navig_play_midi, navig_stop_midi, note, piano_note, play,
     stop,
@@ -799,6 +800,12 @@ fn build_app(state: AppState) -> Router {
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
+        // IMPORT d'une grille depuis un PDF (métadonnées chordZIC = exact ;
+        // texte de chart = best-effort ; scan = signalé « vision requise »)
+        .route(
+            "/import-grille-pdf",
+            post(import_grille_pdf).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         // PRESETS DE SESSION (kit + instruments + pattern + groove + variabilité)
         .route("/presets", get(presets::list_presets))
         .route("/presets/:name", get(presets::get_preset).post(presets::save_preset).delete(presets::delete_preset))
