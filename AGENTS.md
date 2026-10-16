@@ -188,6 +188,24 @@ frontend lui-même avec Node.js).
 6. Mettre à jour `README.md` (routes, notes de version) dans le même commit ; commit
    `vX.Y.Z : <description française>`, push après GO d'Eric.
 
+## 🧵 Travail en voies parallèles (règle d'Eric, 15/10/2026)
+
+Sur ce projet, travailler **avec du parallélisme**, notamment pour les **tests unitaires** :
+des sous-agents sur des voies **INDÉPENDANTES**, la coordination restant chez le parent.
+
+- **Voies types** : ① `cargo test` (backend) pendant que l'implémentation avance ;
+  ② **revue / QA** du diff produit ; ③ **analyse de logs / CI** (gros volumes, à isoler de
+  la session principale). Le backend et le frontend se valident **en parallèle** (deux dépôts).
+- **Garde-fous** : **un seul rédacteur par fichier** — jamais deux sous-agents sur le même
+  fichier ; le **parent seul** merge et commit ; brief précis (objectif, livrable, périmètre
+  d'écriture, vérification) ; `lightContext`/`isolated` quand le bootstrap du workspace n'est
+  pas utile (≈ 28 k tokens par enfant sinon).
+- ⚠️ **Ne jamais citer un compte de tests de mémoire** : le lire dans la sortie réelle du run.
+- **Règle ④ (AGENTS.md du workspace)** : annoncer tout lancement de sous-agent — qui,
+  pourquoi, caché ou visible.
+- La porte de sortie reste **`scripts/verify.sh`** + le hook **pre-push** : le parallélisme
+  accélère, il ne remplace pas la vérification.
+
 ## Où est le savoir
 
 - `scripts/verify.sh` — **hook de livraison** (tests, 0 warning, auto-tests des evals) ;
