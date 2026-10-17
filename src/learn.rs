@@ -75,9 +75,73 @@ fn auto_influence(measures: u32, full: f64) -> f64 {
 // ─────────────────────────────────────────────────────────────────────────
 
 /// Dossier du corpus : `~/ChordZIC/corpus/`.
+///
+/// Depuis le 18/10/2026, le corpus est ORGANISÉ PAR STYLE : un sous-dossier
+/// par pattern (`reggae/`, `jazz/`, `salsa/`…) — l'apprentissage d'un style
+/// ne puise QUE dans son dossier. Les fichiers restés à la racine sont
+/// traités comme des exemples « legacy » (leur pattern déclaré fait foi).
 pub fn corpus_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     PathBuf::from(home).join("ChordZIC").join("corpus")
+}
+
+/// Sous-dossier du corpus pour UN style (`corpus/<style>/`), nom sécurisé.
+pub fn style_dir(style: &str) -> PathBuf {
+    let s = crate::util::sanitize_name_or(style, "inconnu");
+    corpus_dir().join(s)
+}
+
+/// Retrouve un fichier du corpus par NOM, à la racine ou dans un sous-dossier.
+/// Renvoie (style, chemin).
+pub fn find_corpus_file(name: &str) -> Option<(String, PathBuf)> {
+    let safe = secure_name(name)?;
+    let file = format!("{safe}.json");
+    let root = corpus_dir();
+    let legacy = root.join(&file);
+    if legacy.exists() {
+        let style = fs::read_to_string(&legacy).ok()
+            .and_then(|c| serde_json::from_str::<serde_json::Value>(&c).ok())
+            .and_then(|d| d.get("pattern").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .unwrap_or_else(|| "inconnu".to_string());
+        return Some((style, legacy));
+    }
+    if let Ok(entries) = fs::read_dir(&root) {
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for d in dirs {
+            let p = d.join(&file);
+            if p.exists() {
+                let style = d.file_name().and_then(|n| n.to_str()).unwrap_or("inconnu").to_string();
+                return Some((style, p));
+            }
+        }
+    }
+    None
+}
+
+/// Liste récursive des fichiers `.json` du corpus, avec le STYLE imposé par
+/// le sous-dossier (None = fichier à la racine = style lu dans le document).
+fn collect_corpus_files(dir: &FsPath, forced: Option<String>, out: &mut Vec<(PathBuf, Option<String>)>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+            if !name.starts_with('.') {
+                collect_corpus_files(&p, Some(name), out);
+            }
+            continue;
+        }
+        if p.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') {
+            continue; // .rules.json, fichiers temporaires
+        }
+        out.push((p, forced.clone()));
+    }
 }
 
 /// Chemin du fichier de règles apprises.
@@ -716,30 +780,18 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
     let mut analyzed = 0u32;
     let mut hash_parts: Vec<String> = Vec::new();
 
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("[learn] dossier corpus inaccessible ({}): {e}", dir.display());
-            return LearnedProfile { version: PROFILE_VERSION, ..Default::default() };
-        }
-    };
+    if !dir.exists() {
+        eprintln!("[learn] dossier corpus absent ({})", dir.display());
+        return LearnedProfile { version: PROFILE_VERSION, ..Default::default() };
+    }
 
     // Ordre déterministe (nom de fichier) pour un profil reproductible.
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.extension().and_then(|e| e.to_str()) == Some("json")
-                && !p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with('.'))
-                    .unwrap_or(false)
-        })
-        .collect();
-    files.sort();
+    // RACINE + sous-dossiers par style : `corpus/<style>/*.json`. Le dossier
+    // IMPOSE le pattern (isolation stricte de l'apprentissage par style).
+    let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
+    collect_corpus_files(dir, None, &mut files);
 
-    for path in files {
+    for (path, forced_style) in files {
         let file = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -755,6 +807,9 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             hash_parts.push(format!("{file}:{}:{mt}", md.len()));
+        }
+        if let Some(ref st) = forced_style {
+            hash_parts.push(format!("[{st}]"));
         }
 
         let content = match fs::read_to_string(&path) {
@@ -776,7 +831,9 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
             continue;
         }
 
-        let pattern = doc.get("pattern").and_then(|v| v.as_str()).unwrap_or("");
+        let pattern = forced_style
+            .as_deref()
+            .unwrap_or_else(|| doc.get("pattern").and_then(|v| v.as_str()).unwrap_or(""));
         let groove = doc.get("groove").and_then(|v| v.as_str()).unwrap_or("ternaire");
         let key = style_key(pattern, groove);
         let acc = styles.entry(key).or_default();
@@ -784,6 +841,11 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
         match analyze_doc(&doc, acc) {
             Ok(()) => analyzed += 1,
             Err(reason) => skipped.push(SkippedFile { file, reason }),
+        }
+        // Le SOUS-DOSSIER fait foi : même si le document déclare un autre
+        // pattern, l'exemple reste rattaché au style de son dossier.
+        if let Some(ref st) = forced_style {
+            acc.pattern = st.clone();
         }
     }
 
@@ -844,80 +906,89 @@ pub fn learn() -> LearnedProfile {
 }
 
 /// Liste les fichiers du corpus (métadonnées légères, valides ou non).
+///
+/// Parcourt la RACINE et chaque sous-dossier de style. Chaque entrée porte
+/// `style` (le sous-dossier impose le style) et `path` (relatif au corpus).
 pub fn list_corpus() -> Vec<serde_json::Value> {
     let mut out = Vec::new();
-    if let Ok(entries) = fs::read_dir(corpus_dir()) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let file = match entry.file_name().to_str() {
-                Some(f) if !f.starts_with('.') => f.to_string(),
-                _ => continue,
-            };
-            let md = entry.metadata().ok();
-            let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
-            let date = md
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            // lecture légère du document pour les métadonnées
-            let doc: Option<serde_json::Value> = fs::read_to_string(&path)
-                .ok()
-                .and_then(|c| serde_json::from_str(&c).ok());
-            let (valid, pattern, groove, tempo, sig, measures, perc_channels) = match &doc {
-                Some(d) if d.is_object() => {
-                    let p = d.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let g = d.get("groove").and_then(|v| v.as_str()).unwrap_or("ternaire").to_string();
-                    let t = d.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
-                    let s = d.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let mut perc: Vec<u8> = percussive_channels(d);
-                    perc.retain(|c| {
-                        d.get("pianoNotes")
-                            .and_then(|v| v.as_object())
-                            .and_then(|o| o.get(&c.to_string()))
-                            .and_then(|v| v.as_array())
-                            .map(|a| !a.is_empty())
-                            .unwrap_or(false)
-                    });
-                    let mut m = 0u32;
-                    if let Some(o) = d.get("pianoNotes").and_then(|v| v.as_object()) {
-                        let beats = beats_per_measure(&s);
-                        let mut bt = 0.0f64;
-                        for (_, arr) in o {
-                            if let Some(arr) = arr.as_array() {
-                                for nt in arr {
-                                    let st = nt.get("startTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    let du = nt.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                    if st + du > bt {
-                                        bt = st + du;
-                                    }
+    let root = corpus_dir();
+    let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
+    collect_corpus_files(&root, None, &mut files);
+
+    for (path, forced_style) in files {
+        let file = match path.file_name().and_then(|n| n.to_str()) {
+            Some(f) if !f.starts_with('.') => f.to_string(),
+            _ => continue,
+        };
+        let rel = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        let md = fs::metadata(&path).ok();
+        let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+        let date = md
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        // lecture légère du document pour les métadonnées
+        let doc: Option<serde_json::Value> = fs::read_to_string(&path)
+            .ok()
+            .and_then(|c| serde_json::from_str(&c).ok());
+        let (valid, pattern_doc, groove, tempo, sig, measures, perc_channels) = match &doc {
+            Some(d) if d.is_object() => {
+                let p = d.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let g = d.get("groove").and_then(|v| v.as_str()).unwrap_or("ternaire").to_string();
+                let t = d.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                let s = d.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let mut perc: Vec<u8> = percussive_channels(d);
+                perc.retain(|c| {
+                    d.get("pianoNotes")
+                        .and_then(|v| v.as_object())
+                        .and_then(|o| o.get(&c.to_string()))
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false)
+                });
+                let mut m = 0u32;
+                if let Some(o) = d.get("pianoNotes").and_then(|v| v.as_object()) {
+                    let beats = beats_per_measure(&s);
+                    let mut bt = 0.0f64;
+                    for (_, arr) in o {
+                        if let Some(arr) = arr.as_array() {
+                            for nt in arr {
+                                let st = nt.get("startTime").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let du = nt.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                if st + du > bt {
+                                    bt = st + du;
                                 }
                             }
                         }
-                        if beats > 0.0 {
-                            m = (bt / beats).ceil() as u32;
-                        }
                     }
-                    (true, p, g, t, s, m, perc)
+                    if beats > 0.0 {
+                        m = (bt / beats).ceil() as u32;
+                    }
                 }
-                _ => (false, String::new(), String::new(), 0, String::new(), 0, Vec::new()),
-            };
-            out.push(serde_json::json!({
-                "file": file,
-                "size": size,
-                "date": date,
-                "valid": valid,
-                "pattern": pattern,
-                "groove": groove,
-                "tempo": tempo,
-                "sig": sig,
-                "measures": measures,
-                "percussiveChannels": perc_channels,
-            }));
-        }
+                (true, p, g, t, s, m, perc)
+            }
+            _ => (false, String::new(), String::new(), 0, String::new(), 0, Vec::new()),
+        };
+        let style = forced_style.unwrap_or_else(|| pattern_doc.clone());
+        out.push(serde_json::json!({
+            "file": file,
+            "path": rel,
+            "style": style,
+            "size": size,
+            "date": date,
+            "valid": valid,
+            "pattern": pattern_doc,
+            "groove": groove,
+            "tempo": tempo,
+            "sig": sig,
+            "measures": measures,
+            "percussiveChannels": perc_channels,
+        }));
     }
     out.sort_by(|a, b| b["date"].as_i64().unwrap_or(0).cmp(&a["date"].as_i64().unwrap_or(0)));
     out
@@ -1017,7 +1088,7 @@ fn pos_label(pos: f64, groove: &str) -> String {
 /// mesures (96 mesures = 12 cycles de phrase : fills/breaths inclus).
 ///
 /// Vide si le style n'a pas de générateur de motif (rock/pop/bossa sont joués
-/// autrement). Canal 9 = batterie (reggae/jazz), canal 1 = percussions.
+/// autrement). Canal 9 = batterie (reggae/jazz/salsa), canal 1 = percussions.
 pub fn reference_hits(
     pattern: &str,
     groove: &str,
@@ -1025,15 +1096,25 @@ pub fn reference_hits(
     seeds: u64,
 ) -> BTreeMap<(u8, u8, i32), f64> {
     let binaire = groove == "binaire";
-    if pattern != "reggae" && pattern != "jazz" {
+    if pattern != "reggae" && pattern != "jazz" && pattern != "salsa" {
         return BTreeMap::new();
     }
     let vars = crate::reggae::ReggaeVars::default();
+    let svars = crate::salsa::SalsaVars::default();
     let mut counts: BTreeMap<(u8, u8, i32), u32> = BTreeMap::new();
     for s in 0..seeds.max(1) {
         let seed = (s + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let host_seed = crate::render::mix64(seed);
         for m in 0..measures.max(1) {
+            if pattern == "salsa" {
+                for (pt, pp, _v, _d) in crate::salsa::salsa_drums(seed, m, &svars) {
+                    *counts.entry((9, pp, pt as i32)).or_insert(0) += 1;
+                }
+                for (pt, pp, _v, _d) in crate::salsa::salsa_percus(seed, m, &svars) {
+                    *counts.entry((1, pp, pt as i32)).or_insert(0) += 1;
+                }
+                continue;
+            }
             let drums = if pattern == "jazz" {
                 crate::patterns::jazz_hits(seed, host_seed, m, binaire)
             } else {
@@ -1947,6 +2028,47 @@ mod tests {
         let prof = learn_from_dir(&p);
         assert_eq!(prof.files_analyzed, 0);
         assert!(prof.styles.is_empty());
+    }
+
+    /// Depuis le 18/10/2026 le corpus est organisé PAR STYLE : chaque
+    /// sous-dossier impose son pattern. Un fichier déclarant « reggae »
+    /// rangé dans `jazz/` alimente JAZZ uniquement — l'apprentissage d'un
+    /// style ne puise jamais dans le corpus d'un autre.
+    #[test]
+    fn corpus_par_style_isole_les_apprentissages() {
+        let dir = tmp_dir("par_style");
+        let notes = serde_json::json!({
+            "9": [
+                {"pitch": 36, "startTime": 0.0, "duration": 0.5, "velocity": 100},
+                {"pitch": 42, "startTime": 1.0, "duration": 0.5, "velocity": 80}
+            ]
+        });
+        fs::create_dir_all(dir.join("reggae")).unwrap();
+        fs::create_dir_all(dir.join("jazz")).unwrap();
+        fs::write(
+            dir.join("reggae/a.json"),
+            serde_json::to_string(&doc("reggae", "binaire", notes)).unwrap(),
+        )
+        .unwrap();
+        // Même document déclaré reggae, MAIS rangé dans jazz/ : le dossier
+        // doit gagner (isolation stricte).
+        fs::write(
+            dir.join("jazz/b.json"),
+            serde_json::to_string(&doc("reggae", "binaire", serde_json::json!({
+                "9": [{"pitch": 38, "startTime": 2.0, "duration": 0.5, "velocity": 90}]
+            })))
+            .unwrap(),
+        )
+        .unwrap();
+        let prof = learn_from_dir(&dir);
+        assert_eq!(prof.files_analyzed, 2, "les deux fichiers sont pris");
+        assert!(prof.styles.contains_key("reggae|binaire"), "style reggae appris");
+        assert!(prof.styles.contains_key("jazz|binaire"), "style jazz appris depuis SON dossier");
+        let reggae = &prof.styles["reggae|binaire"];
+        let jazz = &prof.styles["jazz|binaire"];
+        assert_eq!(reggae.files, 1, "un seul fichier dans reggae/");
+        assert_eq!(jazz.files, 1, "le fichier jazz/ ne va PAS dans reggae");
+        assert_eq!(jazz.pattern, "jazz", "le dossier impose le pattern");
     }
 
     #[test]

@@ -93,6 +93,12 @@ pub(crate) struct PlayReq {
     pub(crate) structure: Vec<StructEvReq>,      // Structure (balises + annotations) — transitions du générateur
     #[serde(default)]
     pub(crate) reggae: crate::reggae::ReggaeVars, // Variabilité du style reggae (frontend 14/09)
+    /// Variabilité du style SALSA (Eric 18/10/2026).
+    #[serde(default)]
+    pub(crate) salsa: crate::salsa::SalsaVars,
+    /// Variabilité du style JAZZ (Eric 18/10/2026).
+    #[serde(default)]
+    pub(crate) jazz: crate::jazz::JazzVars,
     /// KIT DE BATTERIE PERSO (🥁) : nom du kit — la piste canal 9 est alors
     /// rendue avec les ÉCHANTILLONS du kit (v1.1) au lieu de FluidSynth.
     #[serde(default)]

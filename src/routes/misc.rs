@@ -41,6 +41,36 @@ pub(crate) async fn get_reggae_vars() -> impl IntoResponse {
     }))
 }
 
+/// GET /salsa-vars — catalogue de variabilité du style SALSA
+/// (Eric 18/10/2026). Même contrat que /reggae-vars : défauts, presets,
+/// champs et groupes — le frontend ne recopie aucune métadonnée.
+pub(crate) async fn get_salsa_vars() -> impl IntoResponse {
+    let presets: Vec<serde_json::Value> = crate::salsa::PRESETS
+        .iter()
+        .map(|(k, label, v)| serde_json::json!({ "key": k, "label": label, "vars": v }))
+        .collect();
+    axum::Json(serde_json::json!({
+        "defaults": crate::salsa::SalsaVars::default(),
+        "presets": presets,
+        "fields": crate::salsa::fields_catalog(),
+        "groups": crate::salsa::GROUPS,
+    }))
+}
+
+/// GET /jazz-vars — catalogue de variabilité du style JAZZ (Eric 18/10/2026).
+pub(crate) async fn get_jazz_vars() -> impl IntoResponse {
+    let presets: Vec<serde_json::Value> = crate::jazz::PRESETS
+        .iter()
+        .map(|(k, label, v)| serde_json::json!({ "key": k, "label": label, "vars": v }))
+        .collect();
+    axum::Json(serde_json::json!({
+        "defaults": crate::jazz::JazzVars::default(),
+        "presets": presets,
+        "fields": crate::jazz::fields_catalog(),
+        "groups": crate::jazz::GROUPS,
+    }))
+}
+
 /// POST /tts — synthèse vocale (Piper local) : le texte est envoyé au serveur
 /// Piper (127.0.0.1:5000 par défaut — service systemd ; surchargeable via
 /// l'env PIPER_URL) et le WAV est renvoyé au navigateur (même origine → pas de

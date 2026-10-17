@@ -48,6 +48,8 @@ mod types;
 mod presets;
 mod routes;
 mod reggae;
+mod salsa;
+mod jazz;
 mod render;
 mod riff;
 mod samples;
@@ -79,7 +81,7 @@ use routes::live::{
     live_echo, live_input, live_input_link, live_instrument, live_instrument_state, live_vst3,
     live_vst3_state, midi_port, midi_ports, running_fluid_soundfont, soundfonts_list, vst3_presets,
 };
-use routes::misc::{get_reggae_vars, tts};
+use routes::misc::{get_reggae_vars, get_salsa_vars, get_jazz_vars, tts};
 use routes::learn::{
     add_corpus, clear_rules, delete_corpus, get_rules, list_corpus, rules_report, run_learn,
     set_rules_enabled, set_rules_influence,
@@ -472,6 +474,8 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
         .seed(b.seed)
         .structure(structure)
         .reggae(b.reggae)
+        .salsa(b.salsa)
+        .jazz(b.jazz)
         .kit(b.kit.clone())
         .kits(b.kits.clone())
         .tracks(tracks)
@@ -776,6 +780,8 @@ fn build_app(state: AppState) -> Router {
         .route("/tts", post(tts))
         .route("/click", get(get_click).post(post_click))
         .route("/reggae-vars", get(get_reggae_vars))
+        .route("/salsa-vars", get(get_salsa_vars))
+        .route("/jazz-vars", get(get_jazz_vars))
         // APPRENTISSAGE (corpus d'exemples → règles affinées)
         .route("/corpus", get(list_corpus).post(add_corpus).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
         .route("/corpus/:name", delete(delete_corpus))
@@ -1222,6 +1228,8 @@ mod tests {
             "sig": "7/8", "inst_val": 42, "seed": 7,
             "structure": [{ "beat": 1.5, "tag": "<Couplet>", "end_beat": 3.5, "depth": 1 }],
             "reggae": { "fill_rate": 99 },
+            "salsa": { "fill_rate": 98 },
+            "jazz": { "fill_rate": 97 },
             "kit": "TestKit", "kits": { "9": "K9" },
             "tracks": [{ "channel": 3, "program": 7, "volume": 11, "mute": true,
                          "bank_msb": 1, "bank_lsb": 2 }],

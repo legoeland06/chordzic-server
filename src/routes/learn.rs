@@ -25,10 +25,12 @@ use std::fs;
 use crate::learn::{self, RulesFile};
 use crate::state::AppState;
 
-/// Écrit un document dans le corpus (atomique). Renvoie le nom de fichier sûr.
-fn write_corpus_doc(safe: &str, doc: &Value) -> Result<(), String> {
-    fs::create_dir_all(learn::corpus_dir()).map_err(|e| format!("dossier corpus : {e}"))?;
-    let path = learn::corpus_dir().join(format!("{safe}.json"));
+/// Écrit un document dans le corpus (atomique), sous le dossier du STYLE.
+/// Renvoie le nom de fichier sûr.
+fn write_corpus_doc(safe: &str, style: &str, doc: &Value) -> Result<(), String> {
+    let dir = learn::style_dir(style);
+    fs::create_dir_all(&dir).map_err(|e| format!("dossier corpus : {e}"))?;
+    let path = dir.join(format!("{safe}.json"));
     let content = serde_json::to_string_pretty(doc).map_err(|e| format!("sérialisation : {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, content).map_err(|e| format!("écriture : {e}"))?;
@@ -117,22 +119,29 @@ pub(crate) async fn add_corpus(State(state): State<AppState>, Json(body): Json<V
         );
     }
     let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("exemple").to_string();
+    let style = body
+        .get("pattern")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.get("style").and_then(|v| v.as_str()))
+        .unwrap_or("inconnu")
+        .to_string();
     let Some(safe) = learn::secure_name(&name) else {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": "nom invalide" })),
         );
     };
-    if let Err(e) = write_corpus_doc(&safe, &body) {
+    if let Err(e) = write_corpus_doc(&safe, &style, &body) {
         eprintln!("[learn] écriture corpus impossible : {e}");
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e })),
         );
     }
-    println!("[learn] 📥 exemple ajouté au corpus : {safe}.json");
+    println!("[learn] 📥 exemple ajouté au corpus : {style}/{safe}.json");
     let mut report = relearn(&state);
     report["file"] = json!(format!("{safe}.json"));
+    report["style"] = json!(style);
     (StatusCode::OK, Json(report))
 }
 
@@ -144,13 +153,15 @@ pub(crate) async fn delete_corpus(State(state): State<AppState>, Path(name): Pat
             Json(json!({ "ok": false, "error": "nom invalide" })),
         );
     };
-    let path = learn::corpus_dir().join(format!("{safe}.json"));
-    if !path.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "fichier introuvable" })),
-        );
-    }
+    let path = match learn::find_corpus_file(&name) {
+        Some((_, p)) => p,
+        None => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "fichier introuvable" })),
+            );
+        }
+    };
     if let Err(e) = fs::remove_file(&path) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -288,11 +299,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let prev = std::env::var("HOME").ok();
         std::env::set_var("HOME", tmp.path());
-        let ok = write_corpus_doc("exemple", &json!({"name": "exemple", "pattern": "reggae"}));
+        let ok = write_corpus_doc("exemple", "reggae", &json!({"name": "exemple", "pattern": "reggae"}));
         assert!(ok.is_ok(), "écriture atomique");
-        assert!(tmp.path().join("ChordZIC/corpus/exemple.json").exists());
+        assert!(tmp.path().join("ChordZIC/corpus/reggae/exemple.json").exists());
         assert!(
-            !tmp.path().join("ChordZIC/corpus/exemple.json.tmp").exists(),
+            !tmp.path().join("ChordZIC/corpus/reggae/exemple.json.tmp").exists(),
             "le fichier temporaire est renommé"
         );
         match prev {

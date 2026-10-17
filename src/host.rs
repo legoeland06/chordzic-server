@@ -59,6 +59,7 @@ fn host_hash(seed: u64, mes_abs: u32) -> u64 {
 /// Événements d'orchestration de la mesure absolue `mes_abs` — déterministes
 /// via `seed`. Cycle de phrase = 8 mesures (comme les patterns drums).
 /// Variabilité par DÉFAUT (voir `host_events_v`).
+#[allow(dead_code)]
 pub fn host_events(seed: u64, mes_abs: u32) -> HostEvents {
     host_events_v(seed, mes_abs, &crate::reggae::ReggaeVars::default())
 }
@@ -66,15 +67,22 @@ pub fn host_events(seed: u64, mes_abs: u32) -> HostEvents {
 /// Événements d'orchestration avec paramètres de VARIABILITÉ explicites
 /// (`ReggaeVars`) : les taux de fill / breath sont réglables.
 pub fn host_events_v(seed: u64, mes_abs: u32, vars: &crate::reggae::ReggaeVars) -> HostEvents {
+    host_events_rates(seed, mes_abs, vars.fill_rate, vars.breath_rate)
+}
+
+/// Événements d'orchestration avec des taux de FILL / BREATH explicites —
+/// partagé par les styles reggae, jazz et salsa (chacun a son propre
+/// catalogue de variabilité).
+pub fn host_events_rates(seed: u64, mes_abs: u32, fill_rate: u32, breath_rate: u32) -> HostEvents {
     let m = mes_abs % 8;
     let r = host_hash(seed, mes_abs) % 100;
     HostEvents {
         phrase_start: m == 0,
         phrase_end: m == 7,
         // Fills sur les mesures 3 et 6 (jamais les repères de phrase).
-        fill: (m == 3 || m == 6) && r < vars.fill_rate as u64,
+        fill: (m == 3 || m == 6) && r < fill_rate as u64,
         // Respiration en milieu de phrase (mesures 4-5).
-        breath: (m == 4 || m == 5) && r < vars.breath_rate as u64,
+        breath: (m == 4 || m == 5) && r < breath_rate as u64,
     }
 }
 

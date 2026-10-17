@@ -22,7 +22,7 @@ use serde::Serialize;
 #[cfg(test)]
 use crate::walking::detect_key;
 
-use crate::patterns::{drum_build_hits, fill_variant, jazz_hits, reggae_hits, percus_hits, sc, section_crash};
+use crate::patterns::{drum_build_hits, fill_variant, reggae_hits, percus_hits, sc, section_crash};
 use crate::walking::{is_minor as is_minor_chord, generate_walking_line_beats as walking_line_notes_beats, detect_key_tonality, DEAD_NOTE_OFFSET, DEAD_NOTE_PREV_DURATION, dead_pitch_of, dead_target};
 
 /// Résolution : 288 ticks par noire (multiple commun de 32, 24, 18, 16, 12,
@@ -212,6 +212,12 @@ pub struct RenderCfg {
     /// taux de fill/breath, variété de charley, fantaisie de basse. Défaut =
     /// comportement HISTORIQUE (aucune régression) — réglables côté serveur.
     pub reggae: crate::reggae::ReggaeVars,
+    /// Paramètres de variabilité SALSA (Eric 18/10/2026) — générateur du
+    /// style salsa : clave, tumbao, montuno, batterie, percussions.
+    pub salsa: crate::salsa::SalsaVars,
+    /// Paramètres de variabilité JAZZ (Eric 18/10/2026) — comping, ride,
+    /// fills, bombs, percussions.
+    pub jazz: crate::jazz::JazzVars,
     /// KIT DE BATTERIE PERSO (🥁) : nom du kit stocké côté serveur — quand il
     /// est défini, la piste BATTERIE (canal 9) n'est plus synthétisée par
     /// FluidSynth mais MIXÉE depuis les échantillons du kit (v1.1).
@@ -720,6 +726,8 @@ impl Default for RenderCfg {
             seed: None,
             structure: Vec::new(),
             reggae: crate::reggae::ReggaeVars::default(),
+            salsa: crate::salsa::SalsaVars::default(),
+            jazz: crate::jazz::JazzVars::default(),
             kit: None,
             kits: Default::default(),
             tonality: None,
@@ -761,6 +769,8 @@ impl RenderCfgBuilder {
     pub fn seed(mut self, v: Option<u64>) -> Self { self.cfg.seed = v; self }
     pub fn structure(mut self, v: Vec<StructEv>) -> Self { self.cfg.structure = v; self }
     pub fn reggae(mut self, v: crate::reggae::ReggaeVars) -> Self { self.cfg.reggae = v; self }
+    pub fn salsa(mut self, v: crate::salsa::SalsaVars) -> Self { self.cfg.salsa = v; self }
+    pub fn jazz(mut self, v: crate::jazz::JazzVars) -> Self { self.cfg.jazz = v; self }
     pub fn kit(mut self, v: Option<String>) -> Self { self.cfg.kit = v; self }
     pub fn kits(mut self, v: std::collections::HashMap<u8, String>) -> Self { self.cfg.kits = v; self }
     pub fn tonality(mut self, v: Option<Tonality>) -> Self { self.cfg.tonality = v; self }
@@ -1890,7 +1900,7 @@ fn notes_percus(
     bc: f64,
 ) -> Vec<CustomNote> {
     let mut out = Vec::new();
-    if percus_mute || sf.drums_muted() || !(cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+    if percus_mute || sf.drums_muted() || !(cfg.pattern == "jazz" || cfg.pattern == "reggae" || cfg.pattern == "salsa") {
         return out;
     }
     let pvol = sc(percus_vol, 127);
@@ -1902,18 +1912,24 @@ fn notes_percus(
     // INFLUENCE — le moteur joue, le profil appris le PONDÈRE (jamais de
     // remplacement) : coups du moteur atténués s'ils sont rares au corpus,
     // motifs fréquents du corpus ajoutés.
-    let engine = percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae);
+    let engine = if cfg.pattern == "salsa" {
+        crate::salsa::salsa_percus(seed, mes_abs, &cfg.salsa)
+    } else {
+        percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
+    };
+    // La salsa travaille en doubles-croches (16 par mesure).
+    let psub = if cfg.pattern == "salsa" { 4.0 } else { sub };
     let hits = crate::learn::influence_hits(
         &cfg.pattern, &cfg.groove, percus_ch, section, &engine, seed, host_seed, mes_abs,
     );
     for &(pt, pp, hv, hd) in &hits {
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-        let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
+        let start = (mes_debut + pt as f64 / psub + td).max(abs_beats);
         if start < abs_beats + bc {
             // Vélocité globale DOUBLÉE (demande Eric : la percus était trop
             // discrète) — clampée à 127.
             out.push(CustomNote::note(
-                percus_ch, start, pp, hd as f64 / sub,
+                percus_ch, start, pp, hd as f64 / psub,
                 (sc(pvol, hv.saturating_add_signed(vd)) * 2).min(127),
             ));
         }
@@ -2004,7 +2020,9 @@ fn notes_drums(
         }
     }
 
-    if !drums_mute && !sf.drums_muted() && (cfg.pattern == "jazz" || cfg.pattern == "reggae") {
+    if !drums_mute && !sf.drums_muted()
+        && (cfg.pattern == "jazz" || cfg.pattern == "reggae" || cfg.pattern == "salsa")
+    {
         let dv = sc(drums_vol, 127);
         let mes_debut = (abs_beats / bpb).floor() * bpb;
         let mes_abs = (mes_debut / bpb) as u32;
@@ -2015,18 +2033,22 @@ fn notes_drums(
         // motifs fréquents du corpus s'ajoutent — d'autant plus que le corpus
         // est fourni.
         let engine: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
-            jazz_hits(seed, host_seed, mes_abs, binaire)
+            crate::patterns::jazz_hits_v(seed, host_seed, mes_abs, binaire, &cfg.jazz)
+        } else if cfg.pattern == "salsa" {
+            crate::salsa::salsa_drums(seed, mes_abs, &cfg.salsa)
         } else {
             reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
         };
+        // Salsa : positions en doubles-croches ; jazz/reggae : sub du groove.
+        let dsub = if cfg.pattern == "salsa" { 4.0 } else { sub };
         let hits = crate::learn::influence_hits(
             &cfg.pattern, &cfg.groove, CH_DRUMS, section, &engine, seed, host_seed, mes_abs,
         );
         for &(pt, pp, pv, pd) in &hits {
             let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
-            let start = (mes_debut + pt as f64 / sub + td).max(abs_beats);
+            let start = (mes_debut + pt as f64 / dsub + td).max(abs_beats);
             if start < abs_beats + bc {
-                out.push(CustomNote::drums(start, pp, pd as f64 / sub, sc(dv, pv.saturating_add_signed(vd))));
+                out.push(CustomNote::drums(start, pp, pd as f64 / dsub, sc(dv, pv.saturating_add_signed(vd))));
             }
         }
         // ── ORNEMENTS de charley en DOUBLES-CROCHES (16es) — reggae
@@ -2458,6 +2480,64 @@ fn notes_basse(
                     }
                 }
             }
+        } else if cfg.pattern == "salsa" {
+            // Basse SALSA — motif syncopé dérivé de Salsa.json (temps 1,
+            // « et » de 2, « et » de 3, « et » de 4). La LIGNE (notes) vient
+            // du walking (accord complet + approches diatoniques) ; le
+            // RYTHME vient de `salsa::salsa_bass_positions` (16es).
+            if is_run_start {
+                let next_root = notes_arrays.get(ci + run)
+                    .and_then(|n| n.first()).copied()
+                    .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
+                    .unwrap_or(bass_note);
+                let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
+                chord_with_bass.push(bass_note);
+                chord_with_bass.extend_from_slice(chord);
+                let total_run_beats: f64 = (ci..ci + run)
+                    .map(|k| beats.get(k).copied().unwrap_or(4.0))
+                    .sum();
+                let n_beats = (total_run_beats.round() as usize).max(1);
+                let scale_run = keymap
+                    .at((abs_beats / bpb).floor() as u32)
+                    .map(|t| t.scale_mask());
+                let line = walking_line_notes_beats(
+                    &chord_with_bass, next_root, n_beats, seed_v,
+                    is_minor_chord(notes), scale_run,
+                );
+                seed_v = seed_v.wrapping_add(run as u64);
+                for m in 0..run {
+                    let mes_debut = abs_beats
+                        + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
+                    let mes_abs = (mes_debut / bpb).floor() as u32;
+                    let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
+                    let base = mes_debut - abs_beats;
+                    let positions = crate::salsa::salsa_bass_positions(seed_v, mes_abs, &cfg.salsa);
+                    for i in 0..positions.len() {
+                        let (pt, pd) = positions[i];
+                        let pt_f = pt as f64 / 4.0;
+                        if pt_f >= chord_bc {
+                            continue;
+                        }
+                        let start = mes_debut + pt_f;
+                        let next = positions.get(i + 1)
+                            .map(|&(npt, _)| mes_debut + npt as f64 / 4.0)
+                            .unwrap_or(mes_debut + chord_bc);
+                        let dur = (pd as f64 / 4.0).min(next - start);
+                        if dur <= 0.0 { continue; }
+                        let bi = (pt / 4) as usize;
+                        let note = line.get(base as usize + bi).copied().unwrap_or(bass_note);
+                        // Ghost : 1/16 très court, une octave sous la ligne.
+                        let ghost = pd == 1 && pt >= 13;
+                        if ghost {
+                            let pitch = if note >= 33 { note - 12 } else { note };
+                            out.push(CustomNote::note(CH_BASS, start, pitch, dur, bv.saturating_sub(20)));
+                        } else {
+                            let vel = if pt == 0 { bv } else { bv.saturating_sub(6) };
+                            out.push(CustomNote::note(CH_BASS, start, note, dur, vel));
+                        }
+                    }
+                }
+            }
         } else {
             // Note tenue de basse sur toute la durée (walking off, accord
             // < 1 temps ou sans chord tones — 1 note = la fondamentale,
@@ -2492,7 +2572,7 @@ fn notes_lead(
 // Accord < 1 temps : plaqué au début (le contretemps déborderait).
 // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
 // la walking bass, le comping piano et la drums faire le travail.
-if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
+if !lead_mute && cfg.pattern != "jazz" && cfg.pattern != "salsa" && !sf.melodic_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank
 {
     // (<NO SKANK> : la pompe/skank est coupée sur la mesure ; le RIFF —
@@ -2549,6 +2629,25 @@ if !lead_mute && cfg.pattern != "jazz" && !sf.melodic_muted()
                 out.extend(CustomNote::plaque(CH_LEAD, start, &hauteurs, d, lv));
             }
         }
+    }
+}
+
+// ── MONTUNO SALSA (canal Lead) — motif syncopé de piano sur le voicing
+// de l'accord. Les positions viennent de `salsa::salsa_montuno` (16es) ;
+// le PIANO plaque l'accord entier à chaque pas. Remplacé par STAB/RIFF
+// quand ces annotations sont actives.
+if !lead_mute && cfg.pattern == "salsa" && !sf.melodic_muted()
+    && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank && !lead_voicing.is_empty()
+{
+    let lv = sc(lead_vol, 127);
+    let mes_debut = (abs_beats / bpb).floor() * bpb;
+    let mes_abs = (mes_debut / bpb) as u32;
+    let positions = crate::salsa::salsa_montuno(appui_hash, mes_abs, &cfg.salsa);
+    for (pt, pd) in positions {
+        let off = pt as f64 / 4.0;
+        let dur = (pd as f64 / 4.0).min(bc - off).max(0.0);
+        if dur <= 0.0 { continue; }
+        out.extend(CustomNote::plaque(CH_LEAD, abs_beats + off, lead_voicing, dur, lv));
     }
 }
     out
@@ -2746,6 +2845,10 @@ for b in 0..slots {
                 // Drums jazz générés hors boucle (jazz_hits/
                 // reggae_hits) — voir plus haut.
             }
+            "salsa" => {
+                // Drums salsa générés hors boucle (salsa_drums) —
+                // positions en doubles-croches.
+            }
             "pop" => {
                 match bar_beat % 4 {
                     0 => {
@@ -2840,7 +2943,7 @@ for b in 0..slots {
     // ── Accent (temps 2&4) ──────────────────────
     // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
     // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa" && cfg.pattern != "salsa"
         && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
     {
         let av = sc(acc_vol, 127);
@@ -2868,7 +2971,7 @@ for b in 0..slots {
     // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
     // de phrase, règle Eric). Indépendant des appuis (position
     // différente : temps 1).
-    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa"
+    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa" && cfg.pattern != "salsa"
         && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
     {
         let av = sc(acc_vol, 127);
@@ -4046,7 +4149,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![TrackCfg {
@@ -4068,7 +4171,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -4387,7 +4490,7 @@ mod tests {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -4514,7 +4617,7 @@ mod tests {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -6632,7 +6735,7 @@ mod tests_triolets {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
