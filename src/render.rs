@@ -2559,7 +2559,7 @@ fn notes_basse(
 #[allow(clippy::too_many_arguments)]
 fn notes_lead(
     cfg: &RenderCfg, sf: &StructFlags, lead_mute: bool, lead_vol: u8,
-    lead_voicing: &[u8], harm_voicing: &[u8], short_chord: bool,
+    lead_voicing: &[u8], bass_note: u8, harm_voicing: &[u8], short_chord: bool,
     reggae_chop: f64, bc: f64, abs_beats: f64, nq: u32, bpb: f64,
     binaire: bool, appui_hash: u64, appui_lead: bool, gap_ok: bool,
     mes_cour: u32, last_appui: &mut Option<u32>,
@@ -2632,22 +2632,80 @@ if !lead_mute && cfg.pattern != "jazz" && cfg.pattern != "salsa" && !sf.melodic_
     }
 }
 
-// ── MONTUNO SALSA (canal Lead) — motif syncopé de piano sur le voicing
-// de l'accord. Les positions viennent de `salsa::salsa_montuno` (16es) ;
-// le PIANO plaque l'accord entier à chaque pas. Remplacé par STAB/RIFF
-// quand ces annotations sont actives.
+// ── MONTUNO SALSA (canal Lead) — motif RELEVÉ sur la piste Lead de
+// `Salsa.json` : APPEL (fondamentale doublée à l'octave, 7e ou sensible
+// à l'octave) / RÉPONSE (tierce+quinte), accords complets syncopés.
+// Les positions viennent de `salsa::salsa_montuno` (16es) ; les hauteurs
+// sont construites à partir des DEGRÉS de l'accord (pas un plaqué brut).
+// Remplacé par STAB/RIFF quand ces annotations sont actives.
 if !lead_mute && cfg.pattern == "salsa" && !sf.melodic_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank && !lead_voicing.is_empty()
 {
+    use crate::salsa::MontunoKind;
     let lv = sc(lead_vol, 127);
     let mes_debut = (abs_beats / bpb).floor() * bpb;
     let mes_abs = (mes_debut / bpb) as u32;
-    let positions = crate::salsa::salsa_montuno(appui_hash, mes_abs, &cfg.salsa);
-    for (pt, pd) in positions {
-        let off = pt as f64 / 4.0;
-        let dur = (pd as f64 / 4.0).min(bc - off).max(0.0);
+    // Degrés du voicing. ⚠️ La FONDAMENTALE vient de `bass_note` (la
+    // première note de l'accord) — PAS de `lead_voicing[0]`, qui est la
+    // note la plus grave du voicing regroupé (souvent la tierce ou la
+    // quinte : Am → C4). On la ramène dans la fenêtre G3..F#4 (55..66).
+    let pc = bass_note % 12;
+    let root = 55 + (pc + 12 - 55 % 12) % 12;
+    let pc_of = |n: u8| (n + 12 - root) % 12;
+    let minor = lead_voicing.iter().any(|&n| pc_of(n) == 3);
+    // Les chord tones sont RAMENÉS dans l'octave de la fondamentale
+    // (root..root+11) : Em (voicing G3/B3/E4) doit jouer G4/B4, pas G3/B3
+    // sous la fondamentale — c'est le registre de Salsa.json.
+    let fit = |n: u8| {
+        let mut x = n;
+        while x < root { x += 12; }
+        while x > root + 11 { x -= 12; }
+        x
+    };
+    let third = fit(lead_voicing
+        .iter()
+        .copied()
+        .find(|&n| matches!(pc_of(n), 3 | 4))
+        .unwrap_or(root + if minor { 3 } else { 4 }));
+    let fifth = fit(lead_voicing
+        .iter()
+        .copied()
+        .find(|&n| matches!(pc_of(n), 6 | 7 | 8))
+        .unwrap_or(root + 7));
+    // Couleur : 6e/7e si l'accord en porte une, sinon 7e diatonique.
+    let seventh = lead_voicing
+        .iter()
+        .copied()
+        .find(|&n| matches!(pc_of(n), 9 | 10 | 11))
+        .unwrap_or(root + if minor { 10 } else { 11 });
+    let ninth = lead_voicing
+        .iter()
+        .copied()
+        .find(|&n| matches!(pc_of(n), 1 | 2))
+        .unwrap_or(root + 14);
+    let steps = crate::salsa::salsa_montuno(
+        appui_hash, mes_abs, &cfg.salsa, minor, true,
+    );
+    for st in steps {
+        let off = st.pos as f64 / 4.0;
+        if off >= bc { continue; }
+        let dur = (st.dur as f64 / 4.0).min(bc - off).max(0.0);
         if dur <= 0.0 { continue; }
-        out.extend(CustomNote::plaque(CH_LEAD, abs_beats + off, lead_voicing, dur, lv));
+        let pitches: Vec<u8> = match st.kind {
+            MontunoKind::RootOctave => vec![root, root.saturating_add(12)],
+            MontunoKind::Upper => vec![third, fifth],
+            MontunoKind::SeventhOctave => vec![seventh.saturating_sub(12), seventh],
+            MontunoKind::Full => vec![root, third, fifth, root.saturating_add(12)],
+            MontunoKind::Full9 => vec![root, third, fifth, ninth],
+            MontunoKind::Third => vec![third],
+            MontunoKind::Fifth => vec![fifth],
+            MontunoKind::RootFifth => vec![root, fifth],
+            MontunoKind::UpperM7 => vec![third, fifth, root.saturating_add(11)],
+            MontunoKind::Seventh => vec![seventh.saturating_sub(12)],
+            MontunoKind::LeadingOctave => vec![root.saturating_sub(1), root.saturating_add(11)],
+            MontunoKind::RootThirdOctave => vec![root, third, root.saturating_add(12)],
+        };
+        out.extend(CustomNote::plaque(CH_LEAD, abs_beats + off, &pitches, dur, lv));
     }
 }
     out
@@ -3310,7 +3368,7 @@ pub fn generate_notes(
 
         // ── Lead — pompe du style + appui Lead. Voir `notes_lead`.
         out.extend(notes_lead(
-            cfg, &sf, lead_mute, lead_vol, &lead_voicing, &harm_voicing,
+            cfg, &sf, lead_mute, lead_vol, &lead_voicing, bass_note, &harm_voicing,
             short_chord, reggae_chop, bc, abs_beats, nq, beats_per_bar as f64,
             binaire, appui_hash, appui_lead, gap_ok, mes_cour, &mut last_appui,
         ));
