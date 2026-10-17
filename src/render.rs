@@ -2045,7 +2045,13 @@ fn notes_drums(
             &cfg.pattern, &cfg.groove, CH_DRUMS, section, &engine, seed, host_seed, mes_abs,
         );
         for &(pt, pp, pv, pd) in &hits {
-            let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
+            // SALSA : grille EXACTE (pas d'humanisation) — le placement
+            // rythmique est figé sur Salsa.json (Eric 18/10/2026).
+            let (vd, td) = if cfg.pattern == "salsa" {
+                (0i8, 0.0)
+            } else {
+                drum_jitter(seed, (mes_abs % 8) as u8, pt, pp)
+            };
             let start = (mes_debut + pt as f64 / dsub + td).max(abs_beats);
             if start < abs_beats + bc {
                 out.push(CustomNote::drums(start, pp, pd as f64 / dsub, sc(dv, pv.saturating_add_signed(vd))));
@@ -2519,10 +2525,22 @@ fn notes_basse(
                             continue;
                         }
                         let start = mes_debut + pt_f;
-                        let next = positions.get(i + 1)
-                            .map(|&(npt, _)| mes_debut + npt as f64 / 4.0)
-                            .unwrap_or(mes_debut + chord_bc);
-                        let dur = (pd as f64 / 4.0).min(next - start);
+                        // Durée du RELÉVÉ : la tenue peut franchir la barre
+                        // et s'arrête exactement sur la note suivante (la
+                        // première de la mesure suivante si c'est la
+                        // dernière note de la mesure).
+                        let next = if let Some(&(npt, _)) = positions.get(i + 1) {
+                            mes_debut + npt as f64 / 4.0
+                        } else {
+                            let np = crate::salsa::salsa_bass_positions(seed_v, mes_abs + 1, &cfg.salsa);
+                            let first = np.first().map(|&(npt, _)| npt as f64 / 4.0).unwrap_or(0.0);
+                            mes_debut + 4.0 + first
+                        };
+                        let mut dur = (pd as f64 / 4.0).min(next - start);
+                        // Fin du morceau : jamais de note au-delà.
+                        if m == run - 1 && ci + run >= beats.len() {
+                            dur = dur.min(total_run_beats - (mes_debut - abs_beats) - pt_f);
+                        }
                         if dur <= 0.0 { continue; }
                         let bi = (pt / 4) as usize;
                         let note = line.get(base as usize + bi).copied().unwrap_or(bass_note);

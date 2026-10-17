@@ -79,7 +79,7 @@ impl Default for SalsaVars {
             montuno_density: 100,
             montuno_variety: 1,
             bass_variety: 100,
-            bass_ghost_rate: 30,
+            bass_ghost_rate: 0,
         }
     }
 }
@@ -102,7 +102,7 @@ pub const HISTORICAL: SalsaVars = SalsaVars {
     montuno_density: 100,
     montuno_variety: 1,
     bass_variety: 100,
-    bass_ghost_rate: 30,
+    bass_ghost_rate: 0,
 };
 
 /// Groupes d'affichage, dans l'ordre des onglets de l'UI.
@@ -226,14 +226,15 @@ pub fn salsa_drums(seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8, u8
         }
     }
 
-    // Grosse caisse : temps 1, « et » de 2, temps 3 (socle Salsa.json).
+    // Grosse caisse : RYTHME FIGÉ sur les 8 premières mesures de Salsa.json
+    // (Eric 18/10/2026) — mesures PAIRES 0/6/12, mesures IMPAIRES 6/12 (16es).
+    // Durée 1/2 temps, vélocité 100 ; aucune réduction sur les respirations.
     if (h >> 16) % 100 < vars.kick_rate as u64 {
-        out.push((0, 36, 100, 4));
-        out.push((6, 36, 92, 2));
-        out.push((12, 36, 100, 2));
-        if ev.breath {
-            out.retain(|&(p, pp, _, _)| pp != 36 || p == 0);
+        if m % 2 == 0 {
+            out.push((0, 36, 100, 2));
         }
+        out.push((6, 36, 100, 2));
+        out.push((12, 36, 100, 2));
     }
 
     // Caisse claire « marcha » sur le temps 4.
@@ -343,24 +344,29 @@ pub fn salsa_percus(seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8, u
 }
 
 /// Positions (16es) et durées (16es) de la BASSE salsa pour une mesure.
-/// Motif dérivé de `Salsa.json` : temps 1, « et » de 2, « et » de 3,
-/// « et » de 4 — variantes selon le seed et `bass_variety`.
-pub fn salsa_bass_positions(seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8)> {
-    let h = mes_hash(seed, mes_abs);
-    let var = if vars.bass_variety == 0 {
-        0
-    } else {
-        (h % (3 + (vars.bass_variety as u64 / 100).min(2))) as u8
+///
+/// ⚠️ RYTHME FIGÉ sur les 8 premières mesures de `Salsa.json` (Eric,
+/// 18/10/2026) : aucune variation par seed. Cycle de 4 mesures :
+///  - mesures 0/4 (pattern A) : 0 (1 t.), 1.5 (1/2 t.), 2.5 (1/2 t.),
+///    3.5 (2 t., TENUE AU-DELÀ de la barre) ;
+///  - mesures 1/5 (B) : 1.5 (1 t.), 3 (1.5 t.) ;
+///  - mesures 2/6 (C) : 1.5 (1 t.), 3 (2 t.) ;
+///  - mesures 3/7 (D) : 1.5 (1.5 t.), 3 (1 t.).
+/// Les durées sont celles du relevé : elles peuvent franchir la barre et
+/// s'arrêtent exactement sur la note suivante.
+pub fn salsa_bass_positions(_seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8)> {
+    let m = mes_abs % 8;
+    let mut out: Vec<(u8, u8)> = match m {
+        0 | 4 => vec![(0, 4), (6, 2), (10, 2), (14, 8)],
+        1 | 5 => vec![(6, 4), (12, 6)],
+        2 | 6 => vec![(6, 4), (12, 8)],
+        _ => vec![(6, 6), (12, 4)],
     };
-    let mut out: Vec<(u8, u8)> = match var {
-        0 => vec![(0, 4), (6, 2), (10, 2), (14, 3)],   // référence Salsa.json
-        1 => vec![(0, 4), (6, 4), (12, 2), (14, 2)],   // plus posée
-        2 => vec![(0, 6), (8, 2), (12, 4)],            // deux appuis
-        3 => vec![(0, 2), (3, 2), (6, 2), (10, 2), (14, 2)],
-        _ => vec![(0, 4), (6, 2), (8, 2), (12, 2), (14, 2)],
-    };
-    // Ghost de basse : note très courte avant le temps 4.
-    if vars.bass_ghost_rate > 0 && (h >> 8) % 100 < vars.bass_ghost_rate as u64 {
+    // Note sourde OPTIONNELLE (défaut 0) — seulement dans le motif A, avant
+    // le temps 4 (elle ne déplace aucune note du relevé).
+    if vars.bass_ghost_rate > 0 && m % 4 == 0
+        && (mes_hash(vars.bass_ghost_rate as u64, mes_abs) % 100) < vars.bass_ghost_rate as u64
+    {
         out.push((13, 1));
     }
     out.sort_by_key(|&(p, _)| p);
@@ -631,6 +637,56 @@ mod tests {
             let a: Vec<u8> = salsa_montuno(4242, m, &vars, true, true).iter().map(|s| s.pos).collect();
             let b: Vec<u8> = salsa_montuno(4242, m, &v3, true, true).iter().map(|s| s.pos).collect();
             assert_eq!(a, b, "variété 3 : positions inchangées (mesure {m})");
+        }
+    }
+
+    /// PLACEMENT DE LA BASSE — rythme FIGÉ sur les 8 premières mesures de
+    /// Salsa.json (positions ET durées en 16es, tenues comprises).
+    #[test]
+    fn basse_placement_fidele_a_salsa_json() {
+        let vars = SalsaVars::default();
+        let attendu: [&[(u8, u8)]; 8] = [
+            &[(0, 4), (6, 2), (10, 2), (14, 8)],
+            &[(6, 4), (12, 6)],
+            &[(6, 4), (12, 8)],
+            &[(6, 6), (12, 4)],
+            &[(0, 4), (6, 2), (10, 2), (14, 8)],
+            &[(6, 4), (12, 6)],
+            &[(6, 4), (12, 8)],
+            &[(6, 6), (12, 4)],
+        ];
+        for m in 0..8u32 {
+            assert_eq!(
+                salsa_bass_positions(4242, m, &vars), attendu[m as usize].to_vec(),
+                "placement de la basse, mesure {m}"
+            );
+        }
+        // Le seed ne change RIEN au rythme (figé).
+        for m in 0..8u32 {
+            assert_eq!(
+                salsa_bass_positions(1, m, &vars), salsa_bass_positions(999, m, &vars),
+                "rythme de basse indépendant du seed (mesure {m})"
+            );
+        }
+    }
+
+    /// GROSSE CAISSE — rythme FIGÉ sur Salsa.json : mesures paires 0/6/12,
+    /// mesures impaires 6/12 (16es), durée 1/2 temps.
+    #[test]
+    fn grosse_caisse_placement_fidele_a_salsa_json() {
+        let vars = SalsaVars::default();
+        for m in 0..8u32 {
+            let kicks: Vec<(u8, u8)> = salsa_drums(4242, m, &vars)
+                .into_iter()
+                .filter(|&(_, p, _, _)| p == 36)
+                .map(|(pos, _, _, dur)| (pos, dur))
+                .collect();
+            let attendu: Vec<(u8, u8)> = if m % 2 == 0 {
+                vec![(0, 2), (6, 2), (12, 2)]
+            } else {
+                vec![(6, 2), (12, 2)]
+            };
+            assert_eq!(kicks, attendu, "grosse caisse, mesure {m}");
         }
     }
 
