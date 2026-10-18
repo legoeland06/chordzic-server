@@ -56,8 +56,6 @@ pub struct SalsaVars {
     pub montuno_variety: u32,
     /// Variété de la basse (0..=200) — 100 = référence.
     pub bass_variety: u32,
-    /// % de notes sourdes (ghost) de basse.
-    pub bass_ghost_rate: u32,
 }
 
 impl Default for SalsaVars {
@@ -79,7 +77,6 @@ impl Default for SalsaVars {
             montuno_density: 100,
             montuno_variety: 1,
             bass_variety: 100,
-            bass_ghost_rate: 0,
         }
     }
 }
@@ -102,7 +99,6 @@ pub const HISTORICAL: SalsaVars = SalsaVars {
     montuno_density: 100,
     montuno_variety: 1,
     bass_variety: 100,
-    bass_ghost_rate: 0,
 };
 
 /// Groupes d'affichage, dans l'ordre des onglets de l'UI.
@@ -144,7 +140,6 @@ pub fn fields_catalog() -> Vec<FieldInfo> {
         f("montuno_density", "Densité du montuno", "Montuno", 0.0, 100.0, 1.0, "%", Some("Part des pas du motif de piano joués")),
         f("montuno_variety", "Variantes de montuno", "Montuno", 1.0, 3.0, 1.0, "var.", Some("1 = placement de référence de Salsa.json (syncopes inchangées) ; 2-3 = couleur harmonique seulement")),
         f("bass_variety", "Variété de la basse", "Basse", 0.0, 200.0, 1.0, "%", Some("100 = référence Salsa.json · plus haut = plus libre")),
-        f("bass_ghost_rate", "Notes sourdes de basse", "Basse", 0.0, 100.0, 1.0, "%", None),
     ]
 }
 
@@ -155,7 +150,7 @@ pub const PRESETS: &[(&str, &str, SalsaVars)] = &[
         hh_variety: 2, snare_rate: 100, kick_rate: 100, timbale_rate: 15,
         ride_bell_rate: 10, conga_rate: 50, bongo_rate: 25, maracas_density: 45,
         cowbell_rate: 35, montuno_density: 60, montuno_variety: 1,
-        bass_variety: 70, bass_ghost_rate: 10,
+        bass_variety: 70,
     }),
     ("historique", "Référence", HISTORICAL),
     ("varie", "Varié", SalsaVars {
@@ -163,14 +158,14 @@ pub const PRESETS: &[(&str, &str, SalsaVars)] = &[
         hh_variety: 5, snare_rate: 100, kick_rate: 100, timbale_rate: 65,
         ride_bell_rate: 55, conga_rate: 90, bongo_rate: 80, maracas_density: 90,
         cowbell_rate: 80, montuno_density: 85, montuno_variety: 2,
-        bass_variety: 150, bass_ghost_rate: 50,
+        bass_variety: 150,
     }),
     ("max", "Max", SalsaVars {
         fill_rate: 70, breath_rate: 85, clave_32: 0, clave_rate: 100,
         hh_variety: 5, snare_rate: 100, kick_rate: 100, timbale_rate: 90,
         ride_bell_rate: 80, conga_rate: 100, bongo_rate: 100, maracas_density: 100,
         cowbell_rate: 100, montuno_density: 100, montuno_variety: 3,
-        bass_variety: 200, bass_ghost_rate: 80,
+        bass_variety: 200,
     }),
 ];
 
@@ -354,7 +349,7 @@ pub fn salsa_percus(seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8, u
 ///  - mesures 3/7 (D) : 1.5 (1.5 t.), 3 (1 t.).
 /// Les durées sont celles du relevé : elles peuvent franchir la barre et
 /// s'arrêtent exactement sur la note suivante.
-pub fn salsa_bass_positions(_seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(u8, u8)> {
+pub fn salsa_bass_positions(_seed: u64, mes_abs: u32, _vars: &SalsaVars) -> Vec<(u8, u8)> {
     let m = mes_abs % 8;
     let mut out: Vec<(u8, u8)> = match m {
         0 | 4 => vec![(0, 4), (6, 2), (10, 2), (14, 8)],
@@ -362,13 +357,6 @@ pub fn salsa_bass_positions(_seed: u64, mes_abs: u32, vars: &SalsaVars) -> Vec<(
         2 | 6 => vec![(6, 4), (12, 8)],
         _ => vec![(6, 6), (12, 4)],
     };
-    // Note sourde OPTIONNELLE (défaut 0) — seulement dans le motif A, avant
-    // le temps 4 (elle ne déplace aucune note du relevé).
-    if vars.bass_ghost_rate > 0 && m % 4 == 0
-        && (mes_hash(vars.bass_ghost_rate as u64, mes_abs) % 100) < vars.bass_ghost_rate as u64
-    {
-        out.push((13, 1));
-    }
     out.sort_by_key(|&(p, _)| p);
     out
 }
@@ -550,7 +538,7 @@ mod tests {
             "fill_rate", "breath_rate", "clave_32", "clave_rate", "hh_variety",
             "snare_rate", "kick_rate", "timbale_rate", "ride_bell_rate",
             "conga_rate", "bongo_rate", "maracas_density", "cowbell_rate",
-            "montuno_density", "montuno_variety", "bass_variety", "bass_ghost_rate",
+            "montuno_density", "montuno_variety", "bass_variety",
         ];
         let mut keys: Vec<&str> = cat.iter().map(|f| f.key).collect();
         let mut att = attendus.clone();

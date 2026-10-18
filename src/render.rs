@@ -2312,20 +2312,6 @@ fn notes_basse(
                 );
                 seed_v = seed_v.wrapping_add(walk_len as u64);
 
-                // Index de l'entrée (accord) du run contenant chaque
-                // note — cumuls des durées (4, 2 ou 1 temps).
-                let mut cum: Vec<f64> = Vec::with_capacity(walk_len + 1);
-                let mut acc = 0.0f64;
-                cum.push(0.0);
-                for k in 0..walk_len {
-                    acc += beats.get(ci + k).copied().unwrap_or(4.0);
-                    cum.push(acc);
-                }
-                let entry_of = |bi: usize| -> usize {
-                    let t = bi as f64 + 0.5;
-                    (0..walk_len).find(|&k| t >= cum[k] && t < cum[k + 1]).unwrap_or(walk_len - 1)
-                };
-
                 for (bi, &bn) in line.iter().enumerate() {
                     // Mesure musicale (4 temps) de la note — pour le
                     // générateur-hôte et les ghost notes.
@@ -2335,17 +2321,11 @@ fn notes_basse(
                         / bpb)
                         .floor() as u32;
                     let ev = crate::host::host_events_v(host_seed, mes_abs, &cfg.reggae);
-                    if ev.fill && bi % 4 != 0 {
-                        continue; // fill : fondamentale seule (tenue)
-                    }
-                    if ev.breath && (bi % 4 == 1 || bi % 4 == 3) {
-                        continue; // breath : temps 1 et 3 seulement
-                    }
-                    let m_run = entry_of(bi);
-                    let chord_bc = beats.get(ci + m_run).copied().unwrap_or(4.0);
-                    let dur = if ev.fill {
-                        chord_bc // fondamentale tenue sur toute la mesure
-                    } else if bi == line.len() - 1 {
+                    // La WALKING n'est PAS réduite par FILL/BREATH : elle
+                    // continue sa ligne (Eric 18/10/2026 « le walking n'est
+                    // toujours pas efficient »). Seuls les accents de début
+                    // de phrase subsistent.
+                    let dur = if bi == line.len() - 1 {
                         total_run_beats - bi as f64
                     } else if bi % 4 == 3 {
                         // Dernière note de chaque mesure : tient jusqu'au
@@ -2491,36 +2471,46 @@ fn notes_basse(
                 }
             }
         } else if cfg.pattern == "salsa" {
-            // Basse SALSA — motif syncopé dérivé de Salsa.json (temps 1,
-            // « et » de 2, « et » de 3, « et » de 4). La LIGNE (notes) vient
-            // du walking (accord complet + approches diatoniques) ; le
-            // RYTHME vient de `salsa::salsa_bass_positions` (16es).
+            // Basse SALSA — RYTHME FIGÉ (Salsa.json) et LIGNE HARMONIQUE
+            // dédiée : fondamentale, quinte, septième, neuvième, octave.
+            // Plus de walking : le contour suit le relevé (A1 E2 G2 A2 |
+            // E2 A1 | A2 E2 | E2 A1) tout en restant généré depuis les
+            // notes de l'accord.
             if is_run_start {
-                let next_root = notes_arrays.get(ci + run)
-                    .and_then(|n| n.first()).copied()
-                    .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
-                    .unwrap_or(bass_note);
-                let mut chord_with_bass: Vec<u8> = Vec::with_capacity(chord.len() + 1);
-                chord_with_bass.push(bass_note);
-                chord_with_bass.extend_from_slice(chord);
+                // Fondamentale dans le registre grave (A1..G#2) : 33..44.
+                let root_pc = bass_note % 12;
+                let root = 33 + (root_pc + 12 - 33 % 12) % 12;
+                let minor = is_minor_chord(notes);
+                let fifth = root + 7;
+                let seventh = root + if minor { 10 } else { 11 };
+                let ninth = root + 2; // 9e grave (E2 sur Dm, cf. relevé)
+                let octave = root.saturating_add(12);
+                // Motif D (mesures 3/7) : descente à la quinte inférieure
+                // quand le registre le permet (E2 → A1 dans Salsa.json).
+                let fifth_below = if root >= 38 { root - 7 } else { fifth };
+                let pitch_at = |mes_abs: u32, pt: u8| -> u8 {
+                    match (mes_abs % 8, pt) {
+                        (0 | 4, 0) => root,
+                        (0 | 4, 6) => fifth,
+                        (0 | 4, 10) => seventh,
+                        (0 | 4, 14) => octave,
+                        (1 | 5, 6) => fifth,
+                        (1 | 5, 12) => root,
+                        (2 | 6, 6) => fifth,
+                        (2 | 6, 12) => ninth,
+                        (3 | 7, 6) => root,
+                        (3 | 7, 12) => fifth_below,
+                        _ => root,
+                    }
+                };
                 let total_run_beats: f64 = (ci..ci + run)
                     .map(|k| beats.get(k).copied().unwrap_or(4.0))
                     .sum();
-                let n_beats = (total_run_beats.round() as usize).max(1);
-                let scale_run = keymap
-                    .at((abs_beats / bpb).floor() as u32)
-                    .map(|t| t.scale_mask());
-                let line = walking_line_notes_beats(
-                    &chord_with_bass, next_root, n_beats, seed_v,
-                    is_minor_chord(notes), scale_run,
-                );
-                seed_v = seed_v.wrapping_add(run as u64);
                 for m in 0..run {
                     let mes_debut = abs_beats
                         + (0..m).map(|k| beats.get(ci + k).copied().unwrap_or(4.0)).sum::<f64>();
                     let mes_abs = (mes_debut / bpb).floor() as u32;
                     let chord_bc = beats.get(ci + m).copied().unwrap_or(4.0);
-                    let base = mes_debut - abs_beats;
                     let positions = crate::salsa::salsa_bass_positions(seed_v, mes_abs, &cfg.salsa);
                     for i in 0..positions.len() {
                         let (pt, pd) = positions[i];
@@ -2530,9 +2520,7 @@ fn notes_basse(
                         }
                         let start = mes_debut + pt_f;
                         // Durée du RELÉVÉ : la tenue peut franchir la barre
-                        // et s'arrête exactement sur la note suivante (la
-                        // première de la mesure suivante si c'est la
-                        // dernière note de la mesure).
+                        // et s'arrête exactement sur la note suivante.
                         let next = if let Some(&(npt, _)) = positions.get(i + 1) {
                             mes_debut + npt as f64 / 4.0
                         } else {
@@ -2541,22 +2529,14 @@ fn notes_basse(
                             mes_debut + 4.0 + first
                         };
                         let mut dur = (pd as f64 / 4.0).min(next - start);
-                        // Fin du morceau : jamais de note au-delà.
                         if m == run - 1 && ci + run >= beats.len() {
                             dur = dur.min(total_run_beats - (mes_debut - abs_beats) - pt_f);
                         }
                         if dur <= 0.0 { continue; }
-                        let bi = (pt / 4) as usize;
-                        let note = line.get(base as usize + bi).copied().unwrap_or(bass_note);
-                        // Ghost : 1/16 très court, une octave sous la ligne.
-                        let ghost = pd == 1 && pt >= 13;
-                        if ghost {
-                            let pitch = if note >= 33 { note - 12 } else { note };
-                            out.push(CustomNote::note(CH_BASS, start, pitch, dur, bv.saturating_sub(20)));
-                        } else {
-                            let vel = if pt == 0 { bv } else { bv.saturating_sub(6) };
-                            out.push(CustomNote::note(CH_BASS, start, note, dur, vel));
-                        }
+                        // AUCUNE note sourde sur la basse salsa (Eric 18/10).
+                        let note = pitch_at(mes_abs, pt);
+                        let vel = if pt == 0 { bv } else { bv.saturating_sub(6) };
+                        out.push(CustomNote::note(CH_BASS, start, note, dur, vel));
                     }
                 }
             }
@@ -6270,9 +6250,8 @@ mod tests_courtes {
         let basses: Vec<_> = out.iter().filter(|n| n.channel == CH_BASS).collect();
         let host_seed = crate::render::mix64(42);
 
-        // FILL : exactement UNE note de basse par mesure de fill — la note
-        // de la ligne au temps 1 (la ligne n'est ancrée sur la fondamentale
-        // qu'au début du run), tenue sur la mesure entière.
+        // FILL / BREATH : la WALKING CONTINUE (plus de réduction à une note
+        // tenue ni à 2 notes) — Eric 18/10/2026.
         let mut fill_ok = false;
         for m in 0..16u32 {
             if !crate::host::host_events(host_seed, m).fill { continue; }
@@ -6280,14 +6259,12 @@ mod tests_courtes {
             let mes: Vec<_> = basses.iter()
                 .filter(|n| n.start_time >= lo - 1e-6 && n.start_time < lo + 4.0 - 1e-6)
                 .collect();
-            assert_eq!(mes.len(), 1, "1 note de basse pendant un fill (mes {m})");
+            assert_eq!(mes.len(), 4, "4 notes de walking pendant un fill (mes {m})");
             assert!((mes[0].start_time - lo).abs() < 1e-6, "au temps 1 (mes {m})");
-            assert!(mes[0].duration >= 3.999, "tenue sur la mesure entière (mes {m})");
             fill_ok = true;
         }
         assert!(fill_ok, "au moins un fill avec le seed 42");
 
-        // BREATH : 2 notes (temps 1 et 3), jamais de ghost.
         let mut breath_ok = false;
         for m in 0..16u32 {
             if !crate::host::host_events(host_seed, m).breath { continue; }
@@ -6295,9 +6272,8 @@ mod tests_courtes {
             let mes: Vec<_> = basses.iter()
                 .filter(|n| n.start_time >= lo - 1e-6 && n.start_time < lo + 4.0 - 1e-6)
                 .collect();
-            assert_eq!(mes.len(), 2, "2 notes de basse sur un breath (mes {m})");
+            assert_eq!(mes.len(), 4, "4 notes de walking sur un breath (mes {m})");
             assert!((mes[0].start_time - lo).abs() < 1e-6, "t1 présent (mes {m})");
-            assert!((mes[1].start_time - (lo + 2.0)).abs() < 1e-6, "t3 présent (mes {m})");
             breath_ok = true;
         }
         assert!(breath_ok, "au moins un breath avec le seed 42");
