@@ -2240,6 +2240,7 @@ fn notes_basse(
     walk_start: bool,
     walk_covered: bool,
     walk_len: usize,
+    run_start_walked: bool,
     bass_mute: bool,
     bass_vol: u8,
     bass_note: u8,
@@ -2408,6 +2409,12 @@ fn notes_basse(
         } else if walk_covered {
             // rien — la ligne du segment couvre cette mesure
         } else if cfg.pattern == "reggae" {
+            // Run dont le DÉBUT était en walking : la ligne reggae n'a pas
+            // été générée au début du run. Les mesures restantes APRÈS la
+            // plage <WB> doivent quand même sonner (sinon basse coupée).
+            if !is_run_start && run_start_walked && !walk_start && !walk_covered {
+                out.push(CustomNote::note(CH_BASS, abs_beats, bass_note, bc, bv));
+            }
             // Basse REGGAE — les NOTES viennent de la ligne de walking
             // (accord complet + approches diatoniques vers l'accord
             // suivant), jouées selon le RYTHME extrait de R.json (canal
@@ -2471,6 +2478,11 @@ fn notes_basse(
                 }
             }
         } else if cfg.pattern == "salsa" {
+            // Idem reggae : le run commencé en walking n'a pas eu sa ligne
+            // salsa → les mesures hors <WB> reçoivent une tenue.
+            if !is_run_start && run_start_walked && !walk_start && !walk_covered {
+                out.push(CustomNote::note(CH_BASS, abs_beats, bass_note, bc, bv));
+            }
             // Basse SALSA — RYTHME FIGÉ (Salsa.json) et LIGNE HARMONIQUE
             // dédiée : fondamentale, quinte, septième, neuvième, octave.
             // Plus de walking : le contour suit le relevé (A1 E2 G2 A2 |
@@ -3442,12 +3454,24 @@ pub fn generate_notes(
             0
         };
         let walk_covered = walk_here && !walk_start;
+        // Le RUN a-t-il COMMENCÉ en walking ? (indice de début de run)
+        let mut rs = ci;
+        while rs > 0 && notes_arrays[rs - 1] == *notes {
+            rs -= 1;
+        }
+        let run_start_walked = {
+            let before: f64 = (rs..ci)
+                .map(|k| beats.get(k).copied().unwrap_or(4.0))
+                .sum();
+            let m = ((abs_beats - before) / bpb_w).floor() as u32;
+            walk_at(m)
+        };
 
         // ── Basse — walking bass (par segment), basse reggae ou note tenue.
         out.extend(notes_basse(
             cfg, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
             &chord, short_chord, walk_start, walk_covered, walk_len,
-            bass_mute, bass_vol, bass_note,
+            run_start_walked, bass_mute, bass_vol, bass_note,
             host_seed, binaire, sub, sub_u8, beats_per_bar as f64, abs_beats,
             bc, tpb, &mut seed,
         ));
@@ -5829,6 +5853,40 @@ mod tests_courtes {
             !b(3).iter().any(|&t| (t - 12.0).abs() > 1e-9),
             "la ligne ne doit pas reprendre en mesure 3 : {:?}", b(3)
         );
+    }
+
+    /// RÉGRESSION 18/10/2026 : quand <WB> ne couvre que le DÉBUT d'un run
+    /// d'accords répétés, la basse ne doit PAS être coupée sur les mesures
+    /// restantes (reggae et salsa génèrent leur ligne au début du run, qui
+    /// était ici occupé par le walking).
+    #[test]
+    fn basse_apres_walking_pas_coupee_sur_run() {
+        for pattern in ["reggae", "salsa", "rock"] {
+            let notes_arrays = vec![vec![43, 55, 58, 62]; 4]; // Gm × 4
+            let beats = vec![4.0; 4];
+            let mut cfg = cfg_test();
+            cfg.pattern = pattern.into();
+            cfg.walking = false;
+            cfg.reggae.fill_rate = 0;
+            cfg.reggae.breath_rate = 0;
+            cfg.structure = vec![StructEv {
+                beat: 0.0, tag: None, mark: Some("WB".into()), end_beat: Some(8.0), depth: 0,
+            }];
+            let out = generate_notes(&notes_arrays, &beats, &cfg);
+            let b = |m: usize| -> usize {
+                out.iter()
+                    .filter(|n| {
+                        n.channel == CH_BASS
+                            && n.start_time >= m as f64 * 4.0
+                            && n.start_time < (m as f64 + 1.0) * 4.0
+                    })
+                    .count()
+            };
+            assert!(b(0) >= 4, "{pattern} : walking en m0 — {}", b(0));
+            assert!(b(1) >= 4, "{pattern} : walking en m1 — {}", b(1));
+            assert!(b(2) >= 1, "{pattern} : basse PRÉSENTE en m2 après le walking — {}", b(2));
+            assert!(b(3) >= 1, "{pattern} : basse PRÉSENTE en m3 après le walking — {}", b(3));
+        }
     }
 
     /// WB SUR ACCORD RÉPÉTÉ — la ligne doit couvrir TOUT le segment de
