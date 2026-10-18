@@ -5851,6 +5851,46 @@ mod tests_courtes {
         );
     }
 
+    /// WB SUR ACCORD RÉPÉTÉ — la ligne doit couvrir TOUT le segment de
+    /// mesures contiguës (pas une mesure à la fois) : la fondamentale n'est
+    /// ancrée qu'au DÉBUT du segment, pas à chaque barre.
+    #[test]
+    fn walking_plage_accord_repete_couvre_tout_le_segment() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 4]; // Cm7 × 4 mesures
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.walking = false;
+        cfg.seed = Some(4242);
+        // Pas de FILL/BREATH ni de ghost : on veut la ligne nue.
+        cfg.reggae.fill_rate = 0;
+        cfg.reggae.breath_rate = 0;
+        cfg.reggae.bass_ghost_every = 0;
+        cfg.structure = vec![StructEv {
+            beat: 4.0, tag: None, mark: Some("WB".into()), end_beat: Some(16.0), depth: 0,
+        }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let b = |m: usize| -> Vec<(f64, u8)> {
+            let mut v: Vec<(f64, u8)> = out
+                .iter()
+                .filter(|n| {
+                    n.channel == CH_BASS
+                        && n.start_time >= m as f64 * 4.0
+                        && n.start_time < (m as f64 + 1.0) * 4.0
+                })
+                .map(|n| (n.start_time, n.pitch))
+                .collect();
+            v.sort_by(|a, c| a.0.partial_cmp(&c.0).unwrap());
+            v
+        };
+        assert_eq!(b(0).len(), 1, "m0 hors plage : note tenue");
+        assert_eq!(b(1).len(), 4, "m1 : 4 notes de walking");
+        assert_eq!(b(2).len(), 4, "m2 : 4 notes de walking (segment continu)");
+        assert_eq!(b(3).len(), 4, "m3 : 4 notes de walking (fin du segment)");
+        assert_eq!(b(1)[0].1, 48, "fondamentale ancrée au DÉBUT du segment");
+        assert_ne!(b(2)[0].1, 48, "m2 ne réattaque PAS la fondamentale");
+        assert_ne!(b(3)[0].1, 48, "m3 ne réattaque PAS la fondamentale");
+    }
+
     /// GIMIC — la figure est écrite sur la piste PIANO (canal 5), seulement
     /// là où l'annotation est posée, et seulement si la piste existe/joue.
     #[test]
