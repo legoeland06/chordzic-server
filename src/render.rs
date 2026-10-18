@@ -2237,7 +2237,9 @@ fn notes_basse(
     is_run_start: bool,
     chord: &[u8],
     short_chord: bool,
-    run_walking: bool,
+    walk_start: bool,
+    walk_covered: bool,
+    walk_len: usize,
     bass_mute: bool,
     bass_vol: u8,
     bass_note: u8,
@@ -2260,7 +2262,7 @@ fn notes_basse(
     // applique les coupures.
     if !bass_mute {
         let bv = sc(bass_vol, 127);
-        if run_walking && chord.len() >= 1 && !short_chord {
+        if walk_start && chord.len() >= 1 && !short_chord {
             // ── Walking bass (mesures complètes) ──
             // Durée identique au SMF historique : off 1 tick avant la
             // note suivante (legato brisé). Dernière note du run :
@@ -2273,8 +2275,8 @@ fn notes_basse(
             // mesure du run, elle ne revient pas à chaque début de
             // mesure. La règle normale (fondamentale + approche) reprend
             // quand un accord différent arrive.
-            if is_run_start {
-                let next_root = notes_arrays.get(ci + run)
+            {
+                let next_root = notes_arrays.get(ci + walk_len)
                     .and_then(|n| n.first()).copied()
                     .or_else(|| notes_arrays.first().and_then(|n| n.first()).copied())
                     .unwrap_or(bass_note);
@@ -2286,7 +2288,7 @@ fn notes_basse(
                 chord_with_bass.push(bass_note);
                 chord_with_bass.extend_from_slice(chord);
 
-                let total_run_beats: f64 = (ci..ci + run)
+                let total_run_beats: f64 = (ci..ci + walk_len)
                     .map(|k| beats.get(k).copied().unwrap_or(4.0))
                     .sum();
                 // La ligne couvre le nombre TOTAL de TEMPS du run (une
@@ -2308,20 +2310,20 @@ fn notes_basse(
                     is_minor_chord(notes),
                     scale_run,
                 );
-                seed_v = seed_v.wrapping_add(run as u64);
+                seed_v = seed_v.wrapping_add(walk_len as u64);
 
                 // Index de l'entrée (accord) du run contenant chaque
                 // note — cumuls des durées (4, 2 ou 1 temps).
-                let mut cum: Vec<f64> = Vec::with_capacity(run + 1);
+                let mut cum: Vec<f64> = Vec::with_capacity(walk_len + 1);
                 let mut acc = 0.0f64;
                 cum.push(0.0);
-                for k in 0..run {
+                for k in 0..walk_len {
                     acc += beats.get(ci + k).copied().unwrap_or(4.0);
                     cum.push(acc);
                 }
                 let entry_of = |bi: usize| -> usize {
                     let t = bi as f64 + 0.5;
-                    (0..run).find(|&k| t >= cum[k] && t < cum[k + 1]).unwrap_or(run - 1)
+                    (0..walk_len).find(|&k| t >= cum[k] && t < cum[k + 1]).unwrap_or(walk_len - 1)
                 };
 
                 for (bi, &bn) in line.iter().enumerate() {
@@ -2421,8 +2423,10 @@ fn notes_basse(
                     }
                 }
             }
-            // Entrées au milieu d'un run : la basse a déjà été générée
-            // par le début du run (la ligne couvre toutes les mesures).
+            // Entrées au milieu d'un segment de walking : la basse a déjà
+            // été générée par le début du segment.
+        } else if walk_covered {
+            // rien — la ligne du segment couvre cette mesure
         } else if cfg.pattern == "reggae" {
             // Basse REGGAE — les NOTES viennent de la ligne de walking
             // (accord complet + approches diatoniques vers l'accord
@@ -3429,20 +3433,41 @@ pub fn generate_notes(
         // annotation `** WB` / plage `<WB>…</WB>` sur N'IMPORTE LAQUELLE de
         // ses mesures (l'annotation est LOCALE, mais un run d'accords
         // identiques est généré d'un bloc au 1er accord).
-        let run_walking = cfg.walking || {
-            let bpb = beats_per_bar as f64;
-            let total: f64 = (ci..ci + run)
-                .map(|k| beats.get(k).copied().unwrap_or(4.0))
-                .sum();
-            let last_m = (((abs_beats + total) - 1e-9) / bpb).floor() as u32;
-            (mes_cour..=last_m.max(mes_cour)).any(|m| cfg.struct_flags(m, bpb).wb)
+        // WALKING BASS — LOCALISÉ PAR MESURE (correctif 18/10/2026) :
+        // la ligne ne doit PAS déborder d'une plage `<WB>…</WB>` sur les
+        // accords du run qui sont HORS de la plage. On calcule, mesure par
+        // mesure du run, où le walking est actif, puis on ne génère la
+        // ligne que sur des SEGMENTS contigus.
+        let bpb_w = beats_per_bar as f64;
+        let walk_at = |m: u32| cfg.walking || cfg.struct_flags(m, bpb_w).wb;
+        let mut mes_run: Vec<u32> = Vec::with_capacity(run);
+        let mut acc_w = abs_beats;
+        for k in 0..run {
+            mes_run.push((acc_w / bpb_w).floor() as u32);
+            acc_w += beats.get(ci + k).copied().unwrap_or(4.0);
+        }
+        let walk_flags: Vec<bool> = mes_run.iter().map(|&m| walk_at(m)).collect();
+        let walk_here = walk_flags.first().copied().unwrap_or(false);
+        let prev_walking = if ci > 0 {
+            let prev_m = ((abs_beats - beats.get(ci - 1).copied().unwrap_or(4.0)) / bpb_w)
+                .floor() as u32;
+            walk_at(prev_m)
+        } else {
+            false
         };
+        let walk_start = walk_here && (is_run_start || !prev_walking);
+        let walk_len = if walk_start {
+            walk_flags.iter().take_while(|&&b| b).count()
+        } else {
+            0
+        };
+        let walk_covered = walk_here && !walk_start;
 
-        // ── Basse — walking bass, basse reggae ou note tenue. Voir
-        //    `notes_basse` (le seed de session y avance de `run`).
+        // ── Basse — walking bass (par segment), basse reggae ou note tenue.
         out.extend(notes_basse(
             cfg, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
-            &chord, short_chord, run_walking, bass_mute, bass_vol, bass_note,
+            &chord, short_chord, walk_start, walk_covered, walk_len,
+            bass_mute, bass_vol, bass_note,
             host_seed, binaire, sub, sub_u8, beats_per_bar as f64, abs_beats,
             bc, tpb, &mut seed,
         ));
@@ -5788,6 +5813,42 @@ mod tests_courtes {
         assert_eq!(b(1), 1, "mes 2 : note tenue");
         assert!(b(2) >= 4, "mes 3 : ligne de walking (WB) — {}", b(2));
         assert_eq!(b(3), 1, "mes 4 : note tenue");
+    }
+
+    /// WB EN PLAGE — RÉGRESSION 18/10/2026 : sur un RUN d'accords
+    /// identiques (ex. `1:Fm7x4`), la ligne de walking ne doit PAS déborder
+    /// de la plage `<WB>…</WB>` sur les mesures HORS plage. Elle est générée
+    /// par SEGMENTS contigus.
+    #[test]
+    fn generate_notes_wb_plage_ne_deborde_pas_sur_le_run() {
+        let notes_arrays = vec![vec![48, 60, 64, 67]; 4]; // 4 mesures de Cm7
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.walking = false;
+        // <WB> couvre les mesures 1 et 2 (beats 4..12).
+        cfg.structure = vec![StructEv {
+            beat: 4.0, tag: None, mark: Some("WB".into()), end_beat: Some(12.0), depth: 0,
+        }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let b = |m: usize| -> Vec<f64> {
+            out.iter()
+                .filter(|n| {
+                    n.channel == CH_BASS
+                        && n.start_time >= m as f64 * 4.0
+                        && n.start_time < (m as f64 + 1.0) * 4.0
+                })
+                .map(|n| n.start_time)
+                .collect()
+        };
+        assert_eq!(b(0).len(), 1, "mes 0 HORS plage : une seule note tenue — {:?}", b(0));
+        assert!(b(1).len() >= 4, "mes 1 DANS plage : walking — {:?}", b(1));
+        assert!(b(2).len() >= 4, "mes 2 DANS plage : walking — {:?}", b(2));
+        assert_eq!(b(3).len(), 1, "mes 3 HORS plage : une seule note tenue — {:?}", b(3));
+        // Aucune note de walking après la fin de la plage (mesure 3).
+        assert!(
+            !b(3).iter().any(|&t| (t - 12.0).abs() > 1e-9),
+            "la ligne ne doit pas reprendre en mesure 3 : {:?}", b(3)
+        );
     }
 
     /// GIMIC — la figure est écrite sur la piste PIANO (canal 5), seulement
