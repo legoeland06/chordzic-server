@@ -166,6 +166,12 @@ pub struct StructFlags {
     /// avec un son TENU — violons (String Ensemble 2, GM 48) ou Pad 2 (warm,
     /// GM 89) via `<NAPPES PAD>` — même si la piste est muette ou ABSENTE.
     pub nappes: bool,
+    /// STYLE LOCAL pour TOUS les instruments (`<REGGAE>`, `<JAZZ>`, `<SALSA>`).
+    pub style: Option<StyleKind>,
+    /// STYLE LOCAL de la BATTERIE (`<REGGAE DRUMS>`…).
+    pub style_drums: Option<StyleKind>,
+    /// STYLE LOCAL de la BASSE (`<REGGAE BASSE>`…).
+    pub style_bass: Option<StyleKind>,
 }
 
 impl StructFlags {
@@ -787,6 +793,28 @@ impl RenderCfg {
 
 /// Nature d'une annotation `** …` du champ d'édition : instruction musicale
 /// reconnue (fill / break) ou texte libre (paroles) → ignoré.
+/// Style musical LOCALISÉ par une annotation de plage (`<REGGAE>`,
+/// `<JAZZ DRUMS>`, `<SALSA BASSE>`…). Permet de générer UN instrument (ou
+/// tous) dans un style différent du pattern global du morceau.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleKind {
+    Reggae,
+    Jazz,
+    Salsa,
+}
+
+impl StyleKind {
+    /// Clé de style = valeur de `RenderCfg::pattern` utilisée par les
+    /// générateurs (`patterns.rs`, `salsa.rs`).
+    pub fn key(self) -> &'static str {
+        match self {
+            StyleKind::Reggae => "reggae",
+            StyleKind::Jazz => "jazz",
+            StyleKind::Salsa => "salsa",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotKind {
     None,
@@ -817,6 +845,22 @@ pub enum AnnotKind {
     /// NAPPES : force la piste Nappes (canal 3) sur la plage, avec un son
     /// TENU (violons GM 48, ou Pad 2 (warm) GM 89 si la balise porte « PAD »).
     Nappes,
+    // ── STYLES LOCAUX (18/10/2026) ───────────────────────────────────
+    /// `<REGGAE>` / `<JAZZ>` / `<SALSA>` : TOUS les instruments de la plage
+    /// sont générés dans ce style (pistes manquantes créées côté frontend).
+    StyleReggae,
+    StyleJazz,
+    StyleSalsa,
+    /// `<REGGAE DRUMS>` / `<JAZZ DRUMS>` / `<SALSA DRUMS>` : seule la
+    /// BATTERIE (canal 9) est générée dans ce style.
+    StyleReggaeDrums,
+    StyleJazzDrums,
+    StyleSalsaDrums,
+    /// `<REGGAE BASSE>` / `<JAZZ BASSE>` / `<SALSA BASSE>` : seule la
+    /// BASSE (canal 2) est générée dans ce style.
+    StyleReggaeBass,
+    StyleJazzBass,
+    StyleSalsaBass,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -949,6 +993,24 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         AnnotKind::Gimic
     } else if has_words(mark, &["WB"]) || has_words(mark, &["WALKING"]) {
         AnnotKind::Wb
+    } else if has_words(mark, &["REGGAE", "DRUMS"]) || has_words(mark, &["REGGAE", "DRUM"]) {
+        AnnotKind::StyleReggaeDrums
+    } else if has_words(mark, &["REGGAE", "BASSE"]) || has_words(mark, &["REGGAE", "BASS"]) {
+        AnnotKind::StyleReggaeBass
+    } else if has_words(mark, &["JAZZ", "DRUMS"]) || has_words(mark, &["JAZZ", "DRUM"]) {
+        AnnotKind::StyleJazzDrums
+    } else if has_words(mark, &["JAZZ", "BASSE"]) || has_words(mark, &["JAZZ", "BASS"]) {
+        AnnotKind::StyleJazzBass
+    } else if has_words(mark, &["SALSA", "DRUMS"]) || has_words(mark, &["SALSA", "DRUM"]) {
+        AnnotKind::StyleSalsaDrums
+    } else if has_words(mark, &["SALSA", "BASSE"]) || has_words(mark, &["SALSA", "BASS"]) {
+        AnnotKind::StyleSalsaBass
+    } else if has_words(mark, &["REGGAE"]) {
+        AnnotKind::StyleReggae
+    } else if has_words(mark, &["JAZZ"]) {
+        AnnotKind::StyleJazz
+    } else if has_words(mark, &["SALSA"]) {
+        AnnotKind::StyleSalsa
     } else if has_words(mark, &["NO", "SKANK"]) {
         AnnotKind::NoSkank
     } else if has_words(mark, &["NO", "BASS"]) {
@@ -983,6 +1045,15 @@ impl AnnotKind {
             AnnotKind::Wb => "WB",
             AnnotKind::NoSkank => "NO_SKANK",
             AnnotKind::NoBass => "NO_BASS",
+            AnnotKind::StyleReggae => "REGGAE",
+            AnnotKind::StyleJazz => "JAZZ",
+            AnnotKind::StyleSalsa => "SALSA",
+            AnnotKind::StyleReggaeDrums => "REGGAE_DRUMS",
+            AnnotKind::StyleJazzDrums => "JAZZ_DRUMS",
+            AnnotKind::StyleSalsaDrums => "SALSA_DRUMS",
+            AnnotKind::StyleReggaeBass => "REGGAE_BASSE",
+            AnnotKind::StyleJazzBass => "JAZZ_BASSE",
+            AnnotKind::StyleSalsaBass => "SALSA_BASSE",
             AnnotKind::Nappes => "NAPPES",
         }
     }
@@ -1187,6 +1258,86 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
                      voix (renversements choisis pour sonner liés).",
             example: "<NAPPES>4:Cm7 4:F7</NAPPES>  ou  <NAPPES PAD>4:Am 4:F</NAPPES PAD>",
         },
+        // ── STYLES LOCAUX (18/10/2026) ────────────────────────────────
+        AnnotInfo {
+            kind: "REGGAE",
+            label: "REGGAE",
+            category: "Styles locaux",
+            words: &["REGGAE"],
+            effect: "Génère TOUS les instruments de la plage dans le style REGGAE (batterie, basse, lead, \
+                     accords, percussions), même si le pattern global est different. Les pistes manquantes sont \
+                     créées côté app.",
+            example: "<REGGAE>4:Cm 4:F</REGGAE>",
+        },
+        AnnotInfo {
+            kind: "REGGAE_DRUMS",
+            label: "REGGAE DRUMS",
+            category: "Styles locaux",
+            words: &["REGGAE DRUMS"],
+            effect: "Génère la BATTERIE (canal 9) dans le style REGGAE sur la plage, même si le pattern global \
+                     est différent. La piste Drums est créée si nécessaire.",
+            example: "<REGGAE DRUMS>4:Cm 4:F</REGGAE DRUMS>",
+        },
+        AnnotInfo {
+            kind: "REGGAE_BASSE",
+            label: "REGGAE BASSE",
+            category: "Styles locaux",
+            words: &["REGGAE BASSE"],
+            effect: "Génère la BASSE (canal 2) dans le style REGGAE sur la plage, même si le pattern global \
+                     est différent. La piste Bass est créée si nécessaire.",
+            example: "<REGGAE BASSE>4:Cm 4:F</REGGAE BASSE>",
+        },
+        AnnotInfo {
+            kind: "JAZZ",
+            label: "JAZZ",
+            category: "Styles locaux",
+            words: &["JAZZ"],
+            effect: "Génère TOUS les instruments de la plage dans le style JAZZ (batterie, walking bass, piano, \
+                     accords), même si le pattern global est différent. Pistes manquantes créées.",
+            example: "<JAZZ>4:Dm7 4:G7</JAZZ>",
+        },
+        AnnotInfo {
+            kind: "JAZZ_DRUMS",
+            label: "JAZZ DRUMS",
+            category: "Styles locaux",
+            words: &["JAZZ DRUMS"],
+            effect: "Génère la BATTERIE dans le style JAZZ sur la plage. La piste Drums est créée si nécessaire.",
+            example: "<JAZZ DRUMS>4:Dm7 4:G7</JAZZ DRUMS>",
+        },
+        AnnotInfo {
+            kind: "JAZZ_BASSE",
+            label: "JAZZ BASSE",
+            category: "Styles locaux",
+            words: &["JAZZ BASSE"],
+            effect: "Génère la BASSE (walking) dans le style JAZZ sur la plage. La piste Bass est créée si nécessaire.",
+            example: "<JAZZ BASSE>4:Dm7 4:G7</JAZZ BASSE>",
+        },
+        AnnotInfo {
+            kind: "SALSA",
+            label: "SALSA",
+            category: "Styles locaux",
+            words: &["SALSA"],
+            effect: "Génère TOUS les instruments de la plage dans le style SALSA (batterie, basse, montuno, \
+                     clave, percussions), même si le pattern global est différent. Pistes manquantes créées.",
+            example: "<SALSA>4:Am 4:Dm 4:Em</SALSA>",
+        },
+        AnnotInfo {
+            kind: "SALSA_DRUMS",
+            label: "SALSA DRUMS",
+            category: "Styles locaux",
+            words: &["SALSA DRUMS"],
+            effect: "Génère la BATTERIE + percussions dans le style SALSA sur la plage. La piste Drums est créée \
+                     si nécessaire.",
+            example: "<SALSA DRUMS>4:Am 4:Dm 4:Em</SALSA DRUMS>",
+        },
+        AnnotInfo {
+            kind: "SALSA_BASSE",
+            label: "SALSA BASSE",
+            category: "Styles locaux",
+            words: &["SALSA BASSE"],
+            effect: "Génère la BASSE dans le style SALSA sur la plage. La piste Bass est créée si nécessaire.",
+            example: "<SALSA BASSE>4:Am 4:Dm 4:Em</SALSA BASSE>",
+        },
     ]
 }
 
@@ -1223,6 +1374,17 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
         AnnotKind::NoSkank => f.no_skank = true,
         AnnotKind::NoBass => f.no_bass = true,
         AnnotKind::Nappes => f.nappes = true,
+        // STYLES LOCAUX — le tag le plus INTERNE gagne (application
+        // du plus externe au plus interne dans struct_flags).
+        AnnotKind::StyleReggae => f.style = Some(StyleKind::Reggae),
+        AnnotKind::StyleJazz => f.style = Some(StyleKind::Jazz),
+        AnnotKind::StyleSalsa => f.style = Some(StyleKind::Salsa),
+        AnnotKind::StyleReggaeDrums => f.style_drums = Some(StyleKind::Reggae),
+        AnnotKind::StyleJazzDrums => f.style_drums = Some(StyleKind::Jazz),
+        AnnotKind::StyleSalsaDrums => f.style_drums = Some(StyleKind::Salsa),
+        AnnotKind::StyleReggaeBass => f.style_bass = Some(StyleKind::Reggae),
+        AnnotKind::StyleJazzBass => f.style_bass = Some(StyleKind::Jazz),
+        AnnotKind::StyleSalsaBass => f.style_bass = Some(StyleKind::Salsa),
         AnnotKind::None => {}
     }
 }
@@ -1887,6 +2049,7 @@ fn break_cymbal_variant(seed: u64, mes_abs: u32, variety: u32) -> &'static [(f64
 #[allow(clippy::too_many_arguments)]
 fn notes_percus(
     cfg: &RenderCfg,
+    style: &str,
     sf: &StructFlags,
     percus_mute: bool,
     percus_ch: u8,
@@ -1900,7 +2063,7 @@ fn notes_percus(
     bc: f64,
 ) -> Vec<CustomNote> {
     let mut out = Vec::new();
-    if percus_mute || sf.drums_muted() || !(cfg.pattern == "jazz" || cfg.pattern == "reggae" || cfg.pattern == "salsa") {
+    if percus_mute || sf.drums_muted() || !(style == "jazz" || style == "reggae" || style == "salsa") {
         return out;
     }
     let pvol = sc(percus_vol, 127);
@@ -1912,15 +2075,15 @@ fn notes_percus(
     // INFLUENCE — le moteur joue, le profil appris le PONDÈRE (jamais de
     // remplacement) : coups du moteur atténués s'ils sont rares au corpus,
     // motifs fréquents du corpus ajoutés.
-    let engine = if cfg.pattern == "salsa" {
+    let engine = if style == "salsa" {
         crate::salsa::salsa_percus(seed, mes_abs, &cfg.salsa)
     } else {
         percus_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
     };
     // La salsa travaille en doubles-croches (16 par mesure).
-    let psub = if cfg.pattern == "salsa" { 4.0 } else { sub };
+    let psub = if style == "salsa" { 4.0 } else { sub };
     let hits = crate::learn::influence_hits(
-        &cfg.pattern, &cfg.groove, percus_ch, section, &engine, seed, host_seed, mes_abs,
+        style, &cfg.groove, percus_ch, section, &engine, seed, host_seed, mes_abs,
     );
     for &(pt, pp, hv, hd) in &hits {
         let (vd, td) = drum_jitter(seed, (mes_abs % 8) as u8, pt, pp);
@@ -1947,6 +2110,7 @@ fn notes_percus(
 #[allow(clippy::too_many_arguments)]
 fn notes_drums(
     cfg: &RenderCfg,
+    style: &str,
     sf: &StructFlags,
     drums_mute: bool,
     drums_vol: u8,
@@ -2021,7 +2185,7 @@ fn notes_drums(
     }
 
     if !drums_mute && !sf.drums_muted()
-        && (cfg.pattern == "jazz" || cfg.pattern == "reggae" || cfg.pattern == "salsa")
+        && (style == "jazz" || style == "reggae" || style == "salsa")
     {
         let dv = sc(drums_vol, 127);
         let mes_debut = (abs_beats / bpb).floor() * bpb;
@@ -2032,22 +2196,22 @@ fn notes_drums(
         // (jamais remplacée) : les coups rares au corpus s'atténuent, les
         // motifs fréquents du corpus s'ajoutent — d'autant plus que le corpus
         // est fourni.
-        let engine: Vec<(u8, u8, u8, u8)> = if cfg.pattern == "jazz" {
+        let engine: Vec<(u8, u8, u8, u8)> = if style == "jazz" {
             crate::patterns::jazz_hits_v(seed, host_seed, mes_abs, binaire, &cfg.jazz)
-        } else if cfg.pattern == "salsa" {
+        } else if style == "salsa" {
             crate::salsa::salsa_drums(seed, mes_abs, &cfg.salsa)
         } else {
             reggae_hits(seed, host_seed, mes_abs, binaire, &cfg.reggae)
         };
         // Salsa : positions en doubles-croches ; jazz/reggae : sub du groove.
-        let dsub = if cfg.pattern == "salsa" { 4.0 } else { sub };
+        let dsub = if style == "salsa" { 4.0 } else { sub };
         let hits = crate::learn::influence_hits(
-            &cfg.pattern, &cfg.groove, CH_DRUMS, section, &engine, seed, host_seed, mes_abs,
+            style, &cfg.groove, CH_DRUMS, section, &engine, seed, host_seed, mes_abs,
         );
         for &(pt, pp, pv, pd) in &hits {
             // SALSA : grille EXACTE (pas d'humanisation) — le placement
             // rythmique est figé sur Salsa.json (Eric 18/10/2026).
-            let (vd, td) = if cfg.pattern == "salsa" {
+            let (vd, td) = if style == "salsa" {
                 (0i8, 0.0)
             } else {
                 drum_jitter(seed, (mes_abs % 8) as u8, pt, pp)
@@ -2061,7 +2225,7 @@ fn notes_drums(
         // BINAIRE uniquement : la « richesse » des lignes relevées (ex.
         // sansTitreder.json mes. 1). Grille 16es → division par 4.0
         // (indépendante du `sub` 8es des hits principaux).
-        if cfg.pattern == "reggae" && binaire {
+        if style == "reggae" && binaire {
             for &(pt, pp, pv, pd) in
                 &crate::patterns::reggae_hh16_ornaments(seed, host_seed, mes_abs, &cfg.reggae)
             {
@@ -2147,6 +2311,7 @@ fn notes_stab(
 #[allow(clippy::too_many_arguments)]
 fn notes_nappes(
     cfg: &RenderCfg,
+    style: &str,
     sf: &StructFlags,
     str_mute: bool,
     str_vol: u8,
@@ -2170,7 +2335,7 @@ fn notes_nappes(
     // Les autres instruments (nappes tenues) gardent l'ancien
     // comportement. En reggae, les nappes ne jouent que sur les accords
     // courts.
-    let reggae_skip_nappe = cfg.pattern == "reggae" && bc > 1.0 && !sf.nappes;
+    let reggae_skip_nappe = style == "reggae" && bc > 1.0 && !sf.nappes;
     if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
         let sv = sc(str_vol, 127);
         let is_piano = str_is_piano;
@@ -2228,6 +2393,7 @@ fn notes_nappes(
 #[allow(clippy::too_many_arguments)]
 fn notes_basse(
     cfg: &RenderCfg,
+    style: &str,
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
     keymap: &KeyMap,
@@ -2408,7 +2574,7 @@ fn notes_basse(
             // été générée par le début du segment.
         } else if walk_covered {
             // rien — la ligne du segment couvre cette mesure
-        } else if cfg.pattern == "reggae" {
+        } else if style == "reggae" {
             // Run dont le DÉBUT était en walking : la ligne reggae n'a pas
             // été générée au début du run. Les mesures restantes APRÈS la
             // plage <WB> doivent quand même sonner (sinon basse coupée).
@@ -2477,7 +2643,7 @@ fn notes_basse(
                     }
                 }
             }
-        } else if cfg.pattern == "salsa" {
+        } else if style == "salsa" {
             // Idem reggae : le run commencé en walking n'a pas eu sa ligne
             // salsa → les mesures hors <WB> reçoivent une tenue.
             if !is_run_start && run_start_walked && !walk_start && !walk_covered {
@@ -2572,7 +2738,7 @@ fn notes_basse(
 /// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
 #[allow(clippy::too_many_arguments)]
 fn notes_lead(
-    cfg: &RenderCfg, sf: &StructFlags, lead_mute: bool, lead_vol: u8,
+    cfg: &RenderCfg, style: &str, sf: &StructFlags, lead_mute: bool, lead_vol: u8,
     lead_voicing: &[u8], bass_note: u8, harm_voicing: &[u8], short_chord: bool,
     reggae_chop: f64, bc: f64, abs_beats: f64, nq: u32, bpb: f64,
     binaire: bool, appui_hash: u64, appui_lead: bool, gap_ok: bool,
@@ -2586,14 +2752,14 @@ fn notes_lead(
 // Accord < 1 temps : plaqué au début (le contretemps déborderait).
 // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
 // la walking bass, le comping piano et la drums faire le travail.
-if !lead_mute && cfg.pattern != "jazz" && cfg.pattern != "salsa" && !sf.melodic_muted()
+if !lead_mute && style != "jazz" && style != "salsa" && !sf.melodic_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank
 {
     // (<NO SKANK> : la pompe/skank est coupée sur la mesure ; le RIFF —
     //  autre usage du canal lead — reste joué, et l'Accent est coupé plus
     //  loin par le filtre final.)
     let lv = sc(lead_vol, 127);
-    let reggae_pompe = cfg.pattern == "reggae";
+    let reggae_pompe = style == "reggae";
     // REGGAE (binaire ET ternaire) : la pompe lead est transposée
     // UNE OCTAVE PLUS BAS (demande Eric) — le skank descend dans le
     // registre grave, comme la basse. Les notes déjà basses (< A1)
@@ -2634,7 +2800,7 @@ if !lead_mute && cfg.pattern != "jazz" && cfg.pattern != "salsa" && !sf.melodic_
             // — rock = croches de guitare, pop = plaqué, bossa = syncopé,
             // onedrop/reggae = skank… (demande Eric 13/09 : le lead ne
             // doit plus sonner reggae dans tous les styles).
-            for &(off, dur) in lead_rhythm(&cfg.pattern, binaire) {
+            for &(off, dur) in lead_rhythm(style, binaire) {
                 let off = swing(off, binaire);
                 let start = abs_beats + b as f64 + off;
                 let d = dur.min(bc - b as f64 - off).max(0.0);
@@ -2652,7 +2818,7 @@ if !lead_mute && cfg.pattern != "jazz" && cfg.pattern != "salsa" && !sf.melodic_
 // Les positions viennent de `salsa::salsa_montuno` (16es) ; les hauteurs
 // sont construites à partir des DEGRÉS de l'accord (pas un plaqué brut).
 // Remplacé par STAB/RIFF quand ces annotations sont actives.
-if !lead_mute && cfg.pattern == "salsa" && !sf.melodic_muted()
+if !lead_mute && style == "salsa" && !sf.melodic_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank && !lead_voicing.is_empty()
 {
     use crate::salsa::MontunoKind;
@@ -2870,7 +3036,8 @@ if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_c
 /// Extraite de `generate_notes` (refacto 24/09/2026) — logique identique.
 #[allow(clippy::too_many_arguments)]
 fn notes_par_temps(
-    cfg: &RenderCfg, sf: &StructFlags, slots: u32, abs_beats: f64,
+    _cfg: &RenderCfg, drums_style: &str, accent_style: &str,
+    sf: &StructFlags, slots: u32, abs_beats: f64,
     bpb: u32, binaire: bool, short_chord: bool, drums_mute: bool,
     drums_vol: u8, acc_mute: bool, acc_vol: u8, harm_voicing: &[u8],
     seed: u64, reggae_chop: f64, bc: f64, acc_sur_temps: bool,
@@ -2908,7 +3075,7 @@ for b in 0..slots {
             out.push(CustomNote::drums(at, p, 0.25, v.saturating_add_signed(vd)));
         };
 
-        match cfg.pattern.as_str() {
+        match drums_style {
             "reggae" => {
                 // Drums reggae générés hors boucle (jazz_hits/
                 // reggae_hits) — voir plus haut.
@@ -3007,7 +3174,7 @@ for b in 0..slots {
         // (ghost) en plus du contretemps décalé au 3e triolet (`up`).
         // Rend le groove ternaire audible sur TOUS les styles
         // (rock/pop/onedrop/bossa), demande Eric 13/09.
-        if !binaire && play_up && cfg.pattern != "reggae" && cfg.pattern != "jazz" {
+        if !binaire && play_up && drums_style != "reggae" && drums_style != "jazz" {
             hit(HH, sc(dv, 35), t0 + 1.0 / 3.0);
         }
     }
@@ -3015,7 +3182,7 @@ for b in 0..slots {
     // ── Accent (temps 2&4) ──────────────────────
     // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
     // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
-    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa" && cfg.pattern != "salsa"
+    if !acc_mute && accent_style != "jazz" && accent_style != "bossa" && accent_style != "salsa"
         && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
     {
         let av = sc(acc_vol, 127);
@@ -3029,7 +3196,7 @@ for b in 0..slots {
         }
         // REGGAE : longueur FIXE (1/12 ou 1/16) — plus de coup sec
         // 1/8 ni d'accord tenu 1 temps (demande Eric 10/09).
-        let reggae_acc = cfg.pattern == "reggae";
+        let reggae_acc = accent_style == "reggae";
         let dur = if reggae_acc {
             reggae_chop
         } else if tenu {
@@ -3043,12 +3210,12 @@ for b in 0..slots {
     // temps 1 (attaque de mesure) — au plus 1 mesure sur 8 (cycle
     // de phrase, règle Eric). Indépendant des appuis (position
     // différente : temps 1).
-    if !acc_mute && cfg.pattern != "jazz" && cfg.pattern != "bossa" && cfg.pattern != "salsa"
+    if !acc_mute && accent_style != "jazz" && accent_style != "bossa" && accent_style != "salsa"
         && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
     {
         let av = sc(acc_vol, 127);
         // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
-        let dur = if cfg.pattern == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
+        let dur = if accent_style == "reggae" { reggae_chop } else { 1.0f64.min(bc) };
         out.extend(CustomNote::plaque(CH_ACC, t0, &harm_voicing, dur, av));
     }
 }
@@ -3329,6 +3496,19 @@ pub fn generate_notes(
         // transition en fin de section / annotation FILL, crash d'attaque de
         // section, break (les instruments se taisent, la batterie reste). —
         let sf = cfg.struct_flags(mes_cour, beats_per_bar as f64);
+        // ── STYLES LOCAUX (`<REGGAE>`, `<JAZZ DRUMS>`, `<SALSA BASSE>`…) ──
+        // Le style par défaut est le pattern GLOBAL. Un tag de style local
+        // remplace le pattern pour l'instrument visé (ou tous).
+        let style_all = sf.style;
+        let drums_pat = sf.style_drums.or(style_all)
+            .map(StyleKind::key).unwrap_or(cfg.pattern.as_str());
+        let bass_pat = sf.style_bass.or(style_all)
+            .map(StyleKind::key).unwrap_or(cfg.pattern.as_str());
+        let lead_pat = style_all.map(StyleKind::key).unwrap_or(cfg.pattern.as_str());
+        let nappes_pat = lead_pat;
+        let accent_pat = lead_pat;
+        let percus_pat = lead_pat;
+
         let appui_hash = mix64(host_seed ^ (mes_cour as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let appui_kind: Option<bool> = if appui_hash % 100 < 18 {
             Some(((appui_hash >> 8) & 1) == 1) // true = Lead, false = Accent
@@ -3378,11 +3558,11 @@ pub fn generate_notes(
         // registre grave historique (transposé −12 pour descendre près de la
         // basse, R.json — référence validée).
         let voicing: Vec<u8> = voicing_regroupe(chord);
-        let lead_voicing: &[u8] = if cfg.pattern == "reggae" { chord } else { &voicing };
+        let lead_voicing: &[u8] = if lead_pat == "reggae" { chord } else { &voicing };
 
         // ── Lead — pompe du style + appui Lead. Voir `notes_lead`.
         out.extend(notes_lead(
-            cfg, &sf, lead_mute, lead_vol, &lead_voicing, bass_note, &harm_voicing,
+            cfg, lead_pat, &sf, lead_mute, lead_vol, &lead_voicing, bass_note, &harm_voicing,
             short_chord, reggae_chop, bc, abs_beats, nq, beats_per_bar as f64,
             binaire, appui_hash, appui_lead, gap_ok, mes_cour, &mut last_appui,
         ));
@@ -3469,7 +3649,7 @@ pub fn generate_notes(
 
         // ── Basse — walking bass (par segment), basse reggae ou note tenue.
         out.extend(notes_basse(
-            cfg, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
+            cfg, bass_pat, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
             &chord, short_chord, walk_start, walk_covered, walk_len,
             run_start_walked, bass_mute, bass_vol, bass_note,
             host_seed, binaire, sub, sub_u8, beats_per_bar as f64, abs_beats,
@@ -3478,7 +3658,7 @@ pub fn generate_notes(
         // ── Nappes (canal 3) — comping piano ou accord tenu. Voir
         //    `notes_nappes`.
         out.extend(notes_nappes(
-            cfg, &sf, str_mute && !sf.nappes, str_vol,
+            cfg, nappes_pat, &sf, str_mute && !sf.nappes, str_vol,
             str_cfg.map_or(false, |t| t.program == 0),
             &nappes_voicing, seed, host_seed, ci, notes, notes_arrays,
             bc, abs_beats, beats_per_bar as f64, &mut last_piano_abs,
@@ -3486,7 +3666,7 @@ pub fn generate_notes(
         // ── Drums JAZZ / REGGAE + STRUCTURE — pattern du style par seed
         //    (jazz/reggae) + fill / crash / build / break. Voir `notes_drums`.
         out.extend(notes_drums(
-            cfg, &sf, drums_mute, drums_vol, seed, host_seed, binaire,
+            cfg, drums_pat, &sf, drums_mute, drums_vol, seed, host_seed, binaire,
             sub, beats_per_bar as f64, abs_beats, bc, mes_cour,
         ));
 
@@ -3499,13 +3679,13 @@ pub fn generate_notes(
         // gardent le canal de la piste (PianoRoll) ; le SMF les redirige
         // vers le canal drums natif 9 (le kit sonne).
         out.extend(notes_percus(
-            cfg, &sf, percus_mute, percus_ch, percus_vol, seed, host_seed,
+            cfg, percus_pat, &sf, percus_mute, percus_ch, percus_vol, seed, host_seed,
             binaire, sub, beats_per_bar as f64, abs_beats, bc,
         ));
 
         // ── Drums + Accent : coups par temps (pattern du style + accent 2&4).
         out.extend(notes_par_temps(
-            cfg, &sf, slots, abs_beats, beats_per_bar, binaire, short_chord,
+            cfg, drums_pat, accent_pat, &sf, slots, abs_beats, beats_per_bar, binaire, short_chord,
             drums_mute, drums_vol, acc_mute, acc_vol, &harm_voicing, seed,
             reggae_chop, bc, acc_sur_temps, appui_acc, gap_ok,
             mes_cour, &mut last_appui,
@@ -5772,6 +5952,108 @@ mod tests_courtes {
         let seen: std::collections::HashSet<u8> =
             (0..16).map(|m| gimic_cell(7, m, 4)).collect();
         assert!(seen.len() >= 3, "plusieurs figures attendues au fil des mesures : {seen:?}");
+    }
+
+    /// STYLES LOCAUX — reconnaissance des balises (mots entiers, casse).
+    #[test]
+    fn annot_kind_styles_locaux() {
+        use AnnotKind::*;
+        assert_eq!(annot_kind("REGGAE"), StyleReggae);
+        assert_eq!(annot_kind("reggae"), StyleReggae);
+        assert_eq!(annot_kind("REGGAE DRUMS"), StyleReggaeDrums);
+        assert_eq!(annot_kind("REGGAE BASSE"), StyleReggaeBass);
+        assert_eq!(annot_kind("REGGAE BASS"), StyleReggaeBass);
+        assert_eq!(annot_kind("JAZZ"), StyleJazz);
+        assert_eq!(annot_kind("JAZZ DRUMS"), StyleJazzDrums);
+        assert_eq!(annot_kind("JAZZ BASSE"), StyleJazzBass);
+        assert_eq!(annot_kind("SALSA"), StyleSalsa);
+        assert_eq!(annot_kind("SALSA DRUMS"), StyleSalsaDrums);
+        assert_eq!(annot_kind("SALSA BASSE"), StyleSalsaBass);
+        // Pas de confusion : « REGGAE COOL » reste le style global.
+        assert_eq!(annot_kind("REGGAE COOL"), StyleReggae);
+        assert_eq!(annot_kind("Bossa nova"), None);
+    }
+
+    /// GÉNÉRATION PAR STYLE LOCAL — `<REGGAE DRUMS>`, `<REGGAE BASSE>` et
+    /// `<REGGAE>` changent les instruments visés, sans toucher aux autres.
+    #[test]
+    fn style_local_drums_basse_all() {
+        let notes_arrays = vec![
+            vec![36, 48, 52, 55, 59], // Cm7
+            vec![41, 53, 57, 60, 64], // F7
+            vec![43, 55, 59, 62, 65], // Gm7
+            vec![36, 48, 52, 55, 59], // Cm7
+        ];
+        let beats = vec![4.0; 4];
+        let mk = |pattern: &str, structure: Vec<StructEv>| {
+            let mut c = cfg_test();
+            c.pattern = pattern.into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            c.structure = structure;
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let pitches = |out: &[CustomNote], ch: u8, m: usize| -> Vec<u8> {
+            let lo = m as f64 * 4.0;
+            let hi = lo + 4.0;
+            out.iter()
+                .filter(|n| n.channel == ch && n.start_time >= lo - 1e-9 && n.start_time < hi - 1e-9)
+                .map(|n| n.pitch)
+                .collect()
+        };
+        let bass_count = |out: &[CustomNote], m: usize| -> usize {
+            let lo = m as f64 * 4.0;
+            let hi = lo + 4.0;
+            out.iter()
+                .filter(|n| n.channel == CH_BASS && n.start_time >= lo - 1e-9 && n.start_time < hi - 1e-9)
+                .count()
+        };
+
+        // Références de SIGNATURE (pas d'égalité au seed près : le flux de
+        // seed avance selon l'instrument, les variations diffèrent).
+        let rock = mk("rock", vec![]);
+        let reggae = mk("reggae", vec![]);
+        let rock_drums: Vec<u8> = (0..2).flat_map(|m| pitches(&rock, CH_DRUMS, m)).collect();
+        let reggae_drums: Vec<u8> = (0..2).flat_map(|m| pitches(&reggae, CH_DRUMS, m)).collect();
+        assert!(rock_drums.contains(&38), "rock : caisse claire 38");
+        assert!(!rock_drums.contains(&37), "rock : pas de rim 37");
+        assert!(reggae_drums.contains(&36) && reggae_drums.contains(&37), "reggae : kick + rim");
+        assert!(bass_count(&reggae, 0) >= 2, "reggae : basse active");
+
+        // <REGGAE DRUMS> sur m0-m1 : batterie reggae, basse inchangée (tenue).
+        let drums_tag = mk("rock", vec![StructEv {
+            beat: 0.0, tag: None, mark: Some("REGGAE DRUMS".into()), end_beat: Some(8.0), depth: 0,
+        }]);
+        let tag_drums: Vec<u8> = (0..2).flat_map(|m| pitches(&drums_tag, CH_DRUMS, m)).collect();
+        assert!(tag_drums.contains(&36) && tag_drums.contains(&37), "drums taguées = reggae");
+        // La caisse claire 38 existe aussi en reggae (ghosts) : on ne
+        // l'interdit pas ; c'est le RIM 37 qui signe le style.
+        for m in 0..2 {
+            assert_eq!(bass_count(&drums_tag, m), 1, "basse m{m} inchangée (tenue)");
+        }
+
+        // <REGGAE BASSE> sur m2-m3 : basse reggae, batterie rock.
+        let bass_tag = mk("rock", vec![StructEv {
+            beat: 8.0, tag: None, mark: Some("REGGAE BASSE".into()), end_beat: Some(16.0), depth: 0,
+        }]);
+        for m in 2..4 {
+            assert!(bass_count(&bass_tag, m) >= 2, "basse m{m} = ligne reggae");
+            let d = pitches(&bass_tag, CH_DRUMS, m);
+            assert!(d.contains(&38) && !d.contains(&37), "drums m{m} restent rock");
+        }
+
+        // <REGGAE> sur tout : batterie reggae + basse reggae + lead skank.
+        let all_tag = mk("rock", vec![StructEv {
+            beat: 0.0, tag: None, mark: Some("REGGAE".into()), end_beat: Some(16.0), depth: 0,
+        }]);
+        let all_drums: Vec<u8> = (0..4).flat_map(|m| pitches(&all_tag, CH_DRUMS, m)).collect();
+        assert!(all_drums.contains(&36) && all_drums.contains(&37), "<REGGAE> : batterie reggae");
+        for m in 0..4 {
+            assert!(bass_count(&all_tag, m) >= 2, "<REGGAE> : basse reggae m{m}");
+        }
+        assert!(!pitches(&all_tag, CH_LEAD, 0).is_empty(), "<REGGAE> : lead présent");
     }
 
     /// GIMIC — le vocabulaire d'annotations est reconnu (mots entiers, casse).
