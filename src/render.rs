@@ -179,6 +179,8 @@ pub struct StructFlags {
     pub style_drums_ternaire: Option<bool>,
     /// GROOVE LOCAL de la basse (`<REGGAE BASSE B>`…).
     pub style_bass_ternaire: Option<bool>,
+    /// ISOLATION : seul cet instrument joue (`<BASS ONLY>`, `<ONLY SKANK>`…).
+    pub only: Option<OnlyKind>,
 }
 
 impl StructFlags {
@@ -191,6 +193,54 @@ impl StructFlags {
     /// un DROP l'emporte : retour plein.)
     pub fn drums_muted(&self) -> bool {
         (self.no_drums || self.shot) && !self.drop
+    }
+    /// LE LEAD est-il muet ? (`<ONLY LEAD>` et `<ONLY SKANK>` le gardent.)
+    pub fn lead_muted(&self) -> bool {
+        self.brk || self.shot || self.drums_only
+            || matches!(self.only, Some(
+                OnlyKind::Bass | OnlyKind::Nappes | OnlyKind::Percus | OnlyKind::Accent
+            ))
+    }
+    /// La BASSE est-elle muette ? (seul `<ONLY BASS>` la garde.)
+    pub fn bass_muted(&self) -> bool {
+        self.brk || self.shot || self.drums_only
+            || matches!(self.only, Some(
+                OnlyKind::Skank | OnlyKind::Lead | OnlyKind::Nappes
+                | OnlyKind::Percus | OnlyKind::Accent
+            ))
+    }
+    /// Les NAPPES sont-elles muettes ? (seul `<ONLY NAPPES>` les garde.)
+    pub fn nappes_muted(&self) -> bool {
+        self.brk || self.shot || self.drums_only
+            || matches!(self.only, Some(
+                OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
+                | OnlyKind::Percus | OnlyKind::Accent
+            ))
+    }
+    /// L'ACCENT est-il muet ? (seul `<ONLY ACCENT>` le garde.)
+    pub fn accent_muted(&self) -> bool {
+        self.brk || self.shot || self.drums_only
+            || matches!(self.only, Some(
+                OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
+                | OnlyKind::Nappes | OnlyKind::Percus
+            ))
+    }
+    /// La BATTERIE est-elle muette pour une isolation ?
+    pub fn drums_muted_only(&self) -> bool {
+        self.drums_muted()
+            || matches!(self.only, Some(
+                OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
+                | OnlyKind::Nappes | OnlyKind::Percus | OnlyKind::Accent
+            ))
+    }
+    /// Les PERCUSSIONS sont-elles muettes ? (`<ONLY PERCUS>` et
+    /// `<DRUMS ONLY>` les gardent.)
+    pub fn percus_muted(&self) -> bool {
+        self.drums_muted()
+            || matches!(self.only, Some(
+                OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
+                | OnlyKind::Nappes | OnlyKind::Accent
+            ))
     }
 }
 
@@ -822,6 +872,18 @@ impl StyleKind {
     }
 }
 
+/// ISOLATION d'un instrument (`<BASS ONLY>`, `<ONLY SKANK>`…) : seul cet
+/// instrument joue sur la plage. `Drums` reste géré par `drums_only`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnlyKind {
+    Bass,
+    Skank,
+    Lead,
+    Nappes,
+    Percus,
+    Accent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotKind {
     None,
@@ -868,6 +930,13 @@ pub enum AnnotKind {
     StyleReggaeBass,
     StyleJazzBass,
     StyleSalsaBass,
+    // ── ISOLATIONS (`<BASS ONLY>`, `<ONLY SKANK>`…) ───────────────────
+    OnlyBass,
+    OnlySkank,
+    OnlyLead,
+    OnlyNappes,
+    OnlyPercus,
+    OnlyAccent,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -1017,19 +1086,26 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     }
 
     // ── 2) MUTE / ONLY — vocabulaire combinatoire, ordre libre ──────────
-    let only = any(&["ONLY", "SEULE", "SEULES", "SEULEMENT", "UNIQUEMENT", "JUSTE"]);
+    let only = any(&["ONLY", "SEUL", "SEULE", "SEULES", "SEULEMENT", "UNIQUEMENT", "JUSTE"]);
     let mute = any(&[
         "NO", "SANS", "MUTE", "MUET", "MUTEZ", "COUPE", "COUPER", "OFF", "CUT",
         "STOP", "SILENCE", "TACET",
     ]);
-    let drums = any(&[
-        "DRUMS", "DRUM", "BATTERIE", "BATT", "PERCUS", "PERCUSSION", "PERCUSSIONS",
-        "RHYTHM", "RYTHMIQUE",
-    ]);
+    let drums = any(&["DRUMS", "DRUM", "BATTERIE", "BATT", "RHYTHM", "RYTHMIQUE"]);
+    let percus = any(&["PERCUS", "PERCUSSION", "PERCUSSIONS"]);
     let bass = any(&["BASS", "BASSE"]);
     let skank = any(&["SKANK", "POMPE"]);
-    if only && drums {
-        return AnnotKind::DrumsOnly;
+    let lead = any(&["LEAD", "MELODIE", "MELODY", "CHANT"]);
+    let nappes = has("NAPPES");
+    let accent = any(&["ACCENT", "APPUI"]);
+    if only {
+        if drums { return AnnotKind::DrumsOnly; }
+        if percus { return AnnotKind::OnlyPercus; }
+        if bass { return AnnotKind::OnlyBass; }
+        if skank { return AnnotKind::OnlySkank; }
+        if lead { return AnnotKind::OnlyLead; }
+        if nappes { return AnnotKind::OnlyNappes; }
+        if accent { return AnnotKind::OnlyAccent; }
     }
     if mute && drums {
         return AnnotKind::NoDrums;
@@ -1107,6 +1183,12 @@ impl AnnotKind {
             AnnotKind::StyleReggaeBass => "REGGAE_BASSE",
             AnnotKind::StyleJazzBass => "JAZZ_BASSE",
             AnnotKind::StyleSalsaBass => "SALSA_BASSE",
+            AnnotKind::OnlyBass => "ONLY_BASS",
+            AnnotKind::OnlySkank => "ONLY_SKANK",
+            AnnotKind::OnlyLead => "ONLY_LEAD",
+            AnnotKind::OnlyNappes => "ONLY_NAPPES",
+            AnnotKind::OnlyPercus => "ONLY_PERCUS",
+            AnnotKind::OnlyAccent => "ONLY_ACCENT",
             AnnotKind::Nappes => "NAPPES",
         }
     }
@@ -1204,7 +1286,7 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             kind: "DRUMS_ONLY",
             label: "DRUMS ONLY",
             category: "Coupures",
-            words: &["DRUMS ONLY", "BATTERIE SEULE", "PERCUS ONLY"],
+            words: &["DRUMS ONLY", "BATTERIE SEULE"],
             effect: "Seuls la batterie et les perçus jouent : l'harmonie, la basse, le lead et les nappes se taisent.",
             example: "<DRUMS ONLY>4:Cm 4:Ab</DRUMS ONLY>",
         },
@@ -1391,6 +1473,55 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             effect: "Génère la BASSE dans le style SALSA sur la plage. La piste Bass est créée si nécessaire.",
             example: "<SALSA BASSE>4:Am 4:Dm 4:Em</SALSA BASSE>",
         },
+        // ── ISOLATIONS (`<BASS ONLY>`, `<ONLY SKANK>`…) ──────────────
+        AnnotInfo {
+            kind: "ONLY_BASS",
+            label: "BASS ONLY",
+            category: "Jeu & rôles",
+            words: &["BASS ONLY", "ONLY BASS", "BASSE SEULE", "SEULEMENT BASSE"],
+            effect: "Seule la BASSE joue sur la plage : batterie, lead, accords, percussions et accent sont muets.",
+            example: "<BASS ONLY>4:Cm 4:F</BASS ONLY>",
+        },
+        AnnotInfo {
+            kind: "ONLY_SKANK",
+            label: "SKANK ONLY",
+            category: "Jeu & rôles",
+            words: &["SKANK ONLY", "ONLY SKANK", "POMPE SEULE", "SEULEMENT SKANK"],
+            effect: "Seule la POMPE/SKANK du lead joue : basse, batterie, nappes, accent et percussions muets.",
+            example: "<SKANK ONLY>4:Cm 4:F</SKANK ONLY>",
+        },
+        AnnotInfo {
+            kind: "ONLY_LEAD",
+            label: "LEAD ONLY",
+            category: "Jeu & rôles",
+            words: &["LEAD ONLY", "ONLY LEAD", "MELODIE SEULE"],
+            effect: "Seul le LEAD joue sur la plage (tous les autres instruments sont muets).",
+            example: "<LEAD ONLY>4:Cm 4:F</LEAD ONLY>",
+        },
+        AnnotInfo {
+            kind: "ONLY_NAPPES",
+            label: "NAPPES ONLY",
+            category: "Jeu & rôles",
+            words: &["NAPPES ONLY", "ONLY NAPPES"],
+            effect: "Seules les NAPPES jouent sur la plage (accord tenu, piste créée/activée si besoin).",
+            example: "<NAPPES ONLY>4:Cm 4:F</NAPPES ONLY>",
+        },
+        AnnotInfo {
+            kind: "ONLY_PERCUS",
+            label: "PERCUS ONLY",
+            category: "Jeu & rôles",
+            words: &["PERCUS ONLY", "ONLY PERCUS", "PERCUSSIONS SEULES"],
+            effect: "Seules les PERCUSSIONS jouent sur la plage (batterie et instruments mélodiques muets).",
+            example: "<PERCUS ONLY>4:Cm 4:F</PERCUS ONLY>",
+        },
+        AnnotInfo {
+            kind: "ONLY_ACCENT",
+            label: "ACCENT ONLY",
+            category: "Jeu & rôles",
+            words: &["ACCENT ONLY", "ONLY ACCENT", "APPUI SEUL"],
+            effect: "Seul l'ACCENT (appuis 2 & 4) joue sur la plage.",
+            example: "<ACCENT ONLY>4:Cm 4:F</ACCENT ONLY>",
+        },
     ]
 }
 
@@ -1438,6 +1569,13 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind, ternaire: bool) {
         AnnotKind::StyleReggaeBass => { f.style_bass = Some(StyleKind::Reggae); f.style_bass_ternaire = Some(ternaire); }
         AnnotKind::StyleJazzBass => { f.style_bass = Some(StyleKind::Jazz); f.style_bass_ternaire = Some(ternaire); }
         AnnotKind::StyleSalsaBass => { f.style_bass = Some(StyleKind::Salsa); f.style_bass_ternaire = Some(ternaire); }
+        // ISOLATIONS — un seul instrument joue sur la plage.
+        AnnotKind::OnlyBass => f.only = Some(OnlyKind::Bass),
+        AnnotKind::OnlySkank => f.only = Some(OnlyKind::Skank),
+        AnnotKind::OnlyLead => f.only = Some(OnlyKind::Lead),
+        AnnotKind::OnlyNappes => { f.only = Some(OnlyKind::Nappes); f.nappes = true; }
+        AnnotKind::OnlyPercus => f.only = Some(OnlyKind::Percus),
+        AnnotKind::OnlyAccent => f.only = Some(OnlyKind::Accent),
         AnnotKind::None => {}
     }
 }
@@ -2116,7 +2254,7 @@ fn notes_percus(
     bc: f64,
 ) -> Vec<CustomNote> {
     let mut out = Vec::new();
-    if percus_mute || sf.drums_muted() || !(style == "jazz" || style == "reggae" || style == "salsa") {
+    if percus_mute || sf.percus_muted() || !(style == "jazz" || style == "reggae" || style == "salsa") {
         return out;
     }
     let pvol = sc(percus_vol, 127);
@@ -2213,7 +2351,7 @@ fn notes_drums(
                 }
             }
         }
-        if sf.fill && !sf.drums_muted() {
+        if sf.fill && !sf.drums_muted_only() {
             for &(pt, pp, pv, pd) in fill_variant(host_seed, mes_cour, binaire, cfg.reggae.fill_variety) {
                 let start = (mes_debut + pt as f64 / sub).max(abs_beats);
                 if start < abs_beats + bc {
@@ -2223,7 +2361,7 @@ fn notes_drums(
         }
         // BUILD (annotation `** BUILD`) : montée — densification de
         // caisse claire / toms en crescendo sur la mesure.
-        if sf.build && !sf.drums_muted() {
+        if sf.build && !sf.drums_muted_only() {
             for &(pt, pp, pv, pd) in &drum_build_hits(binaire) {
                 let start = (mes_debut + pt as f64 / sub).max(abs_beats);
                 if start < abs_beats + bc {
@@ -2237,7 +2375,7 @@ fn notes_drums(
         }
     }
 
-    if !drums_mute && !sf.drums_muted()
+    if !drums_mute && !sf.drums_muted_only()
         && (style == "jazz" || style == "reggae" || style == "salsa")
     {
         let dv = sc(drums_vol, 127);
@@ -2317,7 +2455,7 @@ fn notes_gimic(
     // ── GIMIC (annotation `** GIMIC`) — figure de PIANO (canal 5)
     // ADAPTÉE à l'accord contextuel : les notes suivent l'harmonie de la
     // mesure (voir `gimic_figure`). Piste absente ou muette = rien.
-    if !pian_mute && sf.gimic && !sf.melodic_muted() {
+    if !pian_mute && sf.gimic && !sf.lead_muted() {
         let pv = sc(pian_vol, 127);
         let bar = bc.min(bpb).max(1.0);
         let variant = gimic_cell(host_seed, mes_cour, cfg.reggae.gimic_variety);
@@ -2346,7 +2484,7 @@ fn notes_stab(
     // ── STAB (annotation `** STAB`) — un unique accord COURT et ACCENTUÉ
     // sur le temps 1 (canal Accent), puis silence : remplace comping et
     // pompe de la mesure.
-    if !acc_mute && sf.stab && !sf.melodic_muted() && !chord.is_empty() {
+    if !acc_mute && sf.stab && !sf.accent_muted() && !chord.is_empty() {
         let av = sc(acc_vol, 127);
         out.extend(CustomNote::plaque(CH_ACC, abs_beats, &harm_voicing, 0.125, av));
     }
@@ -2389,7 +2527,7 @@ fn notes_nappes(
     // comportement. En reggae, les nappes ne jouent que sur les accords
     // courts.
     let reggae_skip_nappe = style == "reggae" && bc > 1.0 && !sf.nappes;
-    if !str_mute && !reggae_skip_nappe && !sf.melodic_muted() && !sf.solo && !sf.stab {
+    if !str_mute && !reggae_skip_nappe && !sf.nappes_muted() && !sf.solo && !sf.stab {
         let sv = sc(str_vol, 127);
         let is_piano = str_is_piano;
         // La balise `<NAPPES>` impose des nappes TENUES (legato) : même sur
@@ -2805,7 +2943,7 @@ fn notes_lead(
 // Accord < 1 temps : plaqué au début (le contretemps déborderait).
 // JAZZ : la piste Lead reste VIERGE (règle Eric) — le style laisse
 // la walking bass, le comping piano et la drums faire le travail.
-if !lead_mute && style != "jazz" && style != "salsa" && !sf.melodic_muted()
+if !lead_mute && style != "jazz" && style != "salsa" && !sf.lead_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank
 {
     // (<NO SKANK> : la pompe/skank est coupée sur la mesure ; le RIFF —
@@ -2871,7 +3009,7 @@ if !lead_mute && style != "jazz" && style != "salsa" && !sf.melodic_muted()
 // Les positions viennent de `salsa::salsa_montuno` (16es) ; les hauteurs
 // sont construites à partir des DEGRÉS de l'accord (pas un plaqué brut).
 // Remplacé par STAB/RIFF quand ces annotations sont actives.
-if !lead_mute && style == "salsa" && !sf.melodic_muted()
+if !lead_mute && style == "salsa" && !sf.lead_muted()
     && !sf.vamp && !sf.stab && !sf.riff && !sf.no_skank && !lead_voicing.is_empty()
 {
     use crate::salsa::MontunoKind;
@@ -2969,7 +3107,7 @@ fn notes_riff(
 // plage / veille de section → MONTÉE (crescendo), et quand il reste
 // un demi-temps libre avant l'accord suivant : APPROCHE diatonique
 // (chromatique si la tonalité est inconnue). Remplace la pompe.
-if !lead_mute && sf.riff && !sf.melodic_muted() && !chord.is_empty() && !short_chord
+if !lead_mute && sf.riff && !sf.lead_muted() && !chord.is_empty() && !short_chord
     && ci >= rf
 {
     let caps = riff_caps(notes_arrays, &chord_starts, cfg, bpb, ci);
@@ -3236,7 +3374,7 @@ for b in 0..slots {
     // Coup sec de Bright Acoustic Piano (canal 4) sur les temps
     // faibles (backbeat), façon ska/rocksteady. Durée 1/8 (60 ticks).
     if !acc_mute && accent_style != "jazz" && accent_style != "bossa" && accent_style != "salsa"
-        && !sf.melodic_muted() && !sf.stab && (b == 1 || b == 3)
+        && !sf.accent_muted() && !sf.stab && (b == 1 || b == 3)
     {
         let av = sc(acc_vol, 127);
         // APPIU ACCENT : l'accord du temps 2 est TENU 1 temps (au
@@ -3264,7 +3402,7 @@ for b in 0..slots {
     // de phrase, règle Eric). Indépendant des appuis (position
     // différente : temps 1).
     if !acc_mute && accent_style != "jazz" && accent_style != "bossa" && accent_style != "salsa"
-        && !sf.melodic_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
+        && !sf.accent_muted() && !sf.stab && bar_beat == 0 && acc_sur_temps && !short_chord
     {
         let av = sc(acc_vol, 127);
         // REGGAE : longueur FIXE (1/12 ou 1/16) — plus d'accord tenu.
@@ -3311,7 +3449,12 @@ if !cfg.structure.is_empty() {
                 return !matches!(n.pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59);
             }
             // Seul le CRASH structurel d'un SHOT survit à la coupure.
-            if sf.drums_muted() {
+            let drums_muted = if n.channel == CH_DRUMS {
+                sf.drums_muted_only()
+            } else {
+                sf.percus_muted()
+            };
+            if drums_muted {
                 return sf.shot && n.pitch == crash_pitch;
             }
             return true;
@@ -3326,7 +3469,13 @@ if !cfg.structure.is_empty() {
         if n.channel == CH_BASS && sf.no_bass {
             return false;
         }
-        !sf.melodic_muted()
+        match n.channel {
+            CH_LEAD | CH_PIANO => !sf.lead_muted(),
+            CH_BASS => !sf.bass_muted(),
+            CH_STR => !sf.nappes_muted(),
+            CH_ACC => !sf.accent_muted(),
+            _ => !sf.lead_muted(),
+        }
     });
 }
 }
@@ -3683,9 +3832,14 @@ pub fn generate_notes(
             let f = cfg.struct_flags(m, bpb_w);
             // <JAZZ> et <JAZZ BASSE> IMPLIQUENT le walking bass (Eric
             // 20/10/2026) : plus besoin d'ajouter <WB> dans la plage.
-            cfg.walking || f.wb
+            // ⚠️ Une mesure où la BASSE EST MUETTE (DRUMS ONLY, SHOT…)
+            // n'ouvre PAS de segment : sinon la ligne du run serait
+            // générée puis jetée, et les mesures suivantes resteraient
+            // sans basse (régression 20/10/2026).
+            (cfg.walking || f.wb
                 || f.style == Some(StyleKind::Jazz)
-                || f.style_bass == Some(StyleKind::Jazz)
+                || f.style_bass == Some(StyleKind::Jazz))
+                && !f.bass_muted()
         };
         let mut mes_run: Vec<u32> = Vec::with_capacity(run);
         let mut acc_w = abs_beats;
@@ -3726,7 +3880,7 @@ pub fn generate_notes(
         out.extend(notes_basse(
             cfg, bass_pat, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
             &chord, short_chord, walk_start, walk_covered, walk_len,
-            run_start_walked, bass_mute, bass_vol, bass_note,
+            run_start_walked, bass_mute || sf.bass_muted(), bass_vol, bass_note,
             host_seed, bass_binaire, sub_bass, sub_bass_u8, beats_per_bar as f64, abs_beats,
             bc, tpb, &mut seed,
         ));
@@ -6055,10 +6209,12 @@ mod tests_courtes {
         use AnnotKind::*;
         for m in [
             "DRUMS ONLY", "ONLY DRUMS", "BATTERIE SEULE", "SEULEMENT BATTERIE",
-            "PERCUS ONLY", "ONLY PERCUS", "UNIQUEMENT BATTERIE",
+            "UNIQUEMENT BATTERIE",
         ] {
             assert_eq!(annot_kind(m), DrumsOnly, "{m}");
         }
+        assert_eq!(annot_kind("PERCUS ONLY"), OnlyPercus);
+        assert_eq!(annot_kind("ONLY PERCUS"), OnlyPercus);
         for m in [
             "NO DRUMS", "SANS BATTERIE", "SANS BATT", "DRUMS OFF", "MUTE DRUMS",
             "BATTERIE MUTE", "COUPE BATTERIE", "CUT DRUMS",
@@ -6107,6 +6263,52 @@ mod tests_courtes {
         let f_jt = f("JAZZ T");
         assert_eq!(f_jt.style, Some(StyleKind::Jazz));
         assert_eq!(f_jt.style_ternaire, Some(true));
+    }
+
+    /// ISOLATIONS — `<BASS ONLY>`, `<SKANK ONLY>`, `<ONLY LEAD>`… : le
+    /// parseur les reconnaît et la génération ne laisse QUE l'instrument visé.
+    #[test]
+    fn only_tags_isolent_les_instruments() {
+        use AnnotKind::{OnlyAccent, OnlyBass, OnlyLead, OnlyNappes, OnlySkank};
+        assert_eq!(annot_kind("BASS ONLY"), OnlyBass);
+        assert_eq!(annot_kind("ONLY BASS"), OnlyBass);
+        assert_eq!(annot_kind("BASSE SEULE"), OnlyBass);
+        assert_eq!(annot_kind("SKANK ONLY"), OnlySkank);
+        assert_eq!(annot_kind("ONLY SKANK"), OnlySkank);
+        assert_eq!(annot_kind("LEAD ONLY"), OnlyLead);
+        assert_eq!(annot_kind("ONLY LEAD"), OnlyLead);
+        assert_eq!(annot_kind("NAPPES ONLY"), OnlyNappes);
+        assert_eq!(annot_kind("ONLY NAPPES"), OnlyNappes);
+        assert_eq!(annot_kind("ACCENT ONLY"), OnlyAccent);
+
+        let notes_arrays = vec![vec![36, 48, 52, 55], vec![41, 53, 57, 60]];
+        let beats = vec![4.0; 2];
+        let mk = |mark: &str| {
+            let mut c = cfg_test();
+            c.pattern = "reggae".into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            // Piste PERCUS (canal 1) : nécessaire pour <PERCUS ONLY>.
+            c.tracks.push(TrackCfg {
+                channel: 1, program: 0, volume: 80, mute: false, drums: true,
+                bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
+            });
+            c.structure = vec![StructEv {
+                beat: 0.0, tag: None, mark: Some(mark.into()), end_beat: Some(8.0), depth: 0,
+            }];
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let canaux = |mark: &str| -> std::collections::BTreeSet<u8> {
+            mk(mark).iter().map(|n| n.channel).collect()
+        };
+        assert_eq!(canaux("BASS ONLY"), [CH_BASS].into_iter().collect(), "BASS ONLY");
+        assert_eq!(canaux("SKANK ONLY"), [CH_LEAD].into_iter().collect(), "SKANK ONLY");
+        assert_eq!(canaux("LEAD ONLY"), [CH_LEAD].into_iter().collect(), "LEAD ONLY");
+        assert_eq!(canaux("NAPPES ONLY"), [CH_STR].into_iter().collect(), "NAPPES ONLY");
+        assert_eq!(canaux("PERCUS ONLY"), [1u8].into_iter().collect(), "PERCUS ONLY");
+        assert_eq!(canaux("ACCENT ONLY"), [CH_ACC].into_iter().collect(), "ACCENT ONLY");
     }
 
     /// <JAZZ> IMPLIQUE LE WALKING BASS (plus besoin de <WB>) ; <JAZZ DRUMS>
