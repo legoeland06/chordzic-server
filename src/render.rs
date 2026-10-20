@@ -1013,6 +1013,168 @@ pub fn section_name_at(structure: &[StructEv], mes: u32, bpb: f64) -> Option<&st
     best.and_then(|e| e.tag.as_deref())
 }
 
+/// TYPE de section musicale (`<Intro>`, `<Couplet>`, `<Refrain>`…).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    Intro,
+    Verse,
+    Chorus,
+    Bridge,
+    Solo,
+    Final,
+    Transition,
+    Interlude,
+    Unknown,
+}
+
+/// Profil de DENSITÉ d'une section — calibré sur 45 morceaux JSON enregistrés
+/// (mesures avec sections + `pianoNotes`). Gains ≤ 1 : on ALLÈGE les parties
+/// optionnelles, on n'ajoute pas de notes. La salsa n'est jamais filtrée
+/// (fidélité au relevé).
+#[derive(Debug, Clone, Copy)]
+struct SectionProfile {
+    lead: f64,
+    accent: f64,
+    percus: f64,
+    bass_ghost: f64,
+    drum_orn: f64,
+    nappes: f64,
+}
+
+fn section_profile(kind: SectionKind) -> SectionProfile {
+    match kind {
+        // Intro : lead/accent plus rares, nappes présentes (relevé : 9,3 lead
+        // et 4,8 accent par mesure contre 11,6 / 6,5 en couplet).
+        SectionKind::Intro => SectionProfile {
+            lead: 0.80, accent: 0.74, percus: 0.94,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 1.0,
+        },
+        // Couplet : référence.
+        SectionKind::Verse => SectionProfile {
+            lead: 1.0, accent: 1.0, percus: 1.0,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 1.0,
+        },
+        // Refrain : lead/accent légèrement allégés, percus un peu moins.
+        SectionKind::Chorus => SectionProfile {
+            lead: 0.91, accent: 0.92, percus: 0.95,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 0.5,
+        },
+        // Pont : plein (le relevé est plus dense que le couplet).
+        SectionKind::Bridge => SectionProfile {
+            lead: 1.0, accent: 1.0, percus: 1.0,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 1.0,
+        },
+        // Partie / solo : drums et percus allégés, lead/accent portés.
+        SectionKind::Solo => SectionProfile {
+            lead: 1.0, accent: 1.0, percus: 0.91,
+            bass_ghost: 0.75, drum_orn: 0.87, nappes: 0.0,
+        },
+        // Final : percus ≈ 50 %, nappes quasi absentes, lead/basse allégés.
+        SectionKind::Final => SectionProfile {
+            lead: 0.91, accent: 0.98, percus: 0.50,
+            bass_ghost: 0.50, drum_orn: 1.0, nappes: 0.2,
+        },
+        // Changement / pré-couplet : transition, basse plus sobre.
+        SectionKind::Transition => SectionProfile {
+            lead: 0.84, accent: 0.93, percus: 1.0,
+            bass_ghost: 0.50, drum_orn: 1.0, nappes: 0.0,
+        },
+        // Interlude : plein, sans nappes.
+        SectionKind::Interlude => SectionProfile {
+            lead: 1.0, accent: 0.98, percus: 0.98,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 0.0,
+        },
+        SectionKind::Unknown => SectionProfile {
+            lead: 1.0, accent: 1.0, percus: 1.0,
+            bass_ghost: 1.0, drum_orn: 1.0, nappes: 1.0,
+        },
+    }
+}
+
+/// Reconnaît le TYPE d'une balise de section (synonymes, casse, accents).
+fn section_kind_of(name: &str) -> SectionKind {
+    let t = tokens_of(name);
+    let has = |w: &str| t.iter().any(|x| x == w);
+    if has("INTRO") || has("INTRODUCTION") || has("INTROD") {
+        SectionKind::Intro
+    } else if has("CHANGEMENT") || has("TRANSITION") || has("PRE") || has("PRECOUPLET") {
+        // « Pré-couplet » / « pré-refrain » : transition, AVANT le mot
+        // couplet/refrain qu'ils contiennent.
+        SectionKind::Transition
+    } else if has("COUPLET") || has("VERSE") || has("STROPHE") {
+        SectionKind::Verse
+    } else if has("REFRAIN") || has("CHORUS") {
+        SectionKind::Chorus
+    } else if has("PONT") || has("BRIDGE") {
+        SectionKind::Bridge
+    } else if has("SOLO") || has("PARTIE") || has("PART") {
+        SectionKind::Solo
+    } else if has("FINAL") || has("OUTRO") || has("FIN") || has("CODA") || has("ENDING") {
+        SectionKind::Final
+    } else if has("INTERLUDE") {
+        SectionKind::Interlude
+    } else {
+        SectionKind::Unknown
+    }
+}
+
+/// Décision déterministe de garder une note optionnelle (gain 0..1).
+fn keep_with_gain(seed: u64, mes: u32, ch: u8, start: f64, pitch: u8, gain: f64) -> bool {
+    if gain >= 0.999 { return true; }
+    if gain <= 0.0 { return false; }
+    let h = mix64(
+        seed
+            ^ (mes as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ ((ch as u64) << 40)
+            ^ ((pitch as u64) << 24)
+            ^ ((start * 96.0) as u64),
+    );
+    (h % 1000) < (gain * 1000.0).round() as u64
+}
+
+/// Applique les profils de SECTION aux notes générées (avant les filtres de
+/// break). N'allège QUE les parties optionnelles : lead, accent, percus,
+/// ornements de batterie, ghosts de basse et nappes. La salsa est laissée
+/// intacte (rythme et montuno figés sur le relevé).
+fn appliquer_sections(out: &mut Vec<CustomNote>, cfg: &RenderCfg, bpb: f64, seed: u64) {
+    if cfg.structure.is_empty() { return; }
+    out.retain(|n| {
+        let mes = (n.start_time / bpb).floor() as u32;
+        let Some(name) = section_name_at(&cfg.structure, mes, bpb) else { return true; };
+        let kind = section_kind_of(name);
+        let p = section_profile(kind);
+        let sf = cfg.struct_flags(mes, bpb);
+        let is_percus = n.channel != CH_DRUMS
+            && cfg.tracks.iter().any(|t| t.channel == n.channel && t.drums);
+        let style = match n.channel {
+            CH_LEAD | CH_PIANO => sf.style,
+            CH_BASS => sf.style_bass.or(sf.style),
+            CH_DRUMS => sf.style_drums.or(sf.style),
+            1 if is_percus => sf.style,
+            _ if is_percus => sf.style,
+            _ => sf.style,
+        };
+        let style_key = style.map(StyleKind::key).unwrap_or(cfg.pattern.as_str());
+        if style_key == "salsa" { return true; }
+        let gain = match n.channel {
+            CH_LEAD => p.lead,
+            CH_ACC => p.accent,
+            CH_STR => p.nappes,
+            CH_DRUMS => {
+                if matches!(n.pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59) {
+                    p.drum_orn
+                } else { 1.0 }
+            }
+            CH_BASS => {
+                if n.duration <= 0.2 { p.bass_ghost } else { 1.0 }
+            }
+            _ if is_percus => p.percus,
+            _ => 1.0,
+        };
+        keep_with_gain(seed, mes, n.channel, n.start_time, n.pitch, gain)
+    });
+}
+
 /// Reconnaît les annotations MUSICALES du champ d'édition. Vocabulaire
 /// volontairement restreint : les paroles libres (`** Bébé je t'aime`) ne
 /// déclenchent rien — seules les instructions explicites agissent.
@@ -3990,6 +4152,10 @@ pub fn generate_notes(
         abs_beats += bc;
     }
 
+    // ── PROFILS DE SECTION (Intro/Couplet/Refrain…) — allègement des
+    // parties optionnelles avant les filtres de break.
+    appliquer_sections(&mut out, cfg, beats_per_bar as f64, seed_orig);
+
     // ── BREAKs de structure — FILTRE FINAL (voir `filtrer_breaks`).
     filtrer_breaks(&mut out, cfg, beats_per_bar);
 
@@ -6374,6 +6540,62 @@ mod tests_courtes {
         assert_eq!(canaux("NAPPES ONLY"), [CH_STR].into_iter().collect(), "NAPPES ONLY");
         assert_eq!(canaux("PERCUS ONLY"), [1u8].into_iter().collect(), "PERCUS ONLY");
         assert_eq!(canaux("ACCENT ONLY"), [CH_ACC].into_iter().collect(), "ACCENT ONLY");
+    }
+
+    /// SECTIONS — reconnaissance des types et profils de densité.
+    #[test]
+    fn sections_profils_de_densite() {
+        assert_eq!(section_kind_of("Intro"), SectionKind::Intro);
+        assert_eq!(section_kind_of("Introduction"), SectionKind::Intro);
+        assert_eq!(section_kind_of("Couplet"), SectionKind::Verse);
+        assert_eq!(section_kind_of("Verse 2"), SectionKind::Verse);
+        assert_eq!(section_kind_of("Refrain"), SectionKind::Chorus);
+        assert_eq!(section_kind_of("Chorus"), SectionKind::Chorus);
+        assert_eq!(section_kind_of("Pont"), SectionKind::Bridge);
+        assert_eq!(section_kind_of("Partie A"), SectionKind::Solo);
+        assert_eq!(section_kind_of("Final"), SectionKind::Final);
+        assert_eq!(section_kind_of("Outro"), SectionKind::Final);
+        assert_eq!(section_kind_of("Changement"), SectionKind::Transition);
+        assert_eq!(section_kind_of("Pré-couplet"), SectionKind::Transition);
+        assert_eq!(section_kind_of("Interlude"), SectionKind::Interlude);
+        assert_eq!(section_kind_of("Blabla"), SectionKind::Unknown);
+
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 4];
+        let beats = vec![4.0; 4];
+        let mk = |pattern: &str, section: Option<&str>| {
+            let mut c = cfg_test();
+            c.pattern = pattern.into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            c.tracks.push(TrackCfg {
+                channel: 1, program: 0, volume: 80, mute: false, drums: true,
+                bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
+            });
+            if let Some(name) = section {
+                c.structure = vec![StructEv {
+                    beat: 0.0, tag: Some(name.into()), mark: None,
+                    end_beat: Some(16.0), depth: 0,
+                }];
+            }
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let count = |out: &[CustomNote], ch: u8| out.iter().filter(|n| n.channel == ch).count();
+        let base = mk("reggae", None);
+        let intro = mk("reggae", Some("Intro"));
+        let fin = mk("reggae", Some("Final"));
+        assert!(count(&intro, CH_LEAD) < count(&base, CH_LEAD), "Intro : lead allégé");
+        assert!(count(&intro, CH_ACC) < count(&base, CH_ACC), "Intro : accent allégé");
+        assert!(count(&fin, 1) < count(&base, 1), "Final : percus allégée");
+
+        // SALSA : jamais filtrée par les profils de section (fidélité).
+        let salsa_base = mk("salsa", None);
+        let salsa_final = mk("salsa", Some("Final"));
+        assert_eq!(
+            count(&salsa_final, CH_LEAD), count(&salsa_base, CH_LEAD),
+            "salsa : le montuno ne doit pas être allégé par la section"
+        );
     }
 
     /// MUTES PAR INSTRUMENT — `<CUT LEAD>`, `<CUT PERCUS>`, `<CUT NAPPES>`,
