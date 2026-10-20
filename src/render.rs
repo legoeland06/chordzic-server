@@ -162,6 +162,14 @@ pub struct StructFlags {
     pub no_skank: bool,
     /// NO BASS : la BASSE (canal 2) est COUPÉE sur la mesure/plage.
     pub no_bass: bool,
+    /// NO LEAD / CUT LEAD : le LEAD (canal 0) est COUPÉ.
+    pub no_lead: bool,
+    /// NO PERCUS / CUT PERCUS : les PERCUSSIONS sont COUPÉES.
+    pub no_percus: bool,
+    /// NO NAPPES / CUT NAPPES : les NAPPES (canal 3) sont COUPÉES.
+    pub no_nappes: bool,
+    /// NO ACCENT / CUT ACCENT : l'ACCENT (canal 4) est COUPÉ.
+    pub no_accent: bool,
     /// NAPPES : force la piste Nappes (canal 3) à jouer sur la mesure/plage
     /// avec un son TENU — violons (String Ensemble 2, GM 48) ou Pad 2 (warm,
     /// GM 89) via `<NAPPES PAD>` — même si la piste est muette ou ABSENTE.
@@ -196,14 +204,14 @@ impl StructFlags {
     }
     /// LE LEAD est-il muet ? (`<ONLY LEAD>` et `<ONLY SKANK>` le gardent.)
     pub fn lead_muted(&self) -> bool {
-        self.brk || self.shot || self.drums_only
+        self.brk || self.shot || self.drums_only || self.no_lead
             || matches!(self.only, Some(
                 OnlyKind::Bass | OnlyKind::Nappes | OnlyKind::Percus | OnlyKind::Accent
             ))
     }
     /// La BASSE est-elle muette ? (seul `<ONLY BASS>` la garde.)
     pub fn bass_muted(&self) -> bool {
-        self.brk || self.shot || self.drums_only
+        self.brk || self.shot || self.drums_only || self.no_bass
             || matches!(self.only, Some(
                 OnlyKind::Skank | OnlyKind::Lead | OnlyKind::Nappes
                 | OnlyKind::Percus | OnlyKind::Accent
@@ -211,7 +219,7 @@ impl StructFlags {
     }
     /// Les NAPPES sont-elles muettes ? (seul `<ONLY NAPPES>` les garde.)
     pub fn nappes_muted(&self) -> bool {
-        self.brk || self.shot || self.drums_only
+        self.brk || self.shot || self.drums_only || self.no_nappes
             || matches!(self.only, Some(
                 OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
                 | OnlyKind::Percus | OnlyKind::Accent
@@ -219,7 +227,7 @@ impl StructFlags {
     }
     /// L'ACCENT est-il muet ? (seul `<ONLY ACCENT>` le garde.)
     pub fn accent_muted(&self) -> bool {
-        self.brk || self.shot || self.drums_only
+        self.brk || self.shot || self.drums_only || self.no_accent
             || matches!(self.only, Some(
                 OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
                 | OnlyKind::Nappes | OnlyKind::Percus
@@ -236,7 +244,7 @@ impl StructFlags {
     /// Les PERCUSSIONS sont-elles muettes ? (`<ONLY PERCUS>` et
     /// `<DRUMS ONLY>` les gardent.)
     pub fn percus_muted(&self) -> bool {
-        self.drums_muted()
+        self.drums_muted() || self.no_percus
             || matches!(self.only, Some(
                 OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
                 | OnlyKind::Nappes | OnlyKind::Accent
@@ -937,6 +945,11 @@ pub enum AnnotKind {
     OnlyNappes,
     OnlyPercus,
     OnlyAccent,
+    // ── MUTES par instrument (`<CUT LEAD>`, `<MUTE NAPPES>`…) ─────────
+    NoLead,
+    NoPercus,
+    NoNappes,
+    NoAccent,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -1110,11 +1123,23 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     if mute && drums {
         return AnnotKind::NoDrums;
     }
+    if mute && percus {
+        return AnnotKind::NoPercus;
+    }
     if mute && bass {
         return AnnotKind::NoBass;
     }
     if mute && skank {
         return AnnotKind::NoSkank;
+    }
+    if mute && lead {
+        return AnnotKind::NoLead;
+    }
+    if mute && nappes {
+        return AnnotKind::NoNappes;
+    }
+    if mute && accent {
+        return AnnotKind::NoAccent;
     }
 
     // ── 3) Autres annotations (les plus spécifiques d'abord) ────────────
@@ -1189,6 +1214,10 @@ impl AnnotKind {
             AnnotKind::OnlyNappes => "ONLY_NAPPES",
             AnnotKind::OnlyPercus => "ONLY_PERCUS",
             AnnotKind::OnlyAccent => "ONLY_ACCENT",
+            AnnotKind::NoLead => "NO_LEAD",
+            AnnotKind::NoPercus => "NO_PERCUS",
+            AnnotKind::NoNappes => "NO_NAPPES",
+            AnnotKind::NoAccent => "NO_ACCENT",
             AnnotKind::Nappes => "NAPPES",
         }
     }
@@ -1294,7 +1323,7 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             kind: "NO_DRUMS",
             label: "NO DRUMS",
             category: "Coupures",
-            words: &["NO DRUMS", "SANS BATT", "SANS BATTERIE"],
+            words: &["NO DRUMS", "SANS BATT", "SANS BATTERIE", "CUT DRUMS", "MUTE DRUMS", "DRUMS OFF", "COUPE BATTERIE", "BATTERIE MUTE"],
             effect: "Batterie et perçus muets : l'harmonie, la basse et le lead continuent (break de rythme).",
             example: "<NO DRUMS>4:F 4:Bb</NO DRUMS>",
         },
@@ -1369,7 +1398,7 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             kind: "NO_SKANK",
             label: "NO SKANK",
             category: "Jeu & rôles",
-            words: &["NO SKANK"],
+            words: &["NO SKANK", "CUT SKANK", "SANS SKANK", "SKANK OFF", "MUTE SKANK"],
             effect: "Coupe la pompe/skank du LEAD (canal 0) sur la mesure/plage : l'harmonie, la basse et le rythme \
                      continuent (le skank se tait).",
             example: "<NO SKANK>4:Cm7 4:F7</NO SKANK>",
@@ -1378,9 +1407,41 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             kind: "NO_BASS",
             label: "NO BASS",
             category: "Jeu & rôles",
-            words: &["NO BASS"],
+            words: &["NO BASS", "CUT BASS", "CUT BASSE", "SANS BASSE", "BASS OFF", "MUTE BASS", "COUPE BASSE"],
             effect: "Coupe la BASSE (canal 2) sur la mesure/plage : l'harmonie, le lead et le rythme continuent.",
             example: "<NO BASS>4:Cm7 4:F7</NO BASS>",
+        },
+        AnnotInfo {
+            kind: "NO_LEAD",
+            label: "CUT LEAD",
+            category: "Jeu & rôles",
+            words: &["CUT LEAD", "NO LEAD", "SANS LEAD", "MUTE LEAD", "COUPE LEAD", "LEAD OFF"],
+            effect: "Coupe le LEAD (canal 0) sur la mesure/plage : batterie, basse, nappes et accent continuent.",
+            example: "<CUT LEAD>4:Cm7 4:F7</CUT LEAD>",
+        },
+        AnnotInfo {
+            kind: "NO_PERCUS",
+            label: "CUT PERCUS",
+            category: "Jeu & rôles",
+            words: &["CUT PERCUS", "NO PERCUS", "SANS PERCUS", "MUTE PERCUS", "PERCUS OFF"],
+            effect: "Coupe les PERCUSSIONS sur la mesure/plage (la batterie et le mélodique continuent).",
+            example: "<CUT PERCUS>4:Cm7 4:F7</CUT PERCUS>",
+        },
+        AnnotInfo {
+            kind: "NO_NAPPES",
+            label: "CUT NAPPES",
+            category: "Jeu & rôles",
+            words: &["CUT NAPPES", "NO NAPPES", "SANS NAPPES", "MUTE NAPPES", "NAPPES OFF"],
+            effect: "Coupe les NAPPES (canal 3) sur la mesure/plage.",
+            example: "<CUT NAPPES>4:Cm7 4:F7</CUT NAPPES>",
+        },
+        AnnotInfo {
+            kind: "NO_ACCENT",
+            label: "CUT ACCENT",
+            category: "Jeu & rôles",
+            words: &["CUT ACCENT", "NO ACCENT", "SANS ACCENT", "MUTE ACCENT", "ACCENT OFF"],
+            effect: "Coupe l'ACCENT (canal 4) sur la mesure/plage.",
+            example: "<CUT ACCENT>4:Cm7 4:F7</CUT ACCENT>",
         },
         AnnotInfo {
             kind: "NAPPES",
@@ -1557,6 +1618,10 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind, ternaire: bool) {
         // coupure/rôle) — ils ne réinitialisent AUCUN autre flag.
         AnnotKind::NoSkank => f.no_skank = true,
         AnnotKind::NoBass => f.no_bass = true,
+        AnnotKind::NoLead => f.no_lead = true,
+        AnnotKind::NoPercus => f.no_percus = true,
+        AnnotKind::NoNappes => f.no_nappes = true,
+        AnnotKind::NoAccent => f.no_accent = true,
         AnnotKind::Nappes => f.nappes = true,
         // STYLES LOCAUX — le tag le plus INTERNE gagne (application
         // du plus externe au plus interne dans struct_flags).
@@ -6309,6 +6374,57 @@ mod tests_courtes {
         assert_eq!(canaux("NAPPES ONLY"), [CH_STR].into_iter().collect(), "NAPPES ONLY");
         assert_eq!(canaux("PERCUS ONLY"), [1u8].into_iter().collect(), "PERCUS ONLY");
         assert_eq!(canaux("ACCENT ONLY"), [CH_ACC].into_iter().collect(), "ACCENT ONLY");
+    }
+
+    /// MUTES PAR INSTRUMENT — `<CUT LEAD>`, `<CUT PERCUS>`, `<CUT NAPPES>`,
+    /// `<CUT ACCENT>`… le parseur doit être COMPLET (retour Eric 20/10/2026).
+    #[test]
+    fn mute_tags_tous_les_instruments() {
+        use AnnotKind::{NoAccent, NoBass, NoDrums, NoLead, NoNappes, NoPercus, NoSkank};
+        assert_eq!(annot_kind("CUT LEAD"), NoLead);
+        assert_eq!(annot_kind("MUTE LEAD"), NoLead);
+        assert_eq!(annot_kind("SANS LEAD"), NoLead);
+        assert_eq!(annot_kind("COUPE LEAD"), NoLead);
+        assert_eq!(annot_kind("LEAD OFF"), NoLead);
+        assert_eq!(annot_kind("CUT PERCUS"), NoPercus);
+        assert_eq!(annot_kind("MUTE PERCUS"), NoPercus);
+        assert_eq!(annot_kind("CUT NAPPES"), NoNappes);
+        assert_eq!(annot_kind("SANS NAPPES"), NoNappes);
+        assert_eq!(annot_kind("CUT ACCENT"), NoAccent);
+        assert_eq!(annot_kind("MUTE ACCENT"), NoAccent);
+        assert_eq!(annot_kind("CUT DRUMS"), NoDrums);
+        assert_eq!(annot_kind("CUT BASS"), NoBass);
+        assert_eq!(annot_kind("CUT SKANK"), NoSkank);
+
+        let notes_arrays = vec![vec![36, 48, 52, 55], vec![41, 53, 57, 60]];
+        let beats = vec![4.0; 2];
+        let mk = |mark: &str| {
+            let mut c = cfg_test();
+            c.pattern = "reggae".into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            c.tracks.push(TrackCfg {
+                channel: 1, program: 0, volume: 80, mute: false, drums: true,
+                bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
+            });
+            c.structure = vec![StructEv {
+                beat: 0.0, tag: None, mark: Some(mark.into()), end_beat: Some(8.0), depth: 0,
+            }];
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let canaux = |mark: &str| -> std::collections::BTreeSet<u8> {
+            mk(mark).iter().map(|n| n.channel).collect()
+        };
+        assert!(!canaux("CUT LEAD").contains(&CH_LEAD), "CUT LEAD");
+        assert!(canaux("CUT LEAD").contains(&CH_BASS), "CUT LEAD garde la basse");
+        assert!(!canaux("CUT PERCUS").contains(&1u8), "CUT PERCUS");
+        assert!(!canaux("CUT NAPPES").contains(&CH_STR), "CUT NAPPES");
+        assert!(!canaux("CUT ACCENT").contains(&CH_ACC), "CUT ACCENT");
+        assert!(!canaux("CUT BASS").contains(&CH_BASS), "CUT BASS");
+        assert!(!canaux("CUT DRUMS").contains(&CH_DRUMS), "CUT DRUMS");
+        assert!(!canaux("CUT SKANK").contains(&CH_LEAD), "CUT SKANK");
     }
 
     /// <JAZZ> IMPLIQUE LE WALKING BASS (plus besoin de <WB>) ; <JAZZ DRUMS>
