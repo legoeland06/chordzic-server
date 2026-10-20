@@ -172,6 +172,13 @@ pub struct StructFlags {
     pub style_drums: Option<StyleKind>,
     /// STYLE LOCAL de la BASSE (`<REGGAE BASSE>`…).
     pub style_bass: Option<StyleKind>,
+    /// GROOVE LOCAL du style global : Some(false) = binaire (défaut),
+    /// Some(true) = ternaire (`T` dans la balise).
+    pub style_ternaire: Option<bool>,
+    /// GROOVE LOCAL de la batterie (`<REGGAE DRUMS T>`…).
+    pub style_drums_ternaire: Option<bool>,
+    /// GROOVE LOCAL de la basse (`<REGGAE BASSE B>`…).
+    pub style_bass_ternaire: Option<bool>,
 }
 
 impl StructFlags {
@@ -944,78 +951,124 @@ pub fn section_name_at(structure: &[StructEv], mes: u32, bpb: f64) -> Option<&st
 ///   · NO SKANK                          → coupe la pompe/skank du lead
 ///   · NO BASS                           → coupe la basse
 ///   · NAPPES [PAD]                      → force la piste Nappes (son tenu)
+/// Tokenise un libellé d'annotation (accents pliés, casse ignorée).
+fn tokens_of(text: &str) -> Vec<String> {
+    text.chars()
+        .map(|c| {
+            let u = fold_ascii(c);
+            if u.is_ascii_alphanumeric() { u } else { ' ' }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .map(|w| w.to_string())
+        .collect()
+}
+
+/// Groove d'une balise de STYLE LOCAL : `T`/`TERNAIRE` → ternaire ; `B`/
+/// `BINAIRE` **ou absent** → binaire (règle Eric 20/10/2026).
+fn style_ternaire_from(text: &str) -> bool {
+    let t = tokens_of(text);
+    let has = |w: &str| t.iter().any(|x| x == w);
+    has("T") || has("TERNAIRE") || has("TERNARY") || has("TRIPLET")
+        || has("TRIPLETS") || has("SWING")
+}
+
+/// Reconnaît les annotations MUSICALES du champ d'édition.
+///
+/// PARSEUR RÉSILIENT (Eric 20/10/2026) : le vocabulaire est combinatoire et
+/// l'ORDRE DES MOTS est libre.
+/// - **STYLES LOCAUX** : `REGGAE` / `JAZZ` / `SALSA` ± `DRUMS`/`BATTERIE`/
+///   `PERCUS` ou `BASSE`/`BASS`, ± `T` (ternaire) / `B` (binaire, défaut).
+/// - **MUTE** : `NO`, `SANS`, `MUTE`, `MUET`, `COUPE`, `OFF`, `CUT`, `STOP`,
+///   `SILENCE`, `TACET` + instrument (`DRUMS`, `BATTERIE`, `BASS`, `SKANK`…).
+/// - **ONLY** : `ONLY`, `SEULE`, `SEULEMENT`, `UNIQUEMENT`, `JUSTE` +
+///   instrument (`DRUMS`, `BATTERIE`, `PERCUS`…) → seul le rythme joue.
+/// - Le reste (FILL, BREAK, BUILD, DROP, SHOT, SOLO, VAMP, STAB, RIFF,
+///   GIMIC, WB/WALKING, NAPPES) est inchangé.
 pub fn annot_kind(mark: &str) -> AnnotKind {
-    // L'ordre compte : les instructions les plus spécifiques d'abord.
-    if has_words(mark, &["DRUMS", "ONLY"])
-        || has_words(mark, &["BATTERIE", "SEULE"])
-        || has_words(mark, &["PERCUS", "ONLY"])
-    {
-        AnnotKind::DrumsOnly
-    } else if has_words(mark, &["NO", "DRUMS"])
-        || has_words(mark, &["SANS", "BATT"])
-        || has_words(mark, &["SANS", "BATTERIE"])
-    {
-        AnnotKind::NoDrums
-    } else if has_words(mark, &["FILL"]) || has_words(mark, &["ROLL"]) {
-        AnnotKind::Fill
-    } else if has_words(mark, &["BUILD"])
-        || has_words(mark, &["MONTE"])
-        || has_words(mark, &["MONTEE"])
-        || has_words(mark, &["CRESCENDO"])
-    {
-        AnnotKind::Build
-    } else if has_words(mark, &["DROP"]) {
-        AnnotKind::Drop
-    } else if has_words(mark, &["SHOT"]) {
-        AnnotKind::Shot
-    } else if has_words(mark, &["BREAK2"])
-        || has_words(mark, &["BREAK", "CYMBAL"])
-        || has_words(mark, &["CYMBAL", "BREAK"])
-        || has_words(mark, &["PECHE"])
-    {
-        // « pêche » = coup de cymbale (crash/splash) : break de cymbales.
+    let t = tokens_of(mark);
+    let has = |w: &str| t.iter().any(|x| x == w);
+    let any = |ws: &[&str]| ws.iter().any(|w| has(w));
+
+    // ── 1) STYLES LOCAUX (avant les mutes : « REGGAE BASS » n'est pas un mute) ──
+    if any(&["REGGAE", "JAZZ", "SALSA"]) {
+        let style = if has("REGGAE") {
+            StyleKind::Reggae
+        } else if has("JAZZ") {
+            StyleKind::Jazz
+        } else {
+            StyleKind::Salsa
+        };
+        let drums = any(&[
+            "DRUMS", "DRUM", "BATTERIE", "BATT", "PERCUS", "PERCUSSION", "PERCUSSIONS",
+        ]);
+        let bass = any(&["BASSE", "BASS"]);
+        return match (style, drums, bass) {
+            (StyleKind::Reggae, true, _) => AnnotKind::StyleReggaeDrums,
+            (StyleKind::Jazz, true, _) => AnnotKind::StyleJazzDrums,
+            (StyleKind::Salsa, true, _) => AnnotKind::StyleSalsaDrums,
+            (StyleKind::Reggae, false, true) => AnnotKind::StyleReggaeBass,
+            (StyleKind::Jazz, false, true) => AnnotKind::StyleJazzBass,
+            (StyleKind::Salsa, false, true) => AnnotKind::StyleSalsaBass,
+            (StyleKind::Reggae, false, false) => AnnotKind::StyleReggae,
+            (StyleKind::Jazz, false, false) => AnnotKind::StyleJazz,
+            (StyleKind::Salsa, false, false) => AnnotKind::StyleSalsa,
+        };
+    }
+
+    // ── 2) MUTE / ONLY — vocabulaire combinatoire, ordre libre ──────────
+    let only = any(&["ONLY", "SEULE", "SEULES", "SEULEMENT", "UNIQUEMENT", "JUSTE"]);
+    let mute = any(&[
+        "NO", "SANS", "MUTE", "MUET", "MUTEZ", "COUPE", "COUPER", "OFF", "CUT",
+        "STOP", "SILENCE", "TACET",
+    ]);
+    let drums = any(&[
+        "DRUMS", "DRUM", "BATTERIE", "BATT", "PERCUS", "PERCUSSION", "PERCUSSIONS",
+        "RHYTHM", "RYTHMIQUE",
+    ]);
+    let bass = any(&["BASS", "BASSE"]);
+    let skank = any(&["SKANK", "POMPE"]);
+    if only && drums {
+        return AnnotKind::DrumsOnly;
+    }
+    if mute && drums {
+        return AnnotKind::NoDrums;
+    }
+    if mute && bass {
+        return AnnotKind::NoBass;
+    }
+    if mute && skank {
+        return AnnotKind::NoSkank;
+    }
+
+    // ── 3) Autres annotations (les plus spécifiques d'abord) ────────────
+    if any(&["BREAK2"]) || (has("BREAK") && has("CYMBAL")) || has("PECHE") {
         AnnotKind::BreakCymbal
-    } else if has_words(mark, &["BREAK"])
-        || has_words(mark, &["STOP"])
-        || has_words(mark, &["TACET"])
-        || has_words(mark, &["SILENCE"])
-    {
+    } else if has("BREAK") {
         AnnotKind::Break
-    } else if has_words(mark, &["SOLO"]) {
+    } else if any(&["STOP", "TACET", "SILENCE"]) {
+        AnnotKind::Break
+    } else if any(&["FILL", "ROLL"]) {
+        AnnotKind::Fill
+    } else if any(&["BUILD", "MONTE", "MONTEE", "CRESCENDO", "BUILDUP"]) {
+        AnnotKind::Build
+    } else if has("DROP") {
+        AnnotKind::Drop
+    } else if has("SHOT") {
+        AnnotKind::Shot
+    } else if has("SOLO") {
         AnnotKind::Solo
-    } else if has_words(mark, &["VAMP"]) {
+    } else if has("VAMP") {
         AnnotKind::Vamp
-    } else if has_words(mark, &["STAB"]) {
+    } else if has("STAB") {
         AnnotKind::Stab
-    } else if has_words(mark, &["RIFF"]) {
+    } else if has("RIFF") {
         AnnotKind::Riff
-    } else if has_words(mark, &["GIMIC"]) || has_words(mark, &["GIMMICK"]) {
+    } else if any(&["GIMIC", "GIMMICK"]) {
         AnnotKind::Gimic
-    } else if has_words(mark, &["WB"]) || has_words(mark, &["WALKING"]) {
+    } else if any(&["WB", "WALKING", "WALK"]) {
         AnnotKind::Wb
-    } else if has_words(mark, &["REGGAE", "DRUMS"]) || has_words(mark, &["REGGAE", "DRUM"]) {
-        AnnotKind::StyleReggaeDrums
-    } else if has_words(mark, &["REGGAE", "BASSE"]) || has_words(mark, &["REGGAE", "BASS"]) {
-        AnnotKind::StyleReggaeBass
-    } else if has_words(mark, &["JAZZ", "DRUMS"]) || has_words(mark, &["JAZZ", "DRUM"]) {
-        AnnotKind::StyleJazzDrums
-    } else if has_words(mark, &["JAZZ", "BASSE"]) || has_words(mark, &["JAZZ", "BASS"]) {
-        AnnotKind::StyleJazzBass
-    } else if has_words(mark, &["SALSA", "DRUMS"]) || has_words(mark, &["SALSA", "DRUM"]) {
-        AnnotKind::StyleSalsaDrums
-    } else if has_words(mark, &["SALSA", "BASSE"]) || has_words(mark, &["SALSA", "BASS"]) {
-        AnnotKind::StyleSalsaBass
-    } else if has_words(mark, &["REGGAE"]) {
-        AnnotKind::StyleReggae
-    } else if has_words(mark, &["JAZZ"]) {
-        AnnotKind::StyleJazz
-    } else if has_words(mark, &["SALSA"]) {
-        AnnotKind::StyleSalsa
-    } else if has_words(mark, &["NO", "SKANK"]) {
-        AnnotKind::NoSkank
-    } else if has_words(mark, &["NO", "BASS"]) {
-        AnnotKind::NoBass
-    } else if has_words(mark, &["NAPPES"]) {
+    } else if has("NAPPES") {
         AnnotKind::Nappes
     } else {
         AnnotKind::None
@@ -1344,7 +1397,7 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
 /// Applique une annotation aux flags de la mesure — en ÉCRASANT les flags
 /// CONCURRENTS de la même catégorie (coupure / rôle). Utilisé dans l'ordre
 /// externe → interne : la balise la plus interne gagne.
-fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
+fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind, ternaire: bool) {
     // Réinitialise les flags de coupure (une seule réduction à la fois).
     let clear_cut = |f: &mut StructFlags| {
         f.brk = false; f.break_cymbal = false; f.drums_only = false;
@@ -1376,15 +1429,15 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind) {
         AnnotKind::Nappes => f.nappes = true,
         // STYLES LOCAUX — le tag le plus INTERNE gagne (application
         // du plus externe au plus interne dans struct_flags).
-        AnnotKind::StyleReggae => f.style = Some(StyleKind::Reggae),
-        AnnotKind::StyleJazz => f.style = Some(StyleKind::Jazz),
-        AnnotKind::StyleSalsa => f.style = Some(StyleKind::Salsa),
-        AnnotKind::StyleReggaeDrums => f.style_drums = Some(StyleKind::Reggae),
-        AnnotKind::StyleJazzDrums => f.style_drums = Some(StyleKind::Jazz),
-        AnnotKind::StyleSalsaDrums => f.style_drums = Some(StyleKind::Salsa),
-        AnnotKind::StyleReggaeBass => f.style_bass = Some(StyleKind::Reggae),
-        AnnotKind::StyleJazzBass => f.style_bass = Some(StyleKind::Jazz),
-        AnnotKind::StyleSalsaBass => f.style_bass = Some(StyleKind::Salsa),
+        AnnotKind::StyleReggae => { f.style = Some(StyleKind::Reggae); f.style_ternaire = Some(ternaire); }
+        AnnotKind::StyleJazz => { f.style = Some(StyleKind::Jazz); f.style_ternaire = Some(ternaire); }
+        AnnotKind::StyleSalsa => { f.style = Some(StyleKind::Salsa); f.style_ternaire = Some(ternaire); }
+        AnnotKind::StyleReggaeDrums => { f.style_drums = Some(StyleKind::Reggae); f.style_drums_ternaire = Some(ternaire); }
+        AnnotKind::StyleJazzDrums => { f.style_drums = Some(StyleKind::Jazz); f.style_drums_ternaire = Some(ternaire); }
+        AnnotKind::StyleSalsaDrums => { f.style_drums = Some(StyleKind::Salsa); f.style_drums_ternaire = Some(ternaire); }
+        AnnotKind::StyleReggaeBass => { f.style_bass = Some(StyleKind::Reggae); f.style_bass_ternaire = Some(ternaire); }
+        AnnotKind::StyleJazzBass => { f.style_bass = Some(StyleKind::Jazz); f.style_bass_ternaire = Some(ternaire); }
+        AnnotKind::StyleSalsaBass => { f.style_bass = Some(StyleKind::Salsa); f.style_bass_ternaire = Some(ternaire); }
         AnnotKind::None => {}
     }
 }
@@ -1411,8 +1464,8 @@ impl RenderCfg {
         let debut = mes_i as f64 * beats_per_bar;
         let fin = debut + beats_per_bar;
         let mut f = StructFlags::default();
-        // Directives applicables à cette mesure : (profondeur, position, kind).
-        let mut dirs: Vec<(u32, f64, AnnotKind)> = Vec::new();
+        // Directives applicables à cette mesure : (profondeur, position, kind, ternaire).
+        let mut dirs: Vec<(u32, f64, AnnotKind, bool)> = Vec::new();
         for ev in &self.structure {
             let b = (ev.beat / beats_per_bar).floor() as i64;
             if ev.tag.is_some() {
@@ -1435,13 +1488,13 @@ impl RenderCfg {
                 None => b == mes_i,
             };
             if couvre {
-                dirs.push((ev.depth, ev.beat, kind));
+                dirs.push((ev.depth, ev.beat, kind, style_ternaire_from(mark)));
             }
         }
         // Applique de la plus EXTERNE (depth faible) à la plus INTERNE.
         dirs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
-        for (_, _, kind) in dirs {
-            apply_struct_kind(&mut f, kind);
+        for (_, _, kind, ternaire) in dirs {
+            apply_struct_kind(&mut f, kind, ternaire);
         }
         if f.section_end { f.fill = true; }
         f
@@ -3436,15 +3489,12 @@ pub fn generate_notes(
     // reggae skank, jazz rapide). La subdivision change la pompe lead, les
     // drums et la basse reggae (l'Accent 2&4 ne change pas).
     let binaire = cfg.groove == "binaire";
-    let sub = if binaire { 2.0 } else { 3.0 };        // unités par temps
-    let sub_u8: u8 = if binaire { 2 } else { 3 };
     // REGGAE — longueur FIXE des accords plaqués Lead & Accent (demande
     // Eric 10/09, confirmée par les grilles de référence TheyWill_175 et
     // MyBeautyFull_123) : 1/16 de temps en BINAIRE (0,0625 — le skank
     // staccato de TheyWill_175) et 1/12 de temps en TERNAIRE (0,0833 — la
     // pompe de MyBeautyFull_123). Plus d'accords « trop longs » (appuis
     // tenus, coup sec 1/8…) : toutes ces notes prennent cette longueur.
-    let reggae_chop = if binaire { 1.0 / 16.0 } else { 1.0 / 12.0 };
     // Position absolue du DERNIER plaqué de piano (règle : espacement min).
     let mut last_piano_abs: Option<f64> = None;
     // DERNIER voicing des nappes TENUES (balise `<NAPPES>`) — conduit par
@@ -3508,6 +3558,24 @@ pub fn generate_notes(
         let nappes_pat = lead_pat;
         let accent_pat = lead_pat;
         let percus_pat = lead_pat;
+        // GROOVE par instrument : un tag de style peut imposer T (ternaire)
+        // ou B (binaire, défaut). Le groove global reste le repli.
+        let drums_binaire = sf.style_drums_ternaire.or(sf.style_ternaire)
+            .map(|t| !t).unwrap_or(binaire);
+        let bass_binaire = sf.style_bass_ternaire.or(sf.style_ternaire)
+            .map(|t| !t).unwrap_or(binaire);
+        let lead_binaire = sf.style_ternaire.map(|t| !t).unwrap_or(binaire);
+        let percus_binaire = lead_binaire;
+        let accent_binaire = lead_binaire;
+        let sub_for = |b: bool| if b { 2.0 } else { 3.0 };
+        let sub_u8_for = |b: bool| if b { 2 } else { 3 };
+        let chop_for = |b: bool| if b { 1.0 / 16.0 } else { 1.0 / 12.0 };
+        let sub_drums = sub_for(drums_binaire);
+        let sub_percus = sub_for(percus_binaire);
+        let sub_bass = sub_for(bass_binaire);
+        let sub_bass_u8 = sub_u8_for(bass_binaire);
+        let lead_chop = chop_for(lead_binaire);
+        let accent_chop = chop_for(accent_binaire);
 
         let appui_hash = mix64(host_seed ^ (mes_cour as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let appui_kind: Option<bool> = if appui_hash % 100 < 18 {
@@ -3563,8 +3631,8 @@ pub fn generate_notes(
         // ── Lead — pompe du style + appui Lead. Voir `notes_lead`.
         out.extend(notes_lead(
             cfg, lead_pat, &sf, lead_mute, lead_vol, &lead_voicing, bass_note, &harm_voicing,
-            short_chord, reggae_chop, bc, abs_beats, nq, beats_per_bar as f64,
-            binaire, appui_hash, appui_lead, gap_ok, mes_cour, &mut last_appui,
+            short_chord, lead_chop, bc, abs_beats, nq, beats_per_bar as f64,
+            lead_binaire, appui_hash, appui_lead, gap_ok, mes_cour, &mut last_appui,
         ));
 
 
@@ -3611,7 +3679,14 @@ pub fn generate_notes(
         // mesure du run, où le walking est actif, puis on ne génère la
         // ligne que sur des SEGMENTS contigus.
         let bpb_w = beats_per_bar as f64;
-        let walk_at = |m: u32| cfg.walking || cfg.struct_flags(m, bpb_w).wb;
+        let walk_at = |m: u32| {
+            let f = cfg.struct_flags(m, bpb_w);
+            // <JAZZ> et <JAZZ BASSE> IMPLIQUENT le walking bass (Eric
+            // 20/10/2026) : plus besoin d'ajouter <WB> dans la plage.
+            cfg.walking || f.wb
+                || f.style == Some(StyleKind::Jazz)
+                || f.style_bass == Some(StyleKind::Jazz)
+        };
         let mut mes_run: Vec<u32> = Vec::with_capacity(run);
         let mut acc_w = abs_beats;
         for k in 0..run {
@@ -3652,7 +3727,7 @@ pub fn generate_notes(
             cfg, bass_pat, notes_arrays, beats, &keymap, notes, ci, run, is_run_start,
             &chord, short_chord, walk_start, walk_covered, walk_len,
             run_start_walked, bass_mute, bass_vol, bass_note,
-            host_seed, binaire, sub, sub_u8, beats_per_bar as f64, abs_beats,
+            host_seed, bass_binaire, sub_bass, sub_bass_u8, beats_per_bar as f64, abs_beats,
             bc, tpb, &mut seed,
         ));
         // ── Nappes (canal 3) — comping piano ou accord tenu. Voir
@@ -3666,8 +3741,8 @@ pub fn generate_notes(
         // ── Drums JAZZ / REGGAE + STRUCTURE — pattern du style par seed
         //    (jazz/reggae) + fill / crash / build / break. Voir `notes_drums`.
         out.extend(notes_drums(
-            cfg, drums_pat, &sf, drums_mute, drums_vol, seed, host_seed, binaire,
-            sub, beats_per_bar as f64, abs_beats, bc, mes_cour,
+            cfg, drums_pat, &sf, drums_mute, drums_vol, seed, host_seed, drums_binaire,
+            sub_drums, beats_per_bar as f64, abs_beats, bc, mes_cour,
         ));
 
         // ── PERCUS — piste percussion (drums sur un canal ≠ 9, ex.
@@ -3680,14 +3755,14 @@ pub fn generate_notes(
         // vers le canal drums natif 9 (le kit sonne).
         out.extend(notes_percus(
             cfg, percus_pat, &sf, percus_mute, percus_ch, percus_vol, seed, host_seed,
-            binaire, sub, beats_per_bar as f64, abs_beats, bc,
+            percus_binaire, sub_percus, beats_per_bar as f64, abs_beats, bc,
         ));
 
         // ── Drums + Accent : coups par temps (pattern du style + accent 2&4).
         out.extend(notes_par_temps(
-            cfg, drums_pat, accent_pat, &sf, slots, abs_beats, beats_per_bar, binaire, short_chord,
+            cfg, drums_pat, accent_pat, &sf, slots, abs_beats, beats_per_bar, drums_binaire, short_chord,
             drums_mute, drums_vol, acc_mute, acc_vol, &harm_voicing, seed,
-            reggae_chop, bc, acc_sur_temps, appui_acc, gap_ok,
+            accent_chop, bc, acc_sur_temps, appui_acc, gap_ok,
             mes_cour, &mut last_appui,
         ));
 
@@ -5972,6 +6047,105 @@ mod tests_courtes {
         // Pas de confusion : « REGGAE COOL » reste le style global.
         assert_eq!(annot_kind("REGGAE COOL"), StyleReggae);
         assert_eq!(annot_kind("Bossa nova"), None);
+    }
+
+    /// PARSEUR RÉSILIENT MUTE / ONLY — synonymes et ordre libre.
+    #[test]
+    fn annot_kind_mute_only_resilient() {
+        use AnnotKind::*;
+        for m in [
+            "DRUMS ONLY", "ONLY DRUMS", "BATTERIE SEULE", "SEULEMENT BATTERIE",
+            "PERCUS ONLY", "ONLY PERCUS", "UNIQUEMENT BATTERIE",
+        ] {
+            assert_eq!(annot_kind(m), DrumsOnly, "{m}");
+        }
+        for m in [
+            "NO DRUMS", "SANS BATTERIE", "SANS BATT", "DRUMS OFF", "MUTE DRUMS",
+            "BATTERIE MUTE", "COUPE BATTERIE", "CUT DRUMS",
+        ] {
+            assert_eq!(annot_kind(m), NoDrums, "{m}");
+        }
+        for m in ["NO BASS", "SANS BASSE", "BASS OFF", "MUTE BASS", "COUPE BASSE"] {
+            assert_eq!(annot_kind(m), NoBass, "{m}");
+        }
+        for m in ["NO SKANK", "SANS SKANK", "SKANK OFF", "MUTE SKANK"] {
+            assert_eq!(annot_kind(m), NoSkank, "{m}");
+        }
+        // Non-régression : les annotations existantes restent reconnues.
+        assert_eq!(annot_kind("FILL"), Fill);
+        assert_eq!(annot_kind("BREAK CYMBAL"), BreakCymbal);
+        assert_eq!(annot_kind("WALKING BASS"), Wb);
+        assert_eq!(annot_kind("NAPPES PAD"), Nappes);
+        assert_eq!(annot_kind("bébé je t'aime"), None);
+    }
+
+    /// VARIANTES T / B DES STYLES LOCAUX — T = ternaire, B (ou rien) =
+    /// binaire par défaut (règle Eric 20/10/2026).
+    #[test]
+    fn style_tags_tb_grooves() {
+        let mut cfg = cfg_test();
+        let mut f = |mark: &str| {
+            cfg.structure = vec![StructEv {
+                beat: 0.0, tag: None, mark: Some(mark.into()), end_beat: Some(8.0), depth: 0,
+            }];
+            cfg.struct_flags(0, 4.0)
+        };
+        let f_t = f("REGGAE T");
+        assert_eq!(f_t.style, Some(StyleKind::Reggae));
+        assert_eq!(f_t.style_ternaire, Some(true));
+        let f_b = f("REGGAE B");
+        assert_eq!(f_b.style_ternaire, Some(false));
+        let f_def = f("SALSA");
+        assert_eq!(f_def.style, Some(StyleKind::Salsa));
+        assert_eq!(f_def.style_ternaire, Some(false), "défaut = binaire");
+        let f_dt = f("JAZZ DRUMS T");
+        assert_eq!(f_dt.style_drums, Some(StyleKind::Jazz));
+        assert_eq!(f_dt.style_drums_ternaire, Some(true));
+        let f_bb = f("REGGAE BASSE B");
+        assert_eq!(f_bb.style_bass, Some(StyleKind::Reggae));
+        assert_eq!(f_bb.style_bass_ternaire, Some(false));
+        let f_jt = f("JAZZ T");
+        assert_eq!(f_jt.style, Some(StyleKind::Jazz));
+        assert_eq!(f_jt.style_ternaire, Some(true));
+    }
+
+    /// <JAZZ> IMPLIQUE LE WALKING BASS (plus besoin de <WB>) ; <JAZZ DRUMS>
+    /// ne le déclenche pas.
+    #[test]
+    fn jazz_style_implique_walking() {
+        let notes_arrays = vec![vec![50, 53, 57, 60]; 4]; // Dm7 × 4
+        let beats = vec![4.0; 4];
+        let mk = |mark: &str| {
+            let mut c = cfg_test();
+            c.pattern = "rock".into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            c.structure = vec![StructEv {
+                beat: 0.0, tag: None, mark: Some(mark.into()), end_beat: Some(16.0), depth: 0,
+            }];
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let count = |out: &[CustomNote], m: usize| {
+            let lo = m as f64 * 4.0;
+            let hi = lo + 4.0;
+            out.iter()
+                .filter(|n| n.channel == CH_BASS && n.start_time >= lo - 1e-9 && n.start_time < hi - 1e-9)
+                .count()
+        };
+        let jazz = mk("JAZZ");
+        for m in 0..4 {
+            assert!(count(&jazz, m) >= 3, "<JAZZ> : walking attendu m{m} — {}", count(&jazz, m));
+        }
+        let jazz_bass = mk("JAZZ BASSE");
+        for m in 0..4 {
+            assert!(count(&jazz_bass, m) >= 3, "<JAZZ BASSE> : walking attendu m{m}");
+        }
+        let jazz_drums = mk("JAZZ DRUMS");
+        for m in 0..4 {
+            assert_eq!(count(&jazz_drums, m), 1, "<JAZZ DRUMS> : pas de walking m{m}");
+        }
     }
 
     /// GÉNÉRATION PAR STYLE LOCAL — `<REGGAE DRUMS>`, `<REGGAE BASSE>` et
