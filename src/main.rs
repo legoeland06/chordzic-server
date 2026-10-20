@@ -910,6 +910,16 @@ async fn main() {
     use std::sync::atomic::{AtomicU16, AtomicU8};
     use std::sync::Mutex;
 
+    // PROFILS DE SECTION dérivés du corpus (couche de base) : installer
+    // AVANT le premier rendu, pour que la génération suive le corpus.
+    let rules_initial = learn::load_rules();
+    let section_profiles = learn::compute_section_profiles(&rules_initial.profile);
+    let nb_styles_sections = section_profiles.len();
+    render::set_section_profiles(section_profiles);
+    println!(
+        "[sections] profils de section dérivés du corpus : {nb_styles_sections} style(s)"
+    );
+
     let state = AppState {
         midi,
         midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -918,7 +928,7 @@ async fn main() {
         last_seed: Arc::new(Mutex::new(None)),
         fluid_child: Arc::new(Mutex::new(None)),
         metro: Arc::new(metro::MetroState::new()),
-        rules: Arc::new(Mutex::new(learn::load_rules())),
+        rules: Arc::new(Mutex::new(rules_initial)),
         live: Arc::new(Live {
             tracks: Mutex::new(vec![
                 LiveTrack::new(0, 51, 60),

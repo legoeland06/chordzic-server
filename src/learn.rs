@@ -900,6 +900,76 @@ pub fn learn_from_dir(dir: &FsPath) -> LearnedProfile {
     }
 }
 
+/// PROFILS DE SECTION dérivés du CORPUS — pattern → type de section
+/// (INTRO, VERSE, CHORUS…) → gains de densité par instrument.
+///
+/// Les gains sont calculés **par rapport à la section Couplet/Verse** du
+/// même style (ou au modèle global du style si elle manque) : 1.0 = densité
+/// de référence, < 1.0 = partie allégée. Ils sont réinstallés au démarrage
+/// et à chaque `/learn`, afin que la couche de base SUIVE le corpus au lieu
+/// de constantes figées.
+pub fn compute_section_profiles(
+    profile: &LearnedProfile,
+) -> BTreeMap<String, BTreeMap<String, crate::render::SectionProfile>> {
+    use crate::render::{section_kind_of, SectionKind, SectionProfile};
+    let rates = |channels: &BTreeMap<String, ChannelModel>, measures: u32| -> [f64; 10] {
+        let den = measures.max(1) as f64;
+        let mut r = [0.0; 10];
+        for (c, m) in channels {
+            if let Ok(ch) = c.parse::<usize>() {
+                if ch < 10 {
+                    r[ch] = m.total_notes as f64 / den;
+                }
+            }
+        }
+        r
+    };
+    let gain = |rate: f64, reference: f64| -> f64 {
+        if reference <= 0.01 { 1.0 } else { (rate / reference).clamp(0.0, 1.0) }
+    };
+    let avg = |a: SectionProfile, b: SectionProfile| SectionProfile {
+        lead: (a.lead + b.lead) / 2.0,
+        accent: (a.accent + b.accent) / 2.0,
+        percus: (a.percus + b.percus) / 2.0,
+        bass_ghost: (a.bass_ghost + b.bass_ghost) / 2.0,
+        drum_orn: (a.drum_orn + b.drum_orn) / 2.0,
+        nappes: (a.nappes + b.nappes) / 2.0,
+    };
+    let mut out: BTreeMap<String, BTreeMap<String, SectionProfile>> = BTreeMap::new();
+    for style in profile.styles.values() {
+        let overall = rates(&style.channels, style.measures);
+        let reference = style
+            .sections
+            .iter()
+            .find(|(n, _)| section_kind_of(n) == SectionKind::Verse)
+            .map(|(_, sec)| rates(&sec.channels, sec.measures))
+            .unwrap_or(overall);
+        let entry = out.entry(style.pattern.clone()).or_default();
+        for (name, sec) in &style.sections {
+            let kind = section_kind_of(name);
+            if kind == SectionKind::Unknown {
+                continue;
+            }
+            let r = rates(&sec.channels, sec.measures);
+            let p = SectionProfile {
+                lead: gain(r[0], reference[0]),
+                accent: gain(r[4], reference[4]),
+                percus: gain(r[1], reference[1]),
+                bass_ghost: gain(r[2], reference[2]),
+                drum_orn: gain(r[9], reference[9]),
+                nappes: gain(r[3], reference[3]),
+            };
+            match entry.get_mut(kind.key()) {
+                Some(e) => *e = avg(*e, p),
+                None => {
+                    entry.insert(kind.key().to_string(), p);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Apprend depuis le dossier corpus par défaut et renvoie le profil.
 pub fn learn() -> LearnedProfile {
     learn_from_dir(&corpus_dir())
@@ -2014,6 +2084,42 @@ mod tests {
         assert_eq!(beats_per_measure("3/4"), 3.0);
         assert_eq!(beats_per_measure("6/8"), 3.0);
         assert_eq!(beats_per_measure("garbage"), 4.0);
+    }
+
+    /// PROFILS DE SECTION dérivés du corpus : les gains sont calculés par
+    /// rapport à la section Couplet/Verse du même style.
+    #[test]
+    fn profils_de_section_derives_du_corpus() {
+        use std::collections::BTreeMap;
+        let ch = |n: u32| ChannelModel { total_notes: n, ..Default::default() };
+        let mut base = BTreeMap::new();
+        for (c, n) in [("0", 40), ("1", 8), ("2", 12), ("3", 0), ("4", 24), ("9", 40)] {
+            base.insert(c.to_string(), ch(n));
+        }
+        let mut intro_ch = BTreeMap::new();
+        for (c, n) in [("0", 20), ("1", 8), ("2", 12), ("3", 0), ("4", 12), ("9", 40)] {
+            intro_ch.insert(c.to_string(), ch(n));
+        }
+        let mut sections = BTreeMap::new();
+        sections.insert("Couplet".to_string(), SectionModel {
+            name: "Couplet".into(), measures: 4, files: 1, channels: base.clone(),
+        });
+        sections.insert("Intro".to_string(), SectionModel {
+            name: "Intro".into(), measures: 4, files: 1, channels: intro_ch,
+        });
+        let style = StyleModel {
+            pattern: "reggae".into(), groove: "binaire".into(),
+            measures: 8, channels: base, sections, ..Default::default()
+        };
+        let mut styles = BTreeMap::new();
+        styles.insert("reggae|binaire".into(), style);
+        let prof = LearnedProfile { styles, ..Default::default() };
+        let t = compute_section_profiles(&prof);
+        let intro = t.get("reggae").and_then(|m| m.get("INTRO")).expect("INTRO");
+        assert!((intro.lead - 0.5).abs() < 1e-9, "lead intro = {}", intro.lead);
+        assert!((intro.accent - 0.5).abs() < 1e-9, "accent intro = {}", intro.accent);
+        let verse = t.get("reggae").and_then(|m| m.get("VERSE")).expect("VERSE");
+        assert!((verse.lead - 1.0).abs() < 1e-9, "verse = référence");
     }
 
     #[test]

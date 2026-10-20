@@ -1027,18 +1027,35 @@ pub enum SectionKind {
     Unknown,
 }
 
+impl SectionKind {
+    /// Clé stable pour les tables de profils issues du corpus.
+    pub fn key(self) -> &'static str {
+        match self {
+            SectionKind::Intro => "INTRO",
+            SectionKind::Verse => "VERSE",
+            SectionKind::Chorus => "CHORUS",
+            SectionKind::Bridge => "BRIDGE",
+            SectionKind::Solo => "SOLO",
+            SectionKind::Final => "FINAL",
+            SectionKind::Transition => "TRANSITION",
+            SectionKind::Interlude => "INTERLUDE",
+            SectionKind::Unknown => "UNKNOWN",
+        }
+    }
+}
+
 /// Profil de DENSITÉ d'une section — calibré sur 45 morceaux JSON enregistrés
 /// (mesures avec sections + `pianoNotes`). Gains ≤ 1 : on ALLÈGE les parties
 /// optionnelles, on n'ajoute pas de notes. La salsa n'est jamais filtrée
 /// (fidélité au relevé).
 #[derive(Debug, Clone, Copy)]
-struct SectionProfile {
-    lead: f64,
-    accent: f64,
-    percus: f64,
-    bass_ghost: f64,
-    drum_orn: f64,
-    nappes: f64,
+pub(crate) struct SectionProfile {
+    pub(crate) lead: f64,
+    pub(crate) accent: f64,
+    pub(crate) percus: f64,
+    pub(crate) bass_ghost: f64,
+    pub(crate) drum_orn: f64,
+    pub(crate) nappes: f64,
 }
 
 fn section_profile(kind: SectionKind) -> SectionProfile {
@@ -1092,7 +1109,7 @@ fn section_profile(kind: SectionKind) -> SectionProfile {
 }
 
 /// Reconnaît le TYPE d'une balise de section (synonymes, casse, accents).
-fn section_kind_of(name: &str) -> SectionKind {
+pub(crate) fn section_kind_of(name: &str) -> SectionKind {
     let t = tokens_of(name);
     let has = |w: &str| t.iter().any(|x| x == w);
     if has("INTRO") || has("INTRODUCTION") || has("INTROD") {
@@ -1116,6 +1133,49 @@ fn section_kind_of(name: &str) -> SectionKind {
     } else {
         SectionKind::Unknown
     }
+}
+
+/// TABLE de profils de section issue du CORPUS (pattern → type → gains).
+/// Remplie au démarrage et à chaque `/learn` ; vide = profils statiques.
+type SectionProfileTable =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, SectionProfile>>;
+
+static SECTION_PROFILES: std::sync::OnceLock<
+    std::sync::RwLock<Option<SectionProfileTable>>,
+> = std::sync::OnceLock::new();
+
+fn section_table() -> &'static std::sync::RwLock<Option<SectionProfileTable>> {
+    SECTION_PROFILES.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Installe les profils calculés depuis le corpus (démarrage / `/learn`).
+pub(crate) fn set_section_profiles(table: SectionProfileTable) {
+    if let Ok(mut g) = section_table().write() {
+        *g = Some(table);
+    }
+}
+
+/// Vide la table (retour aux profils statiques) — tests / reset.
+#[allow(dead_code)]
+pub(crate) fn clear_section_profiles() {
+    if let Ok(mut g) = section_table().write() {
+        *g = None;
+    }
+}
+
+/// Profil EFFECTIF : corpus si disponible pour ce pattern et ce type de
+/// section, sinon profil statique calibré.
+fn section_profile_for(pattern: &str, kind: SectionKind) -> SectionProfile {
+    if let Ok(g) = section_table().read() {
+        if let Some(table) = g.as_ref() {
+            if let Some(by_kind) = table.get(pattern) {
+                if let Some(p) = by_kind.get(kind.key()) {
+                    return *p;
+                }
+            }
+        }
+    }
+    section_profile(kind)
 }
 
 /// Décision déterministe de garder une note optionnelle (gain 0..1).
@@ -1142,7 +1202,7 @@ fn appliquer_sections(out: &mut Vec<CustomNote>, cfg: &RenderCfg, bpb: f64, seed
         let mes = (n.start_time / bpb).floor() as u32;
         let Some(name) = section_name_at(&cfg.structure, mes, bpb) else { return true; };
         let kind = section_kind_of(name);
-        let p = section_profile(kind);
+        let p = section_profile_for(cfg.pattern.as_str(), kind);
         let sf = cfg.struct_flags(mes, bpb);
         let is_percus = n.channel != CH_DRUMS
             && cfg.tracks.iter().any(|t| t.channel == n.channel && t.drums);

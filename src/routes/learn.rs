@@ -41,6 +41,9 @@ fn write_corpus_doc(safe: &str, style: &str, doc: &Value) -> Result<(), String> 
 /// Applique un nouvel apprentissage au profil partagé et renvoie un rapport.
 fn relearn(state: &AppState) -> Value {
     let profile = learn::learn();
+    // La couche de base des SECTIONS suit le corpus : on réinstalle les
+    // profils dérivés à chaque apprentissage.
+    crate::render::set_section_profiles(learn::compute_section_profiles(&profile));
     let mut rules = state.rules.lock().unwrap();
     rules.version = learn::PROFILE_VERSION;
     rules.profile = profile;
