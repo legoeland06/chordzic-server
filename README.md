@@ -27,6 +27,14 @@ En mode **standalone**, le serveur embarque le frontend complet :
 
 ## Fonctionnalités
 
+- **Styles & annotations (21/10/2026)** : générateurs **reggae / jazz / salsa**
+  (variables de style, walking jazz automatique, montuno salsa fidèle au
+  relevé), **styles locaux par balises** (`<REGGAE>`, `<JAZZ>`, `<SALSA>`,
+  variantes `DRUMS`/`BASSE`, suffixe `T`/`B`), **sections** (`<Intro>`,
+  `<Couplet>`, `<Refrain>`… → transitions + profils de densité dérivés du
+  corpus), **mutes/isolations** (`CUT LEAD`, `BASS ONLY`…), réactivations
+  (`LEAD ON`…), **transposition locale** (`** Transpo +4`) et **dynamique
+  globale** (`DOUX`, `FORT`, `CRESC`, `DIM`…).
 - **Lecture MIDI temps réel** multi-pistes : Lead, Bass, Nappes, Drums, Accent
   (6 patterns batterie dont JAZZ et REGGAE fidèles aux grilles de référence
   WalkingBassline.json / R.json — cycles de 8 mesures en triolets, vélocités
@@ -265,6 +273,22 @@ Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
 normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **Balises & annotations avancées (21/10/2026)** — 🏷️ **styles locaux**
+  (`<REGGAE>`, `<JAZZ>`, `<SALSA>`, `DRUMS`/`BASSE`, suffixe `T`/`B`),
+  **sections** avec transitions et profils de densité dérivés du corpus
+  (Intro/Couplet/Refrain/Pont/Final/Changement/Interlude), **mutes par
+  instrument** (`CUT LEAD`, `CUT PERCUS`, `CUT NAPPES`, `CUT ACCENT`,
+  `CUT BASS`, `CUT DRUMS`, `CUT SKANK`), **réactivations** (`LEAD ON`,
+  `BASS ON`, `DRUMS ON`, `PERCUS ON`, `NAPPES ON`, `ACCENT ON`, `SKANK ON`),
+  **isolations** (`BASS ONLY`, `SKANK ONLY`, `LEAD ONLY`, `NAPPES ONLY`,
+  `PERCUS ONLY`, `ACCENT ONLY`) avec création des pistes manquantes côté
+  app, **`DRUMS ONLY` strictement batterie**, **transposition locale**
+  (`** Transpo +4` / `<Transpo +4>`, hors drums) et **dynamique globale**
+  (`PP/P/DOUX`, `MP/MEZZO`, `MF`, `F/FORT`, `FF`, `CRESC`, `DIM`).
+  Parseur combinatoire (ordre libre, synonymes), autocomplétion/validation
+  dans l'éditeur, catalogue `/annotations` enrichi. Tests : 435 serveur,
+  1307 frontend.
 
 - **Télémétrie d'usage LOCALE (07/10/2026)** — 📊 savoir quels **contrôles** de
   l'interface sont réellement utilisés (boutons, curseurs, menus), pour guider

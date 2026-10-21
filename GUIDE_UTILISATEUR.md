@@ -73,8 +73,16 @@ C  G  Am  F
 ```
 
 - **Balises de structure** : `<Titre>`, `<Intro>`, `<Couplet>`, `<Refrain>`,
-  `<Pont>`, `<Lyrics>`. Leur contenu est reconnu automatiquement (et mis en
-  forme dans le PDF).
+  `<Pont>`, `<Final>`, `<Changement>`, `<Interlude>`, `<Lyrics>`. Leur contenu
+  est reconnu automatiquement (et mis en forme dans le PDF) ; elles portent
+  aussi les transitions (fill/crash) et la densité de jeu par type de section.
+- **Annotations** : plages `<TAG>…</TAG>` ou instructions `** TAG` — FILL,
+  BREAK, DRUMS ONLY, NO DRUMS, BUILD, DROP, SHOT, SOLO, VAMP, STAB, RIFF,
+  GIMIC, WB, mutes (`CUT LEAD`, `CUT BASS`…), réactivations (`LEAD ON`…),
+  isolations (`BASS ONLY`, `NAPPES ONLY`…), styles locaux (`<REGGAE>`,
+  `<JAZZ>`, `<SALSA>` ± `DRUMS`/`BASSE`, suffixe `T`/`B`), transposition
+  (`** Transpo +4`) et dynamique (`DOUX`, `MEZZO`, `FORT`, `FF`, `CRESC`,
+  `DIM`…).
 - **Répétition** : `C x2` ou `C x3` = jouer l'accord plusieurs fois.
 - **Commentaires** hors balises : ils n'interfèrent pas avec la lecture.
 - Une ligne avec une balise = texte de section ; une ligne sans balise =
