@@ -116,7 +116,7 @@ pub struct StructEv {
 }
 
 /// Sous-ensemble musical d'un événement de structure pour UNE mesure.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct StructFlags {
     /// Fill de batterie demandé (annotation FILL/ROLL ou fin de section).
     pub fill: bool,
@@ -189,6 +189,12 @@ pub struct StructFlags {
     pub style_bass_ternaire: Option<bool>,
     /// ISOLATION : seul cet instrument joue (`<BASS ONLY>`, `<ONLY SKANK>`…).
     pub only: Option<OnlyKind>,
+    /// TRANSPOSITION LOCALE (`** Transpo +4` / `<Transpo +4>`) — demi-tons,
+    /// appliquée à toutes les pistes MIDI sauf batteries/percussions.
+    pub transpose: Option<i32>,
+    /// GAIN DE DYNAMIQUE global (0,55..1,30) sur la mesure — les balises
+    /// `<DOUX>`, `<FORT>`, `<CRESC>`, `<DIM>`… modulent les vélocités.
+    pub dyn_gain: Option<f64>,
 }
 
 impl StructFlags {
@@ -244,7 +250,7 @@ impl StructFlags {
     /// Les PERCUSSIONS sont-elles muettes ? (`<ONLY PERCUS>` et
     /// `<DRUMS ONLY>` les gardent.)
     pub fn percus_muted(&self) -> bool {
-        self.drums_muted() || self.no_percus
+        self.drums_muted() || self.drums_only || self.no_percus
             || matches!(self.only, Some(
                 OnlyKind::Bass | OnlyKind::Skank | OnlyKind::Lead
                 | OnlyKind::Nappes | OnlyKind::Accent
@@ -950,6 +956,17 @@ pub enum AnnotKind {
     NoPercus,
     NoNappes,
     NoAccent,
+    // ── RÉACTIVATIONS (`<LEAD ON>` annule un `<CUT LEAD>`) ────────────
+    OnLead,
+    OnBass,
+    OnDrums,
+    OnPercus,
+    OnNappes,
+    OnAccent,
+    OnSkank,
+    // ── TRANSPOSITION LOCALE / DYNAMIQUE ──────────────────────────────
+    Transpo,
+    Dynamics,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -1178,6 +1195,36 @@ fn section_profile_for(pattern: &str, kind: SectionKind) -> SectionProfile {
     section_profile(kind)
 }
 
+/// TRANSPOSITION LOCALE (`** Transpo +4`) : décale toutes les pistes MIDI
+/// SAUF batteries/percussions. Appliquée après génération, avant les filtres.
+fn appliquer_transpositions(out: &mut [CustomNote], cfg: &RenderCfg, bpb: f64) {
+    if cfg.structure.is_empty() { return; }
+    for n in out.iter_mut() {
+        let mes = (n.start_time / bpb).floor() as u32;
+        let sf = cfg.struct_flags(mes, bpb);
+        if let Some(t) = sf.transpose {
+            let is_drum = n.channel == CH_DRUMS
+                || cfg.tracks.iter().any(|tr| tr.channel == n.channel && tr.drums);
+            if !is_drum {
+                n.pitch = (n.pitch as i32 + t).clamp(0, 127) as u8;
+            }
+        }
+    }
+}
+
+/// DYNAMIQUE GLOBALE (`<DOUX>`, `<FORT>`, `<CRESC>`…) : module la VÉLOCITÉ
+/// de toutes les pistes de la mesure, y compris batterie/percussions.
+fn appliquer_dynamique(out: &mut [CustomNote], cfg: &RenderCfg, bpb: f64) {
+    if cfg.structure.is_empty() { return; }
+    for n in out.iter_mut() {
+        let mes = (n.start_time / bpb).floor() as u32;
+        let sf = cfg.struct_flags(mes, bpb);
+        if let Some(g) = sf.dyn_gain {
+            n.velocity = ((n.velocity as f64) * g).round().clamp(1.0, 127.0) as u8;
+        }
+    }
+}
+
 /// Décision déterministe de garder une note optionnelle (gain 0..1).
 fn keep_with_gain(seed: u64, mes: u32, ch: u8, start: f64, pitch: u8, gain: f64) -> bool {
     if gain >= 0.999 { return true; }
@@ -1233,6 +1280,62 @@ fn appliquer_sections(out: &mut Vec<CustomNote>, cfg: &RenderCfg, bpb: f64, seed
         };
         keep_with_gain(seed, mes, n.channel, n.start_time, n.pitch, gain)
     });
+}
+
+/// Valeur d'une annotation de TRANSPOSITION : `+4`, `-3`, `4` (demi-tons,
+/// |v| ≤ 36). None si aucun nombre exploitable.
+fn transpose_value(text: &str) -> Option<i32> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '+' || chars[i] == '-' {
+            let sign = if chars[i] == '-' { -1 } else { 1 };
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() { j += 1; }
+            let start = j;
+            while j < chars.len() && chars[j].is_ascii_digit() { j += 1; }
+            if j > start {
+                let digits: String = chars[start..j].iter().collect();
+                if let Ok(v) = digits.parse::<i32>() {
+                    let v = sign * v;
+                    if v.abs() <= 36 { return Some(v); }
+                }
+            }
+        }
+        i += 1;
+    }
+    // Sans signe : un nombre isolé 1..36 (positif).
+    for w in tokens_of(text) {
+        if let Ok(v) = w.parse::<i32>() {
+            if (1..=36).contains(&v) { return Some(v); }
+        }
+    }
+    None
+}
+
+/// Gain de DYNAMIQUE d'une annotation : valeurs fixes (p/pp/mp/f/ff) ou
+/// rampe (CRESC / DIM) interpolée sur la plage encadrante.
+fn dynamics_gain(text: &str, start: f64, end: f64, mes_debut: f64) -> Option<f64> {
+    let t = tokens_of(text);
+    let has = |w: &str| t.iter().any(|x| x == w);
+    if has("PP") { return Some(0.55); }
+    if has("P") || has("PIANO") || has("DOUX") || has("SOFT") { return Some(0.70); }
+    if has("MP") || has("MEZZO") || has("MOYEN") { return Some(0.85); }
+    if has("MF") { return Some(1.0); }
+    if has("FF") || has("FORTISSIMO") || (has("TRES") && has("FORT")) { return Some(1.30); }
+    if has("F") || has("FORT") || has("FORTE") { return Some(1.15); }
+    let ramp = if has("CRESC") {
+        Some((0.70, 1.20))
+    } else if has("DIM") || has("DIMINUENDO") || has("DECRESCENDO") {
+        Some((1.20, 0.70))
+    } else {
+        None
+    };
+    ramp.map(|(a, b)| {
+        let span = (end - start).max(1e-9);
+        let p = ((mes_debut - start) / span).clamp(0.0, 1.0);
+        a + (b - a) * p
+    })
 }
 
 /// Reconnaît les annotations MUSICALES du champ d'édition. Vocabulaire
@@ -1333,6 +1436,17 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
     let lead = any(&["LEAD", "MELODIE", "MELODY", "CHANT"]);
     let nappes = has("NAPPES");
     let accent = any(&["ACCENT", "APPUI"]);
+    // RÉACTIVATIONS (`<LEAD ON>` annule un `<CUT LEAD>`).
+    let on = any(&["ON", "ACTIF", "ACTIVE", "ENABLE"]);
+    if on {
+        if drums { return AnnotKind::OnDrums; }
+        if percus { return AnnotKind::OnPercus; }
+        if bass { return AnnotKind::OnBass; }
+        if skank { return AnnotKind::OnSkank; }
+        if lead { return AnnotKind::OnLead; }
+        if nappes { return AnnotKind::OnNappes; }
+        if accent { return AnnotKind::OnAccent; }
+    }
     if only {
         if drums { return AnnotKind::DrumsOnly; }
         if percus { return AnnotKind::OnlyPercus; }
@@ -1364,7 +1478,19 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         return AnnotKind::NoAccent;
     }
 
-    // ── 3) Autres annotations (les plus spécifiques d'abord) ────────────
+    // ── 3) TRANSPOSITION / DYNAMIQUE ───────────────────────────────────
+    if any(&["TRANSPO", "TRANSPOSE"]) {
+        return AnnotKind::Transpo;
+    }
+    if any(&[
+        "PP", "P", "DOUX", "SOFT", "MP", "MEZZO", "MOYEN", "MF",
+        "FF", "FORTISSIMO", "F", "FORT", "FORTE", "CRESC", "DIM",
+        "DIMINUENDO", "DECRESCENDO", "DYNAMIQUE", "DYNAMICS",
+    ]) {
+        return AnnotKind::Dynamics;
+    }
+
+    // ── 4) Autres annotations (les plus spécifiques d'abord) ────────────
     if any(&["BREAK2"]) || (has("BREAK") && has("CYMBAL")) || has("PECHE") {
         AnnotKind::BreakCymbal
     } else if has("BREAK") {
@@ -1440,6 +1566,15 @@ impl AnnotKind {
             AnnotKind::NoPercus => "NO_PERCUS",
             AnnotKind::NoNappes => "NO_NAPPES",
             AnnotKind::NoAccent => "NO_ACCENT",
+            AnnotKind::OnLead => "ON_LEAD",
+            AnnotKind::OnBass => "ON_BASS",
+            AnnotKind::OnDrums => "ON_DRUMS",
+            AnnotKind::OnPercus => "ON_PERCUS",
+            AnnotKind::OnNappes => "ON_NAPPES",
+            AnnotKind::OnAccent => "ON_ACCENT",
+            AnnotKind::OnSkank => "ON_SKANK",
+            AnnotKind::Transpo => "TRANSPO",
+            AnnotKind::Dynamics => "DYNAMIQUE",
             AnnotKind::Nappes => "NAPPES",
         }
     }
@@ -1538,7 +1673,7 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             label: "DRUMS ONLY",
             category: "Coupures",
             words: &["DRUMS ONLY", "BATTERIE SEULE"],
-            effect: "Seuls la batterie et les perçus jouent : l'harmonie, la basse, le lead et les nappes se taisent.",
+            effect: "Seule la BATTERIE joue : l'harmonie, la basse, le lead, les nappes et les percussions se taisent.",
             example: "<DRUMS ONLY>4:Cm 4:Ab</DRUMS ONLY>",
         },
         AnnotInfo {
@@ -1805,13 +1940,93 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             effect: "Seul l'ACCENT (appuis 2 & 4) joue sur la plage.",
             example: "<ACCENT ONLY>4:Cm 4:F</ACCENT ONLY>",
         },
+        // ── RÉACTIVATIONS (`<LEAD ON>` annule un `<CUT LEAD>`) ─────────
+        AnnotInfo {
+            kind: "ON_LEAD",
+            label: "LEAD ON",
+            category: "Jeu & rôles",
+            words: &["LEAD ON", "ON LEAD", "ACTIVE LEAD", "MELODIE ON"],
+            effect: "RÉACTIVE le LEAD sur la plage (annule un CUT LEAD / NO LEAD posé à l'extérieur).",
+            example: "<CUT LEAD>4:Cm <LEAD ON>4:F</LEAD ON> 4:G</CUT LEAD>",
+        },
+        AnnotInfo {
+            kind: "ON_BASS",
+            label: "BASS ON",
+            category: "Jeu & rôles",
+            words: &["BASS ON", "BASSE ON", "ON BASS"],
+            effect: "RÉACTIVE la BASSE (annule CUT BASS / NO BASS).",
+            example: "<CUT BASS>4:Cm <BASS ON>4:F</BASS ON> 4:G</CUT BASS>",
+        },
+        AnnotInfo {
+            kind: "ON_DRUMS",
+            label: "DRUMS ON",
+            category: "Jeu & rôles",
+            words: &["DRUMS ON", "ON DRUMS", "BATTERIE ON"],
+            effect: "RÉACTIVE la BATTERIE (annule NO DRUMS / CUT DRUMS / DRUMS ONLY).",
+            example: "<NO DRUMS>4:Cm <DRUMS ON>4:F</DRUMS ON> 4:G</NO DRUMS>",
+        },
+        AnnotInfo {
+            kind: "ON_PERCUS",
+            label: "PERCUS ON",
+            category: "Jeu & rôles",
+            words: &["PERCUS ON", "ON PERCUS"],
+            effect: "RÉACTIVE les PERCUSSIONS (annule CUT PERCUS / DRUMS ONLY).",
+            example: "<DRUMS ONLY>4:Cm <PERCUS ON>4:F</PERCUS ON> 4:G</DRUMS ONLY>",
+        },
+        AnnotInfo {
+            kind: "ON_NAPPES",
+            label: "NAPPES ON",
+            category: "Jeu & rôles",
+            words: &["NAPPES ON", "ON NAPPES"],
+            effect: "RÉACTIVE les NAPPES (annule CUT NAPPES).",
+            example: "<CUT NAPPES>4:Cm <NAPPES ON>4:F</NAPPES ON> 4:G</CUT NAPPES>",
+        },
+        AnnotInfo {
+            kind: "ON_ACCENT",
+            label: "ACCENT ON",
+            category: "Jeu & rôles",
+            words: &["ACCENT ON", "ON ACCENT"],
+            effect: "RÉACTIVE l'ACCENT (annule CUT ACCENT).",
+            example: "<CUT ACCENT>4:Cm <ACCENT ON>4:F</ACCENT ON> 4:G</CUT ACCENT>",
+        },
+        AnnotInfo {
+            kind: "ON_SKANK",
+            label: "SKANK ON",
+            category: "Jeu & rôles",
+            words: &["SKANK ON", "ON SKANK"],
+            effect: "RÉACTIVE la pompe/skank du lead (annule CUT SKANK / NO SKANK).",
+            example: "<NO SKANK>4:Cm <SKANK ON>4:F</SKANK ON> 4:G</NO SKANK>",
+        },
+        // ── TRANSPOSITION / DYNAMIQUE ─────────────────────────────────
+        AnnotInfo {
+            kind: "TRANSPO",
+            label: "TRANSPO",
+            category: "Transposition",
+            words: &["TRANSPO", "TRANSPOSE"],
+            effect: "TRANSPOSE localement toutes les pistes MIDI (hors batteries/percussions) : `** Transpo +4`, `<Transpo -3>`, `<TRANSPO 7>`.",
+            example: "** Transpo +4   ou   <Transpo +4>4:Cm 4:F</Transpo +4>",
+        },
+        AnnotInfo {
+            kind: "DYNAMIQUE",
+            label: "DYNAMIQUE",
+            category: "Dynamique",
+            words: &["PP", "P", "DOUX", "SOFT", "MP", "MEZZO", "MOYEN", "MF", "FF", "FORTISSIMO", "F", "FORT", "FORTE", "CRESC", "DIM", "DIMINUENDO", "DECRESCENDO"],
+            effect: "Dynamique GLOBALE de la plage : PP/P (doux), MP/MEZZO, MF, F/FORTE, FF/FORTISSIMO ; CRESC = montée progressive, DIM/DIMINUENDO = descente. Modifie les vélocités de TOUTES les pistes (y compris batterie).",
+            example: "<DOUX>4:Cm 4:F</DOUX>  ou  <CRESC>4:Cm 4:F 4:G</CRESC>",
+        },
     ]
 }
 
 /// Applique une annotation aux flags de la mesure — en ÉCRASANT les flags
 /// CONCURRENTS de la même catégorie (coupure / rôle). Utilisé dans l'ordre
 /// externe → interne : la balise la plus interne gagne.
-fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind, ternaire: bool) {
+fn apply_struct_kind(
+    f: &mut StructFlags,
+    kind: AnnotKind,
+    ternaire: bool,
+    transpo: Option<i32>,
+    dyn_gain: Option<f64>,
+) {
     // Réinitialise les flags de coupure (une seule réduction à la fois).
     let clear_cut = |f: &mut StructFlags| {
         f.brk = false; f.break_cymbal = false; f.drums_only = false;
@@ -1844,6 +2059,17 @@ fn apply_struct_kind(f: &mut StructFlags, kind: AnnotKind, ternaire: bool) {
         AnnotKind::NoPercus => f.no_percus = true,
         AnnotKind::NoNappes => f.no_nappes = true,
         AnnotKind::NoAccent => f.no_accent = true,
+        // RÉACTIVATIONS : un tag interne annule le mute externe.
+        AnnotKind::OnLead => f.no_lead = false,
+        AnnotKind::OnBass => f.no_bass = false,
+        AnnotKind::OnDrums => { f.no_drums = false; f.drums_only = false; }
+        AnnotKind::OnPercus => { f.no_percus = false; f.drums_only = false; }
+        AnnotKind::OnNappes => f.no_nappes = false,
+        AnnotKind::OnAccent => f.no_accent = false,
+        AnnotKind::OnSkank => f.no_skank = false,
+        // TRANSPOSITION / DYNAMIQUE locales.
+        AnnotKind::Transpo => f.transpose = transpo,
+        AnnotKind::Dynamics => f.dyn_gain = dyn_gain,
         AnnotKind::Nappes => f.nappes = true,
         // STYLES LOCAUX — le tag le plus INTERNE gagne (application
         // du plus externe au plus interne dans struct_flags).
@@ -1889,8 +2115,9 @@ impl RenderCfg {
         let debut = mes_i as f64 * beats_per_bar;
         let fin = debut + beats_per_bar;
         let mut f = StructFlags::default();
-        // Directives applicables à cette mesure : (profondeur, position, kind, ternaire).
-        let mut dirs: Vec<(u32, f64, AnnotKind, bool)> = Vec::new();
+        // Directives applicables : (profondeur, position, kind, ternaire,
+        // transpo, gain de dynamique).
+        let mut dirs: Vec<(u32, f64, AnnotKind, bool, Option<i32>, Option<f64>)> = Vec::new();
         for ev in &self.structure {
             let b = (ev.beat / beats_per_bar).floor() as i64;
             if ev.tag.is_some() {
@@ -1913,13 +2140,31 @@ impl RenderCfg {
                 None => b == mes_i,
             };
             if couvre {
-                dirs.push((ev.depth, ev.beat, kind, style_ternaire_from(mark)));
+                let transpo = if kind == AnnotKind::Transpo {
+                    transpose_value(mark)
+                } else {
+                    None
+                };
+                let dyn_gain = if kind == AnnotKind::Dynamics {
+                    let d_end = ev.end_beat.unwrap_or(ev.beat + beats_per_bar);
+                    dynamics_gain(mark, ev.beat, d_end, debut)
+                } else {
+                    None
+                };
+                dirs.push((
+                    ev.depth,
+                    ev.beat,
+                    kind,
+                    style_ternaire_from(mark),
+                    transpo,
+                    dyn_gain,
+                ));
             }
         }
         // Applique de la plus EXTERNE (depth faible) à la plus INTERNE.
         dirs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
-        for (_, _, kind, ternaire) in dirs {
-            apply_struct_kind(&mut f, kind, ternaire);
+        for (_, _, kind, ternaire, transpo, dyn_gain) in dirs {
+            apply_struct_kind(&mut f, kind, ternaire, transpo, dyn_gain);
         }
         if f.section_end { f.fill = true; }
         f
@@ -4215,6 +4460,9 @@ pub fn generate_notes(
     // ── PROFILS DE SECTION (Intro/Couplet/Refrain…) — allègement des
     // parties optionnelles avant les filtres de break.
     appliquer_sections(&mut out, cfg, beats_per_bar as f64, seed_orig);
+    // Transposition locale puis dynamique globale, avant les filtres de break.
+    appliquer_transpositions(&mut out, cfg, beats_per_bar as f64);
+    appliquer_dynamique(&mut out, cfg, beats_per_bar as f64);
 
     // ── BREAKs de structure — FILTRE FINAL (voir `filtrer_breaks`).
     filtrer_breaks(&mut out, cfg, beats_per_bar);
@@ -6600,6 +6848,127 @@ mod tests_courtes {
         assert_eq!(canaux("NAPPES ONLY"), [CH_STR].into_iter().collect(), "NAPPES ONLY");
         assert_eq!(canaux("PERCUS ONLY"), [1u8].into_iter().collect(), "PERCUS ONLY");
         assert_eq!(canaux("ACCENT ONLY"), [CH_ACC].into_iter().collect(), "ACCENT ONLY");
+    }
+
+    /// DRUMS ONLY strictement batterie : les percussions sont muettes.
+    #[test]
+    fn drums_only_strictement_batterie() {
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 2];
+        let beats = vec![4.0; 2];
+        let mut cfg = cfg_test();
+        cfg.pattern = "reggae".into();
+        cfg.walking = false;
+        cfg.seed = Some(4242);
+        cfg.reggae.fill_rate = 0;
+        cfg.reggae.breath_rate = 0;
+        cfg.tracks.push(TrackCfg {
+            channel: 1, program: 0, volume: 80, mute: false, drums: true,
+            bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default(),
+        });
+        cfg.structure = vec![StructEv {
+            beat: 0.0, tag: None, mark: Some("DRUMS ONLY".into()),
+            end_beat: Some(8.0), depth: 0,
+        }];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        assert!(out.iter().any(|n| n.channel == CH_DRUMS), "batterie présente");
+        assert!(!out.iter().any(|n| n.channel == 1), "percus muettes (strict)");
+        assert!(!out.iter().any(|n| [CH_LEAD, CH_BASS, CH_STR, CH_ACC].contains(&n.channel)),
+            "mélodique muet");
+    }
+
+    /// `<LEAD ON>` annule un `<CUT LEAD>` externe (tag interne).
+    #[test]
+    fn on_tags_annulent_les_mutes() {
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 4];
+        let beats = vec![4.0; 4];
+        let mut cfg = cfg_test();
+        cfg.pattern = "rock".into();
+        cfg.walking = false;
+        cfg.seed = Some(4242);
+        cfg.structure = vec![
+            StructEv { beat: 0.0, tag: None, mark: Some("CUT LEAD".into()), end_beat: Some(16.0), depth: 0 },
+            StructEv { beat: 4.0, tag: None, mark: Some("LEAD ON".into()), end_beat: Some(8.0), depth: 1 },
+        ];
+        let out = generate_notes(&notes_arrays, &beats, &cfg);
+        let lead = |m: usize| out.iter().filter(|n| n.channel == CH_LEAD
+            && n.start_time >= m as f64 * 4.0 && n.start_time < (m as f64 + 1.0) * 4.0).count();
+        assert_eq!(lead(0), 0, "m0 : CUT LEAD");
+        assert!(lead(1) >= 2, "m1 : LEAD ON réactive — {}", lead(1));
+        assert_eq!(lead(2), 0, "m2 : CUT LEAD reprend");
+        assert_eq!(lead(3), 0, "m3 : CUT LEAD reprend");
+    }
+
+    /// Transposition locale `** Transpo +4` : mélodique +4, drums inchangés.
+    #[test]
+    fn transpo_locale_hors_drums() {
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 2];
+        let beats = vec![4.0; 2];
+        let mk = |structure: Vec<StructEv>| {
+            let mut c = cfg_test();
+            c.pattern = "rock".into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.structure = structure;
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let base = mk(vec![]);
+        let transpo = mk(vec![StructEv {
+            beat: 0.0, tag: None, mark: Some("TRANSPO +4".into()),
+            end_beat: Some(8.0), depth: 0,
+        }]);
+        let pitches = |out: &[CustomNote], ch: u8| -> Vec<u8> {
+            let mut v: Vec<u8> = out.iter().filter(|n| n.channel == ch).map(|n| n.pitch).collect();
+            v.sort_unstable(); v
+        };
+        for ch in [CH_LEAD, CH_BASS, CH_STR, CH_ACC] {
+            let b = pitches(&base, ch);
+            let t = pitches(&transpo, ch);
+            let attendu: Vec<u8> = b.iter().map(|&p| (p as i32 + 4).clamp(0, 127) as u8).collect();
+            assert_eq!(t, attendu, "canal {ch} transposé de +4");
+        }
+        let drums_base: Vec<(u64, u8)> = base.iter().filter(|n| n.channel == CH_DRUMS)
+            .map(|n| (n.start_time.to_bits(), n.pitch)).collect();
+        let drums_t: Vec<(u64, u8)> = transpo.iter().filter(|n| n.channel == CH_DRUMS)
+            .map(|n| (n.start_time.to_bits(), n.pitch)).collect();
+        assert_eq!(drums_base, drums_t, "batterie NON transposée");
+    }
+
+    /// Dynamique globale : DOUX baisse les vélocités, FORT les monte,
+    /// CRESC les fait monter au fil de la plage.
+    #[test]
+    fn dynamique_globale_des_notes() {
+        let notes_arrays = vec![vec![36, 48, 52, 55]; 4];
+        let beats = vec![4.0; 4];
+        let mk = |mark: Option<&str>| {
+            let mut c = cfg_test();
+            c.pattern = "reggae".into();
+            c.walking = false;
+            c.seed = Some(4242);
+            c.reggae.fill_rate = 0;
+            c.reggae.breath_rate = 0;
+            if let Some(m) = mark {
+                c.structure = vec![StructEv {
+                    beat: 0.0, tag: None, mark: Some(m.into()),
+                    end_beat: Some(16.0), depth: 0,
+                }];
+            }
+            generate_notes(&notes_arrays, &beats, &c)
+        };
+        let avg = |out: &[CustomNote]| -> f64 {
+            let v: Vec<f64> = out.iter().map(|n| n.velocity as f64).collect();
+            v.iter().sum::<f64>() / v.len().max(1) as f64
+        };
+        let base = mk(None);
+        let doux = mk(Some("DOUX"));
+        let fort = mk(Some("FORT"));
+        assert!(avg(&doux) < avg(&base), "DOUX : {} < {}", avg(&doux), avg(&base));
+        assert!(avg(&fort) > avg(&base), "FORT : {} > {}", avg(&fort), avg(&base));
+        let cresc = mk(Some("CRESC"));
+        let m0: Vec<&CustomNote> = cresc.iter().filter(|n| n.start_time < 4.0).collect();
+        let m3: Vec<&CustomNote> = cresc.iter().filter(|n| n.start_time >= 12.0 && n.start_time < 16.0).collect();
+        let a0 = m0.iter().map(|n| n.velocity as f64).sum::<f64>() / m0.len().max(1) as f64;
+        let a3 = m3.iter().map(|n| n.velocity as f64).sum::<f64>() / m3.len().max(1) as f64;
+        assert!(a3 > a0, "CRESC : m3 {} > m0 {}", a3, a0);
     }
 
     /// SECTIONS — reconnaissance des types et profils de densité.
