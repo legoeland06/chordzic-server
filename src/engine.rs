@@ -395,9 +395,9 @@ pub fn render_vst3_offline(
 
     let out_channels = plugin.output_channel_count().max(1);
     let total_frames = (duration_sec * sample_rate).round() as usize;
+    let spb = sample_rate * 60.0 / tempo.max(1) as f64; // samples per beat (VST3)
 
     // Événements datés en frames absolus (beat → frame), triés.
-    let spb = sample_rate * 60.0 / tempo.max(1) as f64; // samples per beat
     let mut events_by_frame: Vec<(u64, MidiEvent)> = Vec::new();
     for n in notes {
         if n.duration <= 0.0 {

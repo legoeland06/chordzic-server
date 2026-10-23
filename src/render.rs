@@ -276,6 +276,9 @@ pub struct RenderCfg {
     /// reggae skank, jazz rapide). Changé par le toggle du frontend ;
     /// déclenche une régénération complète comme un changement de tempo.
     pub groove: String,
+    /// CARTE DES TEMPI : `(beat, bpm)` triée par beat (vide = tempo unique).
+    /// La DERNIÈRE entrée de beat ≤ position donne le tempo en vigueur.
+    pub tempo_map: Vec<(f64, u32)>,
     /// Seed des choix musicaux (walking bass, comping piano, ghost notes).
     /// `None` = seed ALEATOIRE à chaque rendu (variété d'une écoute à
     /// l'autre) ; `Some(n)` = rendu déterministe reproductible.
@@ -802,6 +805,7 @@ impl Default for RenderCfg {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: None,
             structure: Vec::new(),
+            tempo_map: Vec::new(),
             reggae: crate::reggae::ReggaeVars::default(),
             salsa: crate::salsa::SalsaVars::default(),
             jazz: crate::jazz::JazzVars::default(),
@@ -839,6 +843,7 @@ impl RenderCfgBuilder {
     pub fn tempo(mut self, v: u32) -> Self { self.cfg.tempo = v; self }
     pub fn pattern(mut self, v: impl Into<String>) -> Self { self.cfg.pattern = v.into(); self }
     pub fn groove(mut self, v: impl Into<String>) -> Self { self.cfg.groove = v.into(); self }
+    pub fn tempo_map(mut self, v: Vec<(f64, u32)>) -> Self { self.cfg.tempo_map = v; self }
     pub fn walking(mut self, v: bool) -> Self { self.cfg.walking = v; self }
     pub fn sig(mut self, v: impl Into<String>) -> Self { self.cfg.sig = v.into(); self }
     pub fn lead_inst(mut self, v: u16) -> Self { self.cfg.lead_inst = v; self }
@@ -855,6 +860,24 @@ impl RenderCfgBuilder {
     pub fn use432(mut self, v: bool) -> Self { self.cfg.use432 = v; self }
     /// Termine la construction.
     pub fn build(self) -> RenderCfg { self.cfg }
+}
+
+/// Convertit un temps (beats) en SECONDES en tenant compte de la carte de
+/// tempi : intégration par morceaux, la dernière entrée de beat ≤ position
+/// donnant le tempo en vigueur. `tempo` sert de valeur avant la première
+/// entrée (et si la carte est vide).
+pub fn beat_to_sec(beat: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
+    let mut sec = 0.0;
+    let mut b0 = 0.0;
+    let mut bpm = tempo.max(1) as f64;
+    for (b, v) in map {
+        if *b <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+        if *b >= beat { break; }
+        sec += (b - b0) * 60.0 / bpm;
+        b0 = *b;
+        bpm = (*v).max(1) as f64;
+    }
+    sec + (beat - b0).max(0.0) * 60.0 / bpm
 }
 
 impl RenderCfg {
@@ -2215,6 +2238,14 @@ pub fn generate_smf_fmt0(
         ((tempo_us >> 16) & 0xFF) as u8,
         ((tempo_us >> 8)  & 0xFF) as u8,
         (tempo_us & 0xFF) as u8]);
+    // ── Meta events TEMPO supplémentaires (<TEMPO n> multiples du texte) ──
+    for (tb, tv) in cfg.tempo_map.iter() {
+        if *tb <= 0.0 { continue; }
+        let us = (60_000_000u64 / (*tv).max(1) as u64) as u32;
+        let tick = (*tb * TICKS_PER_BEAT as f64).round().max(0.0) as u32;
+        e(&mut evs, tick, &[0xFF, 0x51, 0x03,
+            ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]);
+    }
 
     // ── Program Changes initiaux ─────────────────────────────────
     // Chaque piste reçoit son instrument GM au tick 0. Les pistes
@@ -5199,6 +5230,7 @@ mod tests {
     #[test]
     fn render_tracks_synthetise_la_piste_drums_manquante() {
         let cfg = RenderCfg {
+            tempo_map: Vec::new(),
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
@@ -5221,6 +5253,7 @@ mod tests {
             "pas de synthèse sans notes canal 9");
         // Piste native canal 9 présente → rien d'ajouté
         let cfg2 = RenderCfg {
+            tempo_map: Vec::new(),
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
@@ -5540,6 +5573,7 @@ mod tests {
     #[test]
     fn percus_piste_automatique_sur_canal_drums_non_9() {
         let cfg = RenderCfg {
+            tempo_map: Vec::new(),
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
@@ -5667,6 +5701,7 @@ mod tests {
         // RenderCfg construit à la main (cfg_test vit dans tests_courtes) :
         // pattern reggae + une piste drums sur un canal arbitraire (5).
         let mut cfg = RenderCfg {
+            tempo_map: Vec::new(),
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
@@ -8368,6 +8403,7 @@ mod tests_triolets {
 
     fn cfg_tt() -> RenderCfg {
         RenderCfg {
+            tempo_map: Vec::new(),
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),

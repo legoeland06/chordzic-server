@@ -403,7 +403,31 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
         beats.push(e.beats);
     }
 
-    let rcfg = render_cfg_from_req(b);
+    let mut rcfg = render_cfg_from_req(b);
+
+    // ── QUANTIFICATION DES TEMPI ────────────────────────────────────────
+    // Un tempo ne change qu'ENTRE les mesures : chaque événement `<TEMPO n>`
+    // est ramené au DÉBUT DE L'ACCORD qui le contient (donc quasi toujours un
+    // début de mesure, la grille étant écrite en mesures). Si plusieurs
+    // balises tombent sur le même accord, la DERNIÈRE gagne (règle musiciens).
+    if !rcfg.tempo_map.is_empty() && !beats.is_empty() {
+        let mut starts: Vec<f64> = Vec::with_capacity(beats.len());
+        let mut acc = 0.0;
+        for b in &beats {
+            starts.push(acc);
+            acc += b;
+        }
+        let mut snapped: Vec<(f64, u32)> = Vec::with_capacity(rcfg.tempo_map.len());
+        for (bt, v) in rcfg.tempo_map.iter() {
+            let s = starts.iter().rev().copied()
+                .find(|s| *s <= *bt + 1e-9).unwrap_or(0.0);
+            if let Some(last) = snapped.last_mut() {
+                if (last.0 - s).abs() < 1e-9 { last.1 = *v; continue; }
+            }
+            snapped.push((s, *v));
+        }
+        rcfg.tempo_map = snapped;
+    }
 
     (notes_arrays, beats, rcfg)
 }
@@ -442,6 +466,12 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
         ]
     };
 
+    // CARTE DES TEMPI : triée par beat (la dernière en vigueur s'applique).
+    let mut tempo_map: Vec<(f64, u32)> = b.tempo_map.iter()
+        .map(|e| (e.beat.max(0.0), e.bpm.max(1)))
+        .collect();
+    tempo_map.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+
     let structure: Vec<render::StructEv> = b.structure.iter().map(|e| render::StructEv {
         beat: e.beat,
         tag: e.tag.clone(),
@@ -466,6 +496,7 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
 
     render::RenderCfg::builder()
         .tempo(b.tempo)
+        .tempo_map(tempo_map)
         .pattern(b.pattern.clone())
         .groove(b.groove.clone())
         .walking(b.walking.unwrap_or(false))
@@ -1237,6 +1268,7 @@ mod tests {
             "tempo": 133, "pattern": "reggae", "groove": "binaire", "walking": true,
             "sig": "7/8", "inst_val": 42, "seed": 7,
             "structure": [{ "beat": 1.5, "tag": "<Couplet>", "end_beat": 3.5, "depth": 1 }],
+            "tempo_map": [{ "beat": 0.0, "bpm": 140 }, { "beat": 8.0, "bpm": 160 }],
             "reggae": { "fill_rate": 99 },
             "salsa": { "fill_rate": 98 },
             "jazz": { "fill_rate": 97 },
@@ -1264,6 +1296,28 @@ mod tests {
             oublies.is_empty(),
             "champ(s) de RenderCfg NON alimentés par render_cfg_from_req : {oublies:?}"
         );
+    }
+
+    /// Les changements de tempo sont QUANTIFIÉS au début de l'accord qui les
+    /// contient (donc d'une mesure) — la dernière balise du même accord gagne.
+    #[test]
+    fn tempo_map_quantifie_au_debut_d_accord() {
+        let b: PlayReq = serde_json::from_value(serde_json::json!({
+            "seq": [
+                { "notes": ["C4", "E4", "G4"], "beats": 4.0 },
+                { "notes": ["F4", "A4", "C5"], "beats": 4.0 },
+                { "notes": ["G4", "B4", "D5"], "beats": 4.0 }
+            ],
+            "tempo": 120,
+            "tempo_map": [
+                { "beat": 0.0, "bpm": 140 },
+                { "beat": 6.0, "bpm": 160 },
+                { "beat": 6.5, "bpm": 170 }
+            ]
+        }))
+        .expect("PlayReq de test");
+        let (_n, _b, cfg) = render_inputs(&b);
+        assert_eq!(cfg.tempo_map, vec![(0.0, 140), (4.0, 170)]);
     }
 
     /// TRANSPOSITION GLOBALE (12/10/2026) : `render_cfg_from_req` reporte le

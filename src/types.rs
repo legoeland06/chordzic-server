@@ -27,6 +27,13 @@ pub(crate) struct StructEvReq {
     pub(crate) depth: u32,
 }
 
+/// Événement de TEMPO (`<TEMPO n>` du texte) — position en temps.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct TempoEvReq {
+    pub(crate) beat: f64,
+    pub(crate) bpm: u32,
+}
+
 /// Note personnalisée issue du PianoRoll frontend.
 /// Utilisée pour remplacer les notes automatiques lors du rendu WAV.
 #[derive(Clone, Debug, Deserialize)]
@@ -119,6 +126,10 @@ pub(crate) struct PlayReq {
     /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
     #[serde(default)]
     pub(crate) filename: Option<String>,
+    /// CARTE DES TEMPI (`<TEMPO n>` multiples) : la DERNIÈRE balise en vigueur
+    /// à une position s'applique. Vide = tempo unique du champ `tempo`.
+    #[serde(default)]
+    pub(crate) tempo_map: Vec<TempoEvReq>,
     /// TONALITÉ détectée par l'ASSISTANT D'HARMONIE (frontend) — `{ tonic:
     /// 0-11, minor: bool }`. Le générateur s'en sert pour les figures
     /// diatoniques (motif de RIFF, approche de BREAK). Eric 15/09/2026.
