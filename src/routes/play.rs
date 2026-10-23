@@ -21,8 +21,8 @@ use crate::types::{nd, nv, MetroRecReq, PlayReq, Rsp};
 use crate::util;
 use crate::{midi_send, monitor_send};
 use crate::{
-    apply_session_seed, build_all_notes, next_click_state, note_loop_window, note_off_clamped,
-    rec_activation_ms, render_inputs, select_notes, sig_code, start_sec_from_beats, tempo_us_of,
+    apply_session_seed, build_all_notes, next_click_state, note_off_clamped,
+    render_inputs, select_notes, sig_code, start_sec_from_beats, tempo_us_of, note_loop_window_ms,
 };
 
 /// POST /play — Lance la lecture live.
@@ -137,6 +137,7 @@ pub(crate) async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
                 b.click_in_render || b.click_separate, // clic serveur seulement si demandé (comportement play_seq)
                 s.metro.clone(),
                 b.metro_rec.clone(),
+                rcfg.tempo_map.clone(),
             );
         } else if let Some(ref n) = b.notes {
             let v = n.clone();
@@ -423,6 +424,7 @@ pub(crate) async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<Pla
                 b.metro_rec.is_none(),
                 s.metro.clone(),
                 b.metro_rec.clone(),
+                rcfg.tempo_map.clone(),
             );
             drop(guard);
             let dur = all_notes.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max)
@@ -743,6 +745,7 @@ pub(crate) fn midi_play_custom(
     click_enabled: bool,
     metro: Arc<metro::MetroState>,
     metro_rec: Option<MetroRecReq>,
+    tempo_map: Vec<(f64, u32)>,
 ) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -822,7 +825,10 @@ pub(crate) fn midi_play_custom(
         // clic absents (surtout au repeat : les lectures non stoppées
         // s'accumulaient). Horloge UNIQUE (start.elapsed()) → clic et notes
         // parfaitement synchrones, même en boucle et après un scrub.
-        let tempo_ms = tempo_us_of(tempo) / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même tempo que le SMF du rendu
+        // CARTE DES TEMPI : conversion beat → ms par morceaux. Carte vide ⇒
+        // b*tempo_ms, soit EXACTEMENT l'ancien comportement.
+        let b2ms = |b: f64| crate::render::beat_to_sec(b, tempo, &tempo_map) * 1000.0;
+        let elapsed_ms = |base: f64, beat_in_cycle: f64| b2ms(base + beat_in_cycle) - b2ms(base);
         // ── MÉTRONOME EXTERNE (décompte + clic de REC) ──
         // Le script démarre en ~150-300 ms (python + PyAudio) : on insère un
         // PRÉ-ROLL pour que son premier clic tombe sur le zéro de la grille,
@@ -838,16 +844,16 @@ pub(crate) fn midi_play_custom(
         // démarrent ENSEMBLE — même instant, même horloge. Le backing joue
         // depuis SON début (référentiel inchangé), simplement décalé de
         // rec_delay_ms en temps réel.
-        let rec_delay_ms = rec_after_beats.unwrap_or(0.0) * tempo_ms;
+        let rec_delay_ms = b2ms(rec_after_beats.unwrap_or(0.0));
         // Intervalle de boucle (locators [L, R[ en beats) : le repeat boucle
         // [L, R[ au lieu du morceau complet. Sans intervalle valide :
         // boucle complète (loop_start = 0, loop_end = total_beats).
         let loop_end = if loop_end > loop_start + 0.01 { loop_end } else { total_beats };
-        let loop_len_ms = (loop_end - loop_start).max(0.0) * tempo_ms; // durée d'un cycle
+        let loop_len_ms = (b2ms(loop_end) - b2ms(loop_start)).max(0.0); // durée d'un cycle
         // Durée de la passe 0 (depuis start_at) : après un scrub, la 1re
         // passe est plus courte que l'intervalle ; les cycles suivants
         // durent loop_len_ms — même référentiel que le WAV.
-        let pass0_len_ms = ((loop_end - start_at).max(0.0)) * tempo_ms;
+        let pass0_len_ms = (b2ms(loop_end) - b2ms(start_at)).max(0.0);
         // En BOUCLE, TOUTES les notes de l'intervalle sont gardées (les
         // passes suivantes repartent de L) ; sans boucle, on ignore celles
         // avant start_at. Les notes après le locator droit ne sont jamais
@@ -877,7 +883,7 @@ pub(crate) fn midi_play_custom(
             if is_drum && n.channel != 9 { 9 } else { n.channel }
         }).collect();
         let note_dur: Vec<u64> = sorted.iter()
-            .map(|n| ((n.duration * tempo_ms).max(60.0)) as u64)
+            .map(|n| ((b2ms(n.start_time + n.duration) - b2ms(n.start_time)).max(60.0)) as u64)
             .collect();
         let mut note_pass: Vec<u64> = sorted.iter()
             .map(|n| if n.start_time + n.duration > start_at { 0 } else { 1 })
@@ -911,7 +917,7 @@ pub(crate) fn midi_play_custom(
                     if pass >= 1 && n.start_time < loop_start {
                         done = true; // hors intervalle : plus rien à jouer
                     } else {
-                        let (target_ms, end_ms) = note_loop_window(pass, n.start_time, start_at, loop_start, loop_end, tempo_ms);
+                        let (target_ms, end_ms) = note_loop_window_ms(pass, n.start_time, start_at, loop_start, loop_end, &b2ms);
                         let dur_eff = note_off_clamped(target_ms, end_ms, note_dur[$i] as f64, loop_playback);
                         if dur_eff <= 0.0 {
                             if !loop_playback {
@@ -932,7 +938,7 @@ pub(crate) fn midi_play_custom(
         let mut cycle: u64 = 0;
         let mut offset_ms = 0.0f64;
         let mut last_click_pitch: u8 = pitch_norm;
-        let dur_click_ms = (0.15 * tempo_ms) as u64;
+        let dur_click_ms = b2ms(0.15) as u64;
         // Planifie le prochain clic (b déjà avancé par l'appelant si besoin).
         // Le décalage est lu à la planification (comme l'ancien code).
         macro_rules! plan_click {
@@ -947,8 +953,9 @@ pub(crate) fn midi_play_custom(
                     cycle = nc;
                     offset_ms = no;
                     let shift_ms = click.delay_ms.load(Ordering::Relaxed) as f64;
-                    let beat_in_cycle = if cycle == 0 { b as f64 - start_at } else { b as f64 - loop_start };
-                    let target_ms = (offset_ms + beat_in_cycle * tempo_ms + shift_ms).max(0.0);
+                    let base = if cycle == 0 { start_at } else { loop_start };
+                    let beat_in_cycle = b as f64 - base;
+                    let target_ms = (offset_ms + elapsed_ms(base, beat_in_cycle) + shift_ms).max(0.0);
                     push_ev!(target_ms, Ev::ClickOn);
                 }
             }};
@@ -971,9 +978,10 @@ pub(crate) fn midi_play_custom(
                 b, cycle, offset_ms, loop_playback, loop_start, loop_end,
                 pass0_len_ms, loop_len_ms, total_int,
             );
-            let beat_in_cycle = if nc == 0 { nb as f64 - start_at } else { nb as f64 - loop_start };
+            let base = if nc == 0 { start_at } else { loop_start };
+            let beat_in_cycle = nb as f64 - base;
             let shift = click.delay_ms.load(Ordering::Relaxed) as f64;
-            let premier_clic_ms = (no + beat_in_cycle * tempo_ms + shift).max(0.0);
+            let premier_clic_ms = (no + elapsed_ms(base, beat_in_cycle) + shift).max(0.0);
             let cible = epoch0 + start_offset_ms + premier_clic_ms.round() as u64;
             let sig_txt = format!("{}/{}", (sig_code_v / 10).max(1), sig_code_v % 10);
             let vol = m.volume.unwrap_or(100);
@@ -1013,7 +1021,7 @@ pub(crate) fn midi_play_custom(
             // synchrones (plus de décalage Web Audio vs MIDI).
             if let Some(rb) = rec_after_beats {
                 if !rec_started
-                    && now >= rec_activation_ms(start_at, rb, tempo_ms) + start_offset_ms as f64
+                    && now >= b2ms(start_at + rb.max(0.0)) + start_offset_ms as f64
                 {
                     rec_started = true;
                     *rec_state.lock().unwrap() = Some(live_input::RecSession::new());
@@ -1029,7 +1037,7 @@ pub(crate) fn midi_play_custom(
                 match kind {
                     Ev::NoteOn(i) => {
                         let n = &sorted[i];
-                        let (target_ms, end_ms) = note_loop_window(note_pass[i], n.start_time, start_at, loop_start, loop_end, tempo_ms);
+                        let (target_ms, end_ms) = note_loop_window_ms(note_pass[i], n.start_time, start_at, loop_start, loop_end, &b2ms);
                         let dur_eff = note_off_clamped(target_ms, end_ms, note_dur[i] as f64, loop_playback);
                         {
                             let mut c = handle.lock().unwrap();

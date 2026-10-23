@@ -721,13 +721,27 @@ fn note_loop_window(
     loop_end: f64,
     tempo_ms: f64,
 ) -> (f64, f64) {
-    let loop_len = (loop_end - loop_start).max(0.0) * tempo_ms;
-    let pass0_len = (loop_end - start_at).max(0.0) * tempo_ms;
+    note_loop_window_ms(pass, start_time, start_at, loop_start, loop_end, &|b: f64| b * tempo_ms)
+}
+
+/// Variante CARTE DES TEMPI : `b2ms` convertit un temps en millisecondes
+/// (intégration par morceaux). Avec une carte vide, `b*tempo_ms` → mêmes
+/// valeurs qu'avant (aucune régression).
+fn note_loop_window_ms(
+    pass: u64,
+    start_time: f64,
+    start_at: f64,
+    loop_start: f64,
+    loop_end: f64,
+    b2ms: &dyn Fn(f64) -> f64,
+) -> (f64, f64) {
+    let loop_len = (b2ms(loop_end) - b2ms(loop_start)).max(0.0);
+    let pass0_len = (b2ms(loop_end) - b2ms(start_at)).max(0.0);
     let offset = if pass == 0 { 0.0 } else { pass0_len + (pass - 1) as f64 * loop_len };
     let within = if pass == 0 {
-        (start_time - start_at).max(0.0) * tempo_ms
+        (b2ms(start_time) - b2ms(start_at)).max(0.0)
     } else {
-        (start_time - loop_start) * tempo_ms
+        b2ms(start_time) - b2ms(loop_start)
     };
     let end = offset + if pass == 0 { pass0_len } else { loop_len };
     (offset + within, end)
