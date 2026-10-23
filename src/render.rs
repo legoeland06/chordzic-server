@@ -2238,8 +2238,16 @@ pub fn generate_smf_fmt0(
         ((tempo_us >> 16) & 0xFF) as u8,
         ((tempo_us >> 8)  & 0xFF) as u8,
         (tempo_us & 0xFF) as u8]);
-    // (meta-events tempo retirés : crash DIFFÉRÉ du serveur — cf. commit
-    //  c396137. La carte reste utilisée pour la durée/génération.)
+    // ── Meta events TEMPO (<TEMPO n> multiples) ──
+    // (Le « crash » qui avait fait retirer ce bloc était un ARTEFACT du
+    //  sandbox d'exec qui tuait le groupe de processus — pas ce code.)
+    for (tb, tv) in cfg.tempo_map.iter() {
+        if *tb <= 0.0 { continue; }
+        let us = (60_000_000u64 / (*tv).max(1) as u64) as u32;
+        let tick = (*tb * TICKS_PER_BEAT as f64).round().max(0.0) as u32;
+        e(&mut evs, tick, &[0xFF, 0x51, 0x03,
+            ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]);
+    }
 
     // ── Program Changes initiaux ─────────────────────────────────
     // Chaque piste reçoit son instrument GM au tick 0. Les pistes
