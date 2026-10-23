@@ -38,6 +38,9 @@ pub(crate) async fn render_notes(
     Json(b): Json<PlayReq>,
 ) -> impl IntoResponse {
     let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    // Trace de diagnostic (une ligne par rendu) : la carte des tempi reçue.
+    println!("🎚 render-wav : {} accord(s), tempo={} BPM, tempo_map={:?}",
+             notes_arrays.len(), rcfg.tempo, rcfg.tempo_map);
     // Seed de session : l'affichage (PianoRoll) définit le groove de référence.
     apply_session_seed(&s, &mut rcfg, true); // fresh : nouveau groove à chaque pré-remplissage
     let notes = render::generate_notes(&notes_arrays, &beats, &rcfg);
