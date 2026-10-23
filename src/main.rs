@@ -663,6 +663,7 @@ fn select_notes(
 /// Moment (ms depuis le début de la lecture) où la session REC doit
 /// démarrer — décompte intégré au play-along (rec_after_beats), sur la MÊME
 /// horloge que le clic et les notes. Fonction pure.
+#[allow(dead_code)] // conservée pour les tests (le live passe par b2ms)
 fn rec_activation_ms(start_at: f64, rec_after_beats: f64, tempo_ms: f64) -> f64 {
     (start_at + rec_after_beats.max(0.0)) * tempo_ms
 }
@@ -713,6 +714,7 @@ fn next_click_state(
 /// loop_len, le 1er commence à la fin de la passe 0 — après un scrub, la
 /// boucle reboucle dès la fin du restant, comme la lecture WAV). Sans
 /// boucle, seule la passe 0 est jouée.
+#[allow(dead_code)] // conservée pour les tests (le live utilise note_loop_window_ms)
 fn note_loop_window(
     pass: u64,
     start_time: f64,
