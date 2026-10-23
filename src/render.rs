@@ -5056,6 +5056,19 @@ pub fn generate_smf_from_custom(
     tempo: u16,
     use432: bool,
 ) -> Vec<u8> {
+    generate_smf_from_custom_with_tempo(notes, tracks, tempo, use432, &[])
+}
+
+/// Variante avec CARTE DES TEMPI : la branche PianoRoll (custom notes) doit
+/// écrire les changements de tempo comme l'autre générateur — sinon le rendu
+/// de l'app (qui envoie toujours des custom_notes) les ignore (bug 23/10).
+pub fn generate_smf_from_custom_with_tempo(
+    notes: &[CustomNote],
+    tracks: &[TrackCfg],
+    tempo: u16,
+    use432: bool,
+    tempo_map: &[(f64, u32)],
+) -> Vec<u8> {
     let tpb = TICKS_PER_BEAT;
     let tempo_us = (60_000_000u64 / tempo.max(1) as u64) as u32;
     let mut evs: Vec<Ev> = Vec::new();
@@ -5065,6 +5078,16 @@ pub fn generate_smf_from_custom(
         ((tempo_us >> 16) & 0xFF) as u8,
         ((tempo_us >> 8)  & 0xFF) as u8,
         (tempo_us & 0xFF) as u8]);
+
+    // Meta-events TEMPO (carte des tempi) — indispensable pour que la branche
+    // PianoRoll (custom notes) respecte les changements de tempo.
+    for (tb, tv) in tempo_map.iter() {
+        if *tb <= 0.0 { continue; }
+        let us = (60_000_000u64 / (*tv).max(1) as u64) as u32;
+        let tick = (*tb * tpb as f64).round().max(0.0) as u32;
+        e(&mut evs, tick, &[0xFF, 0x51, 0x03,
+            ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]);
+    }
 
     // Program changes pour chaque piste (le canal drums 9 est natif :
     // les pistes percussion sur d'autres canaux n'ont pas besoin de

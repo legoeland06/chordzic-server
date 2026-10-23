@@ -558,7 +558,7 @@ pub(crate) async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>
             });
         }
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
+        let smf = render::generate_smf_from_custom_with_tempo(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map);
         let tb = merged.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max);
         (smf, tb, merged)
     } else {

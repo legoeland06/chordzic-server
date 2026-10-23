@@ -39,7 +39,7 @@ pub(crate) async fn render_notes(
 ) -> impl IntoResponse {
     let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
     // Trace de diagnostic (une ligne par rendu) : la carte des tempi reçue.
-    println!("🎚 render-wav : {} accord(s), tempo={} BPM, tempo_map={:?}",
+    println!("🎚 render-notes : {} accord(s), tempo={} BPM, tempo_map={:?}",
              notes_arrays.len(), rcfg.tempo, rcfg.tempo_map);
     // Seed de session : l'affichage (PianoRoll) définit le groove de référence.
     apply_session_seed(&s, &mut rcfg, true); // fresh : nouveau groove à chaque pré-remplissage
@@ -169,6 +169,9 @@ pub(crate) async fn render_wav(
     }
 
     let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    println!("🎚 render-wav : {} accord(s), {} temps, tempo={} BPM, tempo_map={:?}, custom_notes={}, custom_ch={:?}",
+             notes_arrays.len(), beats.iter().sum::<f64>(), rcfg.tempo, rcfg.tempo_map,
+             b.custom_notes.len(), b.custom_channels);
     // Seed de session : le WAV joue le MÊME groove que l'affichage (le
     // dernier render-notes a fixé le seed de référence).
     apply_session_seed(&s, &mut rcfg, false); // réutilise le seed de session (cohérence affichage ↔ son)
@@ -213,7 +216,7 @@ pub(crate) async fn render_wav(
         }
 
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom(&merged, &tracks, b.tempo as u16, rcfg.use432);
+        let smf = render::generate_smf_from_custom_with_tempo(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map);
         let tb = merged.iter()
             .map(|n| n.start_time + n.duration)
             .fold(0.0, f64::max);
@@ -251,6 +254,7 @@ pub(crate) async fn render_wav(
         }
     }
     let duration_sec = crate::render::beat_to_sec(end_beats, rcfg.tempo, &rcfg.tempo_map);
+    println!("🎚 render-wav : durée calculée {:.3} s (fin {} temps)", duration_sec, end_beats);
 
     // ── Rendu : moteur FluidSynth (historique) ou instruments libres ──
     // (`engine`: "fluidsynth" défaut | "sfz" | "vst3` ; `instruments`:
