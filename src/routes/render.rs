@@ -247,7 +247,7 @@ pub(crate) async fn render_wav(
             end_beats = end_beats.max(le.min(total_beats + 16.0));
         }
     }
-    let duration_sec = end_beats * tempo_us / 1e6; // tempo_map DÉSACTIVÉ (crash différé à corriger)
+    let duration_sec = end_beats * tempo_us / 1e6;
 
     // ── Rendu : moteur FluidSynth (historique) ou instruments libres ──
     // (`engine`: "fluidsynth" défaut | "sfz" | "vst3` ; `instruments`:
@@ -491,7 +491,7 @@ pub(crate) async fn render_tracks(
     let sf_path = s.soundfont.as_deref().unwrap_or(
         "/usr/share/sounds/sf3/MuseScore_General_Full.sf3"
     );
-    let duration_sec = total_beats * tempo_us_of(b.tempo) / 1e6; // tempo_map DÉSACTIVÉ (crash différé à corriger)
+    let duration_sec = total_beats * tempo_us_of(b.tempo) / 1e6;
 
     match render::render_tracks_individual(&all_notes, &rcfg, sf_path, duration_sec) {
         Ok(tracks) => {

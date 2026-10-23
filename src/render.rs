@@ -2238,9 +2238,8 @@ pub fn generate_smf_fmt0(
         ((tempo_us >> 16) & 0xFF) as u8,
         ((tempo_us >> 8)  & 0xFF) as u8,
         (tempo_us & 0xFF) as u8]);
-    // (meta-events tempo retirés : ils faisaient planter le rendu audio —
-    //  à réintroduire avec un correctif dédié. La carte reste utilisée pour
-    //  la durée et la génération.)
+    // (meta-events tempo retirés : crash DIFFÉRÉ du serveur — cf. commit
+    //  c396137. La carte reste utilisée pour la durée/génération.)
 
     // ── Program Changes initiaux ─────────────────────────────────
     // Chaque piste reçoit son instrument GM au tick 0. Les pistes
