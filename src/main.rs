@@ -2527,6 +2527,45 @@ mod tests {
         assert!(body.starts_with("RIFF"), "réponse WAV attendue, reçu: {}", &body[..body.len().min(80)]);
     }
 
+    /// NON-RÉGRESSION (23/10/2026) : `/render-wav` AVEC `tempo_map` ne doit
+    /// pas tuer le serveur (crash différé observé) et doit renvoyer un WAV
+    /// valide. Tant que la carte est désactivée au rendu, la durée suit le
+    /// tempo unique.
+    #[tokio::test]
+    async fn api_render_wav_avec_tempo_map_ne_plante_pas() {
+        let app = build_app(test_state());
+        let body = serde_json::json!({
+            "seq": [
+                {"notes": ["C4", "E4", "G4"], "beats": 4.0},
+                {"notes": ["F4", "A4", "C5"], "beats": 4.0}
+            ],
+            "tempo": 120,
+            "pattern": "rock",
+            "walking": false,
+            "sig": "4/4",
+            "master_vol": 127,
+            "tempo_map": [{"beat": 0.0, "bpm": 120}, {"beat": 4.0, "bpm": 60}]
+        });
+        // 3 rendus consécutifs : le crash observé était DIFFÉRÉ (quelques
+        // secondes après la requête) — on répète pour le faire apparaître.
+        for i in 0..3 {
+            let rb = axum::http::Request::builder()
+                .method("POST")
+                .uri("/render-wav")
+                .header("content-type", "application/json");
+            let resp = app
+                .clone()
+                .oneshot(rb.body(axum::body::Body::from(body.to_string())).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK,
+                       "render-wav avec tempo_map doit réussir (tour {i})");
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            assert!(bytes.starts_with(b"RIFF"), "réponse WAV attendue (tour {i})");
+            assert!(bytes.len() > 10_000, "WAV non vide (tour {i})");
+        }
+    }
+
     /// Export de section [L, R[ : le WAV rendu ne couvre QUE l'intervalle.
     /// 2 accords × 4 temps à 120 BPM = 4 s ; section [2, 6[ beats → 2 s.
     #[tokio::test]
