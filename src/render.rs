@@ -866,6 +866,15 @@ impl RenderCfgBuilder {
 /// tempi : intégration par morceaux, la dernière entrée de beat ≤ position
 /// donnant le tempo en vigueur. `tempo` sert de valeur avant la première
 /// entrée (et si la carte est vide).
+/// BPM en vigueur au beat donné : dernier événement de beat ≤ position.
+/// Sert au DÉCOMPTE d'enregistrement (le décompte doit être au tempo qui
+/// s'appliquera à la tête de lecture, pas au tempo du début du morceau).
+pub fn bpm_at(beat: f64, tempo: u32, map: &[(f64, u32)]) -> u32 {
+    let mut bpm = tempo.max(1);
+    for (b, v) in map { if *b <= beat + 1e-9 && *v > 0 { bpm = *v; } }
+    bpm
+}
+
 pub fn beat_to_sec(beat: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
     let mut sec = 0.0;
     let mut b0 = 0.0;

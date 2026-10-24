@@ -985,8 +985,10 @@ pub(crate) fn midi_play_custom(
             let cible = epoch0 + start_offset_ms + premier_clic_ms.round() as u64;
             let sig_txt = format!("{}/{}", (sig_code_v / 10).max(1), sig_code_v % 10);
             let vol = m.volume.unwrap_or(100);
+            // DÉCOMPTE : au tempo en vigueur À LA TÊTE DE LECTURE (pas celui
+            // du début du morceau) — exigence Eric 24/10.
             match metro.start(
-                tempo as f64, &sig_txt, m.visual,
+                crate::render::bpm_at(start_at, tempo, &tempo_map) as f64, &sig_txt, m.visual,
                 m.sink.clone().filter(|v| !v.trim().is_empty()),
                 vol, Some(cible), true, false,
             ) {
