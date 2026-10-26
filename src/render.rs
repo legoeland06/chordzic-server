@@ -195,6 +195,8 @@ pub struct StructFlags {
     /// GAIN DE DYNAMIQUE global (0,55..1,30) sur la mesure — les balises
     /// `<DOUX>`, `<FORT>`, `<CRESC>`, `<DIM>`… modulent les vélocités.
     pub dyn_gain: Option<f64>,
+    /// MODE local de la section (`<DORIEN>`, `<MIXOLYDIEN>`…).
+    pub mode: Option<Mode>,
 }
 
 impl StructFlags {
@@ -292,6 +294,10 @@ pub struct RenderCfg {
     /// taux de fill/breath, variété de charley, fantaisie de basse. Défaut =
     /// comportement HISTORIQUE (aucune régression) — réglables côté serveur.
     pub reggae: crate::reggae::ReggaeVars,
+    /// MODE GLOBAL choisi dans l'interface (None = mode par défaut de la
+    /// tonalité : ionien si majeur, éolien si mineur). Les balises de section
+    /// peuvent le surcharger.
+    pub mode: Option<Mode>,
     /// Paramètres de variabilité SALSA (Eric 18/10/2026) — générateur du
     /// style salsa : clave, tumbao, montuno, batterie, percussions.
     pub salsa: crate::salsa::SalsaVars,
@@ -367,6 +373,127 @@ fn melodic_channels(notes: &[CustomNote], tracks: &[TrackCfg]) -> Vec<u8> {
 pub struct Tonality {
     pub tonic: u8,
     pub minor: bool,
+}
+
+/// MODES MUSICAUX (demande Eric 26/10/2026) — échelles diatoniques relatives
+/// à une tonique. Le mode GLOBAL est choisi dans l'interface ; les balises
+/// `<DORIEN>`, `<PHRYGIEN>`… l'appliquent à une SECTION (la tonique reste
+/// celle détectée/choisie).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Ionian,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    Aeolian,
+    Locrian,
+}
+
+impl Mode {
+    /// Intervalles (demi-tons depuis la tonique).
+    pub fn intervals(self) -> [u8; 7] {
+        match self {
+            Mode::Ionian => [0, 2, 4, 5, 7, 9, 11],
+            Mode::Dorian => [0, 2, 3, 5, 7, 9, 10],
+            Mode::Phrygian => [0, 1, 3, 5, 7, 8, 10],
+            Mode::Lydian => [0, 2, 4, 6, 7, 9, 11],
+            Mode::Mixolydian => [0, 2, 4, 5, 7, 9, 10],
+            Mode::Aeolian => [0, 2, 3, 5, 7, 8, 10],
+            Mode::Locrian => [0, 1, 3, 5, 6, 8, 10],
+        }
+    }
+
+    /// Degrés CARACTÉRISTIQUES du mode (demi-tons depuis la tonique).
+    pub fn characteristic(self) -> &'static [u8] {
+        match self {
+            Mode::Ionian => &[4, 11],
+            Mode::Dorian => &[9],
+            Mode::Phrygian => &[1],
+            Mode::Lydian => &[6],
+            Mode::Mixolydian => &[10],
+            Mode::Aeolian => &[8],
+            Mode::Locrian => &[6],
+        }
+    }
+
+    /// Degrés à ÉVITER (notes qui font perdre la couleur du mode).
+    pub fn avoid(self) -> &'static [u8] {
+        match self {
+            Mode::Ionian => &[],
+            Mode::Dorian => &[11],
+            Mode::Phrygian => &[9],
+            Mode::Lydian => &[5],
+            Mode::Mixolydian => &[11],
+            Mode::Aeolian => &[9],
+            Mode::Locrian => &[7],
+        }
+    }
+
+    /// Nom français (affichage).
+    pub fn label_fr(self) -> &'static str {
+        match self {
+            Mode::Ionian => "Ionien",
+            Mode::Dorian => "Dorien",
+            Mode::Phrygian => "Phrygien",
+            Mode::Lydian => "Lydien",
+            Mode::Mixolydian => "Mixolydien",
+            Mode::Aeolian => "Éolien",
+            Mode::Locrian => "Locrien",
+        }
+    }
+
+    /// Reconnaît un nom de mode (français/anglais, casse et accents ignorés).
+    pub fn parse(name: &str) -> Option<Mode> {
+        let t: Vec<String> = name
+            .chars()
+            .map(|c| {
+                let u = fold_ascii(c);
+                if u.is_ascii_alphanumeric() { u } else { ' ' }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .map(|w| w.to_string())
+            .collect();
+        let has = |w: &str| t.iter().any(|x| x == w);
+        if has("IONIEN") || has("IONIAN") { Some(Mode::Ionian) }
+        else if has("DORIEN") || has("DORIAN") { Some(Mode::Dorian) }
+        else if has("PHRYGIEN") || has("PHRYGIAN") { Some(Mode::Phrygian) }
+        else if has("LYDIEN") || has("LYDIAN") { Some(Mode::Lydian) }
+        else if has("MIXOLYDIEN") || has("MIXOLYDIAN") { Some(Mode::Mixolydian) }
+        else if has("AEOLIEN") || has("EOLIEN") || has("AEOLIAN") { Some(Mode::Aeolian) }
+        else if has("LOCRIEN") || has("LOCRIAN") { Some(Mode::Locrian) }
+        else { None }
+    }
+
+    /// Mode par défaut d'une tonalité détectée (majeur → ionien, mineur → éolien).
+    pub fn default_for(minor: bool) -> Mode {
+        if minor { Mode::Aeolian } else { Mode::Ionian }
+    }
+}
+
+/// MASQUE de la gamme d'un MODE (tonique + intervalles du mode).
+pub fn mode_scale_mask(tonic: u8, mode: Mode) -> [bool; 12] {
+    let mut m = [false; 12];
+    for i in mode.intervals() {
+        m[((tonic + i) % 12) as usize] = true;
+    }
+    m
+}
+
+/// Note de la gamme du MODE immédiatement sous `pitch` (approche diatonique).
+pub fn mode_step_below(tonic: u8, mode: Mode, pitch: u8) -> Option<u8> {
+    let mask = mode_scale_mask(tonic, mode);
+    for d in 1..=2u8 {
+        if pitch >= d + 24 {
+            let cand = pitch - d;
+            if mask[(cand % 12) as usize] {
+                return Some(cand);
+            }
+        }
+    }
+    None
 }
 
 /// Intervalles de la gamme MAJEURE (demi-tons depuis la tonique).
@@ -487,6 +614,25 @@ impl KeyMap {
         KeyMap { segs, global }
     }
 
+    /// MODE EFFECTIF de la mesure : balise de section, sinon mode global,
+    /// sinon mode par défaut de la tonalité (ionien/éolien).
+    pub(crate) fn effective_mode(&self, mes: u32, cfg: &RenderCfg, bpb: f64) -> Option<Mode> {
+        let t = self.at(mes)?;
+        Some(
+            cfg.struct_flags(mes, bpb.max(1e-9))
+                .mode
+                .or(cfg.mode)
+                .unwrap_or(Mode::default_for(t.minor)),
+        )
+    }
+
+    /// MASQUE de la gamme EFFECTIVE (tonalité + mode de la mesure).
+    pub(crate) fn scale_mask_at(&self, mes: u32, cfg: &RenderCfg, bpb: f64) -> Option<[bool; 12]> {
+        let t = self.at(mes)?;
+        let m = self.effective_mode(mes, cfg, bpb)?;
+        Some(mode_scale_mask(t.tonic, m))
+    }
+
     /// Tonalité EN VIGUEUR à la mesure `mes` (globale si aucune section ne
     /// s'applique — structure absente ou morceau sans balise).
     fn at(&self, mes: u32) -> Option<Tonality> {
@@ -511,11 +657,19 @@ impl KeyMap {
 /// hors tessiture). `None` = pas d'extension : tonalité inconnue, aucune note
 /// de gamme disponible, ou option désactivée (l'appelant décide).
 pub fn diatonic_extension(chord: &[u8], root: u8, key: Option<Tonality>) -> Option<u8> {
+    diatonic_extension_mode(chord, root, key, key.map(|t| Mode::default_for(t.minor)))
+}
+
+/// Variante MODE-AWARE de `diatonic_extension` : l'extension 9e/6e est prise
+/// dans la gamme du MODE effectif (section/global).
+pub fn diatonic_extension_mode(
+    chord: &[u8], root: u8, key: Option<Tonality>, mode: Option<Mode>,
+) -> Option<u8> {
     let ton = key?;
     let top = *chord.iter().max()?;
     let pcs: Vec<u8> = chord.iter().map(|n| n % 12).collect();
     let root_pc = root % 12;
-    let scale = ton.scale_mask();
+    let scale = mode_scale_mask(ton.tonic, mode.unwrap_or(Mode::default_for(ton.minor)));
     // Candidats dans l'ordre : 9e M, 9e m, 6e/13e (degrés depuis la FONDAMENTALE).
     for step in [2u8, 1, 9] {
         let pc = (root_pc + step) % 12;
@@ -606,9 +760,19 @@ pub fn voicing_regroupe(chord: &[u8]) -> Vec<u8> {
 /// voicing ne la contient pas (les instruments d'accord ne jouent que les
 /// chord tones).
 pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bool) -> Vec<u8> {
+    harmony_voicing_mode(
+        chord, root, key, ext_on,
+        key.map(|t| Mode::default_for(t.minor)),
+    )
+}
+
+/// Variante MODE-AWARE de `harmony_voicing` (extensions 9e/6e du mode).
+pub fn harmony_voicing_mode(
+    chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bool, mode: Option<Mode>,
+) -> Vec<u8> {
     let mut v = voicing_regroupe(chord);
     if ext_on {
-        if let Some(ext) = diatonic_extension(&v, root, key) {
+        if let Some(ext) = diatonic_extension_mode(&v, root, key, mode) {
             v.push(ext);
         }
     }
@@ -807,6 +971,7 @@ impl Default for RenderCfg {
             structure: Vec::new(),
             tempo_map: Vec::new(),
             reggae: crate::reggae::ReggaeVars::default(),
+            mode: None,
             salsa: crate::salsa::SalsaVars::default(),
             jazz: crate::jazz::JazzVars::default(),
             kit: None,
@@ -851,6 +1016,7 @@ impl RenderCfgBuilder {
     pub fn seed(mut self, v: Option<u64>) -> Self { self.cfg.seed = v; self }
     pub fn structure(mut self, v: Vec<StructEv>) -> Self { self.cfg.structure = v; self }
     pub fn reggae(mut self, v: crate::reggae::ReggaeVars) -> Self { self.cfg.reggae = v; self }
+    pub fn mode(mut self, v: Option<Mode>) -> Self { self.cfg.mode = v; self }
     pub fn salsa(mut self, v: crate::salsa::SalsaVars) -> Self { self.cfg.salsa = v; self }
     pub fn jazz(mut self, v: crate::jazz::JazzVars) -> Self { self.cfg.jazz = v; self }
     pub fn kit(mut self, v: Option<String>) -> Self { self.cfg.kit = v; self }
@@ -999,6 +1165,14 @@ pub enum AnnotKind {
     // ── TRANSPOSITION LOCALE / DYNAMIQUE ──────────────────────────────
     Transpo,
     Dynamics,
+    // ── MODES MUSICAUX (section locale) ──────────────────────────────
+    ModeIonian,
+    ModeDorian,
+    ModePhrygian,
+    ModeLydian,
+    ModeMixolydian,
+    ModeAeolian,
+    ModeLocrian,
 }
 
 /// Pliage d'un caractère accentué (français) vers son équivalent ASCII
@@ -1455,6 +1629,19 @@ pub fn annot_kind(mark: &str) -> AnnotKind {
         };
     }
 
+    // ── 1 bis) MODES MUSICAUX (`<DORIEN>`, `<MIXOLYDIEN>`…) ─────────────
+    if let Some(m) = Mode::parse(mark) {
+        return match m {
+            Mode::Ionian => AnnotKind::ModeIonian,
+            Mode::Dorian => AnnotKind::ModeDorian,
+            Mode::Phrygian => AnnotKind::ModePhrygian,
+            Mode::Lydian => AnnotKind::ModeLydian,
+            Mode::Mixolydian => AnnotKind::ModeMixolydian,
+            Mode::Aeolian => AnnotKind::ModeAeolian,
+            Mode::Locrian => AnnotKind::ModeLocrian,
+        };
+    }
+
     // ── 2) MUTE / ONLY — vocabulaire combinatoire, ordre libre ──────────
     let only = any(&["ONLY", "SEUL", "SEULE", "SEULES", "SEULEMENT", "UNIQUEMENT", "JUSTE"]);
     let mute = any(&[
@@ -1607,6 +1794,13 @@ impl AnnotKind {
             AnnotKind::OnSkank => "ON_SKANK",
             AnnotKind::Transpo => "TRANSPO",
             AnnotKind::Dynamics => "DYNAMIQUE",
+            AnnotKind::ModeIonian => "IONIEN",
+            AnnotKind::ModeDorian => "DORIEN",
+            AnnotKind::ModePhrygian => "PHRYGIEN",
+            AnnotKind::ModeLydian => "LYDIEN",
+            AnnotKind::ModeMixolydian => "MIXOLYDIEN",
+            AnnotKind::ModeAeolian => "AEOLIEN",
+            AnnotKind::ModeLocrian => "LOCRIEN",
             AnnotKind::Nappes => "NAPPES",
         }
     }
@@ -2046,6 +2240,49 @@ pub fn annotations_catalog() -> Vec<AnnotInfo> {
             effect: "Dynamique GLOBALE de la plage : PP/P (doux), MP/MEZZO, MF, F/FORTE, FF/FORTISSIMO ; CRESC = montée progressive, DIM/DIMINUENDO = descente. Modifie les vélocités de TOUTES les pistes (y compris batterie).",
             example: "<DOUX>4:Cm 4:F</DOUX>  ou  <CRESC>4:Cm 4:F 4:G</CRESC>",
         },
+        // ── MODES MUSICAUX (section locale) ──────────────────────────
+        AnnotInfo {
+            kind: "IONIEN", label: "IONIEN", category: "Modes",
+            words: &["IONIEN", "IONIAN"],
+            effect: "Mode IONIEN (majeur de référence) sur la section : la gamme, les approches, le riff et les extensions 9e/6e suivent ce mode. La tonique reste celle du morceau.",
+            example: "<IONIEN>4:C 4:G 4:Am 4:F</IONIEN>",
+        },
+        AnnotInfo {
+            kind: "DORIEN", label: "DORIEN", category: "Modes",
+            words: &["DORIEN", "DORIAN"],
+            effect: "Mode DORIEN : mineur à 6e MAJEURE (note caractéristique). Éviter la 7e majeure. Sur la section, walking/riff/approches et extensions suivent ce mode.",
+            example: "<DORIEN>4:Dm7 4:G7</DORIEN>",
+        },
+        AnnotInfo {
+            kind: "PHRYGIEN", label: "PHRYGIEN", category: "Modes",
+            words: &["PHRYGIEN", "PHRYGIAN"],
+            effect: "Mode PHRYGIEN : seconde MINEURE (b2) caractéristique. Éviter la 6e majeure. Couleur espagnole / flamenco.",
+            example: "<PHRYGIEN>4:Em 4:F</PHRYGIEN>",
+        },
+        AnnotInfo {
+            kind: "LYDIEN", label: "LYDIEN", category: "Modes",
+            words: &["LYDIEN", "LYDIAN"],
+            effect: "Mode LYDIEN : quarte AUGMENTÉE (#4) caractéristique. Éviter la quarte juste. Couleur lumineuse.",
+            example: "<LYDIEN>4:C 4:D</LYDIEN>",
+        },
+        AnnotInfo {
+            kind: "MIXOLYDIEN", label: "MIXOLYDIEN", category: "Modes",
+            words: &["MIXOLYDIEN", "MIXOLYDIAN"],
+            effect: "Mode MIXOLYDIEN : septième MINEURE (b7) caractéristique. Éviter la 7e majeure. Couleur dominante / blues rock.",
+            example: "<MIXOLYDIEN>4:G 4:F</MIXOLYDIEN>",
+        },
+        AnnotInfo {
+            kind: "AEOLIEN", label: "AEOLIEN", category: "Modes",
+            words: &["AEOLIEN", "EOLIEN", "AEOLIAN"],
+            effect: "Mode ÉOLIEN (mineur naturel) : sixième MINEURE (b6) caractéristique. Éviter la 6e majeure.",
+            example: "<AEOLIEN>4:Am 4:F</AEOLIEN>",
+        },
+        AnnotInfo {
+            kind: "LOCRIEN", label: "LOCRIEN", category: "Modes",
+            words: &["LOCRIEN", "LOCRIAN"],
+            effect: "Mode LOCRIEN : quinte DIMINUÉE (b5) caractéristique. Éviter la quinte juste. Couleur instable.",
+            example: "<LOCRIEN>4:Bm7b5 4:C</LOCRIEN>",
+        },
     ]
 }
 
@@ -2102,6 +2339,13 @@ fn apply_struct_kind(
         // TRANSPOSITION / DYNAMIQUE locales.
         AnnotKind::Transpo => f.transpose = transpo,
         AnnotKind::Dynamics => f.dyn_gain = dyn_gain,
+        AnnotKind::ModeIonian => f.mode = Some(Mode::Ionian),
+        AnnotKind::ModeDorian => f.mode = Some(Mode::Dorian),
+        AnnotKind::ModePhrygian => f.mode = Some(Mode::Phrygian),
+        AnnotKind::ModeLydian => f.mode = Some(Mode::Lydian),
+        AnnotKind::ModeMixolydian => f.mode = Some(Mode::Mixolydian),
+        AnnotKind::ModeAeolian => f.mode = Some(Mode::Aeolian),
+        AnnotKind::ModeLocrian => f.mode = Some(Mode::Locrian),
         AnnotKind::Nappes => f.nappes = true,
         // STYLES LOCAUX — le tag le plus INTERNE gagne (application
         // du plus externe au plus interne dans struct_flags).
@@ -2748,11 +2992,17 @@ fn riff_final_boundary(cfg: &RenderCfg, host_seed: u64, end_m: u32, bpb: f64) ->
 /// `0 = fondamentale · 1 = 2de · 2 = 3ce · 3 = 4te · 4 = 5te · 5 = 6te ·
 /// 6 = 7e · 7 = fondamentale à l'octave`, etc.
 pub fn riff_pool(chord: &[u8], ton: Option<Tonality>) -> Vec<u8> {
+    riff_pool_mode(chord, ton, ton.map(|t| Mode::default_for(t.minor)))
+}
+
+/// Variante MODE-AWARE de `riff_pool` : la réserve de degrés suit le mode
+/// effectif (section/global) au lieu du seul majeur/mineur.
+pub fn riff_pool_mode(chord: &[u8], ton: Option<Tonality>, mode: Option<Mode>) -> Vec<u8> {
     let mut pool = voicing_regroupe(chord);
     pool.sort_unstable();
     pool.dedup();
     if let Some(t) = ton {
-        let mask = t.scale_mask();
+        let mask = mode_scale_mask(t.tonic, mode.unwrap_or(Mode::default_for(t.minor)));
         if let Some(&base) = pool.first() {
             // Degrés de la gamme À PARTIR de la fondamentale du voicing
             // (deux octaves) : l'indice reste un degré, quel que soit l'accord.
@@ -3233,9 +3483,8 @@ fn notes_basse(
                 let n_beats = (total_run_beats.round() as usize).max(1);
                 // Tonalité du RUN (celle de sa PREMIÈRE mesure — les
                 // approches de la ligne deviennent diatoniques).
-                let scale_run = keymap
-                    .at((abs_beats / bpb).floor() as u32)
-                    .map(|t| t.scale_mask());
+                let mes_run_start = (abs_beats / bpb).floor() as u32;
+                let scale_run = keymap.scale_mask_at(mes_run_start, cfg, bpb);
                 let line = walking_line_notes_beats(
                     &chord_with_bass,
                     next_root, n_beats, seed_v,
@@ -3368,9 +3617,8 @@ fn notes_basse(
                     .sum();
                 let n_beats = (total_run_beats.round() as usize).max(1);
                 // Tonalité du RUN (celle de sa première mesure).
-                let scale_run = keymap
-                    .at((abs_beats / bpb).floor() as u32)
-                    .map(|t| t.scale_mask());
+                let mes_run_start = (abs_beats / bpb).floor() as u32;
+                let scale_run = keymap.scale_mask_at(mes_run_start, cfg, bpb);
                 let line = walking_line_notes_beats(
                     &chord_with_bass, next_root, n_beats, seed_v,
                     is_minor_chord(notes), scale_run,
@@ -3778,13 +4026,16 @@ if !lead_mute && sf.riff && !sf.lead_muted() && !chord.is_empty() && !short_chor
         {
             let m_next = mes_cour + phrase_bars as u32;
             let ton_next = keymap.at(m_next);
+            let mode_next = keymap
+                .effective_mode(m_next, cfg, bpb)
+                .unwrap_or(Mode::Ionian);
             let next_chord: &[u8] = if nx.len() > 1 { &nx[1..] } else { &[] };
-            let target = riff_pool(next_chord, ton_next)
+            let target = riff_pool_mode(next_chord, ton_next, Some(mode_next))
                 .first()
                 .copied()
                 .unwrap_or(60);
             let p = ton_next
-                .and_then(|t| t.step_below(target))
+                .and_then(|t| mode_step_below(t.tonic, mode_next, target))
                 .unwrap_or_else(|| target.saturating_sub(1));
             out.push(CustomNote::note(CH_LEAD, abs_beats + span_beats - 0.5, p, 0.5, (lv as i16 + 6).clamp(1, 127) as u8));
         }
@@ -4107,7 +4358,10 @@ if !cfg.structure.is_empty() {
                 .and_then(|n| n.iter().copied().min())
                 .or_else(|| notes_arrays.last().and_then(|n| n.iter().copied().min()));
             if let Some(target) = next_chord {
-                if let Some(p) = t.step_below(target) {
+                let mode = keymap
+                    .effective_mode(m, cfg, bpb)
+                    .unwrap_or(Mode::Ionian);
+                if let Some(p) = mode_step_below(t.tonic, mode, target) {
                     let start = m_end - 0.5;
                     if start + 1e-9 >= m_start {
                         out.push(CustomNote::note(CH_LEAD, start, p, 0.5, sc(lead_vol_v, 127)));
@@ -4333,7 +4587,10 @@ pub fn generate_notes(
         // extension DIATONIQUE — 9e puis 6e de la gamme en vigueur à CETTE
         // mesure (modulations comprises). La mélodie, la basse, la pompe et
         // les drums ne sont jamais concernés.
-        let harm_voicing: Vec<u8> = harmony_voicing(chord, bass_note, keymap.at(mes_cour), cfg.diatonic_ext);
+        let harm_voicing: Vec<u8> = harmony_voicing_mode(
+            chord, bass_note, keymap.at(mes_cour), cfg.diatonic_ext,
+            keymap.effective_mode(mes_cour, cfg, beats_per_bar as f64),
+        );
         // NAPPES (balise `<NAPPES>`) : le voicing suit une CONDUITE DE VOIX
         // (renversements choisis par proximité au voicing précédent) pour un
         // enchaînement tenu et lié. Hors balise : voicing d'harmonie habituel.
@@ -5268,7 +5525,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![TrackCfg {
@@ -5291,7 +5548,7 @@ mod tests {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -5611,7 +5868,7 @@ mod tests {
             tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -5739,7 +5996,7 @@ mod tests {
             tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
-            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![
@@ -7038,6 +7295,41 @@ mod tests_courtes {
         let a0 = m0.iter().map(|n| n.velocity as f64).sum::<f64>() / m0.len().max(1) as f64;
         let a3 = m3.iter().map(|n| n.velocity as f64).sum::<f64>() / m3.len().max(1) as f64;
         assert!(a3 > a0, "CRESC : m3 {} > m0 {}", a3, a0);
+    }
+
+    /// MODES MUSICAUX — gammes, balises de section et sélecteur global.
+    #[test]
+    fn modes_musicaux_gammes_et_balises() {
+        assert_eq!(Mode::parse("DORIEN"), Some(Mode::Dorian));
+        assert_eq!(Mode::parse("dorian"), Some(Mode::Dorian));
+        assert_eq!(Mode::parse("MIXOLYDIEN"), Some(Mode::Mixolydian));
+        assert_eq!(Mode::parse("ÉOLIEN"), Some(Mode::Aeolian));
+        assert_eq!(Mode::parse("locrian"), Some(Mode::Locrian));
+        assert_eq!(Mode::parse("blabla"), None);
+
+        // Dorien : 6e MAJEURE (9) et pas de 7e majeure (11).
+        let d = mode_scale_mask(0, Mode::Dorian);
+        assert!(d[9] && !d[11], "Dorien : 6e M, pas de 7e M");
+        // Mixolydien : 7e mineure (10), pas de 7e majeure (11).
+        let mx = mode_scale_mask(0, Mode::Mixolydian);
+        assert!(mx[10] && !mx[11], "Mixolydien : b7");
+        // Phrygien : b2 (1).
+        assert!(mode_scale_mask(0, Mode::Phrygian)[1]);
+        // Lydien : #4 (6), pas de 4 juste (5).
+        let ly = mode_scale_mask(0, Mode::Lydian);
+        assert!(ly[6] && !ly[5], "Lydien : #4");
+
+        assert_eq!(annot_kind("DORIEN"), AnnotKind::ModeDorian);
+        assert_eq!(annot_kind("PHRYGIEN"), AnnotKind::ModePhrygian);
+        let mut cfg = cfg_test();
+        cfg.structure = vec![StructEv {
+            beat: 0.0, tag: None, mark: Some("DORIEN".into()),
+            end_beat: Some(8.0), depth: 0,
+        }];
+        assert_eq!(cfg.struct_flags(0, 4.0).mode, Some(Mode::Dorian));
+        cfg.mode = Some(Mode::Mixolydian);
+        cfg.structure.clear();
+        assert_eq!(cfg.struct_flags(0, 4.0).mode, None, "pas de balise → mode global");
     }
 
     /// SECTIONS — reconnaissance des types et profils de densité.
@@ -8441,7 +8733,7 @@ mod tests_triolets {
             tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
-            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), kit: None, kits: Default::default(), tonality: None,
+            reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
             diatonic_ext: false,
             use432: false,
             tracks: vec![

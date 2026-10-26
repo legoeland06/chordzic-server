@@ -514,6 +514,7 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
             tonic: t.tonic % 12,
             minor: t.minor,
         }))
+        .mode(b.tonality.as_ref().and_then(|t| t.mode))
         .diatonic_ext(b.diatonic_ext)
         .use432(b.use432)
         .build()
@@ -1291,7 +1292,7 @@ mod tests {
             "kit": "TestKit", "kits": { "9": "K9" },
             "tracks": [{ "channel": 3, "program": 7, "volume": 11, "mute": true,
                          "bank_msb": 1, "bank_lsb": 2 }],
-            "tonality": { "tonic": 5, "minor": true },
+            "tonality": { "tonic": 5, "minor": true, "mode": "dorian" },
             "diatonic_ext": true, "use432": true
         }))
         .expect("PlayReq de test (JSON)");

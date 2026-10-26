@@ -52,6 +52,10 @@ pub(crate) struct TonalityReq {
     /// Mode mineur (défaut : majeur).
     #[serde(default)]
     pub(crate) minor: bool,
+    /// MODE musical choisi (`ionian`…`locrian`) — absent = mode par défaut
+    /// de la tonalité (ionien si majeur, éolien si mineur).
+    #[serde(default)]
+    pub(crate) mode: Option<crate::render::Mode>,
 }
 
 #[derive(Deserialize)]
