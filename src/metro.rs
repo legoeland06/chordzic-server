@@ -275,6 +275,67 @@ pub fn parse_sinks(json: &str) -> Vec<SinkInfo> {
     out
 }
 
+/// Le sink demandé existe-t-il réellement dans PipeWire ?
+/// `None` = impossible de juger (pas de PipeWire, `pw-dump` absent).
+pub fn sink_existe(sink: &str) -> Option<bool> {
+    let sinks = list_sinks();
+    if sinks.is_empty() {
+        return None;
+    }
+    Some(sinks.iter().any(|s| s.name == sink))
+}
+
+/// Interprète la sortie de `pw-link -l` : le flux du métronome
+/// (`alsa_playback.python*`, celui qu'ouvre PyAudio) est-il relié — et à la
+/// sortie demandée ?
+///
+/// `None` = flux du métronome introuvable dans la sortie (démarrage trop tôt
+/// ou `pw-link` indisponible) ; `Some(false)` = flux présent mais MUET sur la
+/// sortie demandée.
+pub fn parse_routage(txt: &str, sink: Option<&str>) -> Option<bool> {
+    let mut port_metro = false;
+    let mut vu = false;
+    let mut cibles: Vec<String> = Vec::new();
+    for ligne in txt.lines() {
+        let t = ligne.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("|->") {
+            if port_metro {
+                cibles.push(t.trim_start_matches("|->").trim().to_string());
+            }
+        } else if t.starts_with("|<-") {
+            // lien ENTRANT (le métronome ne fait que sortir) : ignoré
+        } else {
+            // ligne de PORT (non indentée, `nœud:port`)
+            port_metro = t.starts_with("alsa_playback.python");
+            if port_metro {
+                vu = true;
+            }
+        }
+    }
+    if !vu {
+        return None;
+    }
+    Some(match sink {
+        Some(s) => {
+            let prefixe = format!("{s}:");
+            cibles.iter().any(|c| c.starts_with(&prefixe))
+        }
+        None => !cibles.is_empty(),
+    })
+}
+
+/// Lit l'état réel du routage (`pw-link -l`). `None` si `pw-link` échoue.
+pub fn routage_ok(sink: Option<&str>) -> Option<bool> {
+    let out = Command::new("pw-link").arg("-l").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_routage(&String::from_utf8_lossy(&out.stdout), sink)
+}
+
 // ─── Instance courante ─────────────────────────────────────────────────────
 
 #[derive(Serialize, Clone, Default)]
@@ -438,6 +499,18 @@ impl MetroState {
             });
         }
 
+        // Sortie demandée : elle doit EXISTER. Avant, un nom périmé (enceinte
+        // Bluetooth éteinte, carte débranchée) était accepté en silence et le
+        // clic partait sur la sortie par défaut → « le métronome ne s'entend
+        // pas » alors que l'API répondait « lancé ».
+        if let Some(s) = &sink {
+            if let Some(false) = sink_existe(s) {
+                return Err(format!(
+                    "Sortie audio « {s} » introuvable (débranchée ou renommée) —                      choisis une sortie dans la liste du métronome"
+                ));
+            }
+        }
+
         // Un seul métronome à la fois (le nôtre ou celui lancé au clavier).
         self.stop();
 
@@ -484,7 +557,21 @@ impl MetroState {
         }
         cmd.stdout(log.try_clone().map_err(|e| e.to_string())?);
         cmd.stderr(log);
-        let child = cmd.spawn().map_err(|e| format!("Lancement du métronome impossible : {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("Lancement du métronome impossible : {e}"))?;
+
+        // Vérification RÉELLE : le flux audio est-il relié à la sortie
+        // demandée ? Sans cette preuve, un clic muet passerait pour un succès.
+        // (~350 ms : le temps que PyAudio ouvre son flux.)
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        if let Some(false) = routage_ok(sink.as_deref()) {
+            let pid = child.id() as i32;
+            Self::signal(pid, "TERM");
+            let _ = child.wait();
+            return Err(format!(
+                "Le clic ne s'est pas relié à « {} » — lancé puis arrêté pour                  éviter un métronome muet",
+                sink.as_deref().unwrap_or("la sortie par défaut")
+            ));
+        }
         let pid = child.id() as i32;
         *self.child.lock().unwrap() = Some(child);
         self.rec_owned.store(rec, Ordering::Relaxed);

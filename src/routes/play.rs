@@ -440,9 +440,11 @@ pub(crate) async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<Pla
 /// (CC120 All Sound Off + CC123 All Notes Off + CC121 Reset Controllers).
 pub(crate) async fn navig_stop_midi(State(s): State<AppState>) -> impl IntoResponse {
     s.midi_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // Métronome de décompte REC : il appartient à la session → on l'arrête
-    // avec elle (un métronome lancé à la main n'est pas touché).
-    s.metro.stop_si_rec();
+    // ⚠️ NE PAS arrêter ici le métronome de prise : cette route est appelée
+    // par TOUTE fin de lecture MIDI (y compris quand elle n'a rien à voir avec
+    // l'enregistrement audio en cours). C'était la cause du métronome qui
+    // « disparaissait après quelques mesures ». Le métronome de prise est
+    // arrêté par `POST /metro-stop`, émis par la fin de PRISE elle-même.
     // État de reconnaissance d'accords remis à zéro (idem POST /stop).
     s.live_input.active.lock().unwrap().clear();
     for ch in 0..16u8 {

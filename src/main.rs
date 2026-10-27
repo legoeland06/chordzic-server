@@ -3226,6 +3226,34 @@ mod tests {
         assert_eq!(metro::x_display_from(&dir), Some(":2".to_string()));
     }
 
+    /// Routage réel du flux métronome (`pw-link -l`) : relié au sink demandé ?
+    #[test]
+    fn metro_parse_routage() {
+        // Extraits réels de `pw-link -l` quand le clic sort sur la SoundTouch.
+        let txt = "  |<- alsa_playback.python3.12:output_FL\n\
+bluez_output.D4_36_39_C1_AC_C2.1:playback_FR\n\
+  |<- FluidSynth:output_FR\n\
+  |<- alsa_playback.python3.12:output_FR\n\
+FluidSynth:output_FL\n\
+  |-> bluez_output.D4_36_39_C1_AC_C2.1:playback_FL\n\
+alsa_playback.python3.12:output_FL\n\
+  |-> bluez_output.D4_36_39_C1_AC_C2.1:playback_FL\n\
+alsa_playback.python3.12:output_FR\n\
+  |-> bluez_output.D4_36_39_C1_AC_C2.1:playback_FR\n";
+        let snd = "bluez_output.D4_36_39_C1_AC_C2.1";
+        assert_eq!(metro::parse_routage(txt, Some(snd)), Some(true));
+        // Mauvaise sortie : le flux existe mais ne va PAS là → muet.
+        assert_eq!(metro::parse_routage(txt, Some("alsa_output.usb-Roland")), Some(false));
+        // Sans sortie demandée : il suffit qu'il soit relié quelque part.
+        assert_eq!(metro::parse_routage(txt, None), Some(true));
+        // Aucun flux python dans la sortie → impossible de juger.
+        let sans_metro = "FluidSynth:output_FL\n  |-> bluez_output.X:playback_FL\n";
+        assert_eq!(metro::parse_routage(sans_metro, None), None);
+        // Flux présent mais AUCUN lien (stream ouvert non connecté).
+        let non_relie = "alsa_playback.python3.12:output_FL\n";
+        assert_eq!(metro::parse_routage(non_relie, None), Some(false));
+    }
+
     /// Sinks PipeWire extraits du dump : seuls les Audio/Sink comptent.
     #[test]
     fn metro_parse_sinks() {
