@@ -406,6 +406,7 @@ impl Mode {
     }
 
     /// Degrés CARACTÉRISTIQUES du mode (demi-tons depuis la tonique).
+    #[allow(dead_code)] // métadonnées du mode (couche modale, exposées pour l’UI)
     pub fn characteristic(self) -> &'static [u8] {
         match self {
             Mode::Ionian => &[4, 11],
@@ -419,6 +420,7 @@ impl Mode {
     }
 
     /// Degrés à ÉVITER (notes qui font perdre la couleur du mode).
+    #[allow(dead_code)] // métadonnées du mode (couche modale)
     pub fn avoid(self) -> &'static [u8] {
         match self {
             Mode::Ionian => &[],
@@ -432,6 +434,7 @@ impl Mode {
     }
 
     /// Nom français (affichage).
+    #[allow(dead_code)] // métadonnées du mode (couche modale)
     pub fn label_fr(self) -> &'static str {
         match self {
             Mode::Ionian => "Ionien",
@@ -497,12 +500,15 @@ pub fn mode_step_below(tonic: u8, mode: Mode, pitch: u8) -> Option<u8> {
 }
 
 /// Intervalles de la gamme MAJEURE (demi-tons depuis la tonique).
+#[allow(dead_code)] // gammes de référence (couche modale, utilisées par les tests)
 const SCALE_MAJOR: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
 /// Intervalles de la gamme MINEURE naturelle (éolien).
+#[allow(dead_code)] // gammes de référence (couche modale, utilisées par les tests)
 const SCALE_MINOR: [u8; 7] = [0, 2, 3, 5, 7, 8, 10];
 
 impl Tonality {
     /// Classes de hauteur de la gamme (7 notes).
+    #[allow(dead_code)] // API de gamme (couche modale, vérifiée par les tests)
     pub fn scale_pcs(&self) -> [u8; 7] {
         let base = if self.minor { SCALE_MINOR } else { SCALE_MAJOR };
         let mut out = [0u8; 7];
@@ -513,12 +519,14 @@ impl Tonality {
     }
 
     /// La note (pitch MIDI) appartient-elle à la gamme ?
+    #[allow(dead_code)] // API de gamme (couche modale)
     pub fn contains(&self, pitch: u8) -> bool {
         self.scale_pcs().contains(&(pitch % 12))
     }
 
     /// Note de la gamme immédiatement SOUS `pitch` (1-2 demi-tons) — sert
     /// d'approche diatonique. `None` si aucune (gamme exotique).
+    #[allow(dead_code)] // approche diatonique (couche modale)
     pub fn step_below(&self, pitch: u8) -> Option<u8> {
         for d in 1..=2u8 {
             if pitch >= d + 24 {
@@ -533,6 +541,7 @@ impl Tonality {
 
     /// MASQUE de la gamme (`[bool; 12]` indexé par pitch class) — format
     /// attendu par les générateurs de ligne (walking bass, approches).
+    #[allow(dead_code)] // masque de gamme (couche modale)
     pub fn scale_mask(&self) -> [bool; 12] {
         let mut m = [false; 12];
         for pc in self.scale_pcs() {
@@ -656,6 +665,7 @@ impl KeyMap {
 /// AU-DESSUS de `chord` (jamais de doublon d'une note de l'accord, jamais
 /// hors tessiture). `None` = pas d'extension : tonalité inconnue, aucune note
 /// de gamme disponible, ou option désactivée (l'appelant décide).
+#[allow(dead_code)] // variante historique (sans mode) — conservée pour compatibilité
 pub fn diatonic_extension(chord: &[u8], root: u8, key: Option<Tonality>) -> Option<u8> {
     diatonic_extension_mode(chord, root, key, key.map(|t| Mode::default_for(t.minor)))
 }
@@ -759,6 +769,7 @@ pub fn voicing_regroupe(chord: &[u8]) -> Vec<u8> {
 /// FONDAMENTALE jouée (notes[0]) : l'extension en est un degré, même si le
 /// voicing ne la contient pas (les instruments d'accord ne jouent que les
 /// chord tones).
+#[allow(dead_code)] // variante historique (sans mode) — conservée pour compatibilité
 pub fn harmony_voicing(chord: &[u8], root: u8, key: Option<Tonality>, ext_on: bool) -> Vec<u8> {
     harmony_voicing_mode(
         chord, root, key, ext_on,
