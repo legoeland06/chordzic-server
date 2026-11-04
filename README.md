@@ -182,6 +182,15 @@ des notes enregistrées (transport USB MIDI + ALSA, constant matériel — défa
 | POST | `/export-midi` | **EXPORT MIDI** de l'arrangement (même body que `/render-wav`) → fichier `.mid` : **SMF format 1** multi-pistes (une piste nommée par piste du projet, tempo + signature en piste conducteur) ; `midi_channel` = export d'UNE piste (format 0), `include_muted` = inclure les pistes muettes, `filename` = nom du morceau |
 | (champ) | `tonality: { tonic, minor }` | **TONALITÉ** (assistant d'harmonie, frontend) sur `/play`, `/render-wav`, `/render-notes`, `/export-midi`… : figures diatoniques (**RIFF** puisant dans la gamme, **approche de BREAK**) |
 | GET/POST/DELETE | `/telemetry` | **TÉLÉMÉTRIE D'USAGE LOCALE** — `POST` ingère des compteurs `{kind,id}` (le frontend envoie l'usage des contrôles par lots), `GET` renvoie l'agrégat, `DELETE` remet à zéro. Stockage `~/ChordZIC/telemetry/usage.json`. **Aucune donnée ne quitte la machine** (pas de contenu, pas d'identifiant) |
+| GET | `/metro-devices` | Sinks PipeWire disponibles pour le métronome (leur `node.name` se passe en `sink`) |
+| GET/POST | `/metro-state` · `/metro-start` · `/metro-stop` | **Métronome de prise** : état, démarrage (`bpm`, `signature`, `visual`, `sink`, `volume`, `start_epoch_ms`, `rec`, `dry_run`), arrêt |
+| GET | `/metro-sync` | Écart mesuré entre l'heure demandée et le premier clic (synchro du décompte REC) |
+| POST | `/metro-calibrate` | Calibration acoustique du décalage de sortie du clic |
+| GET | `/pad-samples` | Samples du Push 3 disponibles |
+| POST | `/pad-trigger` · `/pad-stop` | Déclenche un sample de pad (`file`, `volume`, `loop`) / arrête les pads |
+| GET | `/salsa-vars` · `/jazz-vars` | Catalogues de variabilité salsa et jazz (paramètres et bornes servis au panneau ; reggae : `/reggae-vars`) |
+| POST | `/live-input-link` | État du lien d'entrée live (`connected`) |
+| POST | `/rules-influence` | Influence du profil d'apprentissage (`auto`, `influence` 0-100, `full_measures`) |
 
 ## Tracks MIDI par défaut
 
@@ -257,7 +266,7 @@ presets (`~/.local/share/Surge XT/patches_factory`) pour le VST3.
 cargo test --release
 ```
 
-259 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
+439 tests : parseur d'accords, générateur-hôte (repères de phrase, fills,
 breath, déterminisme), patterns drums (jazz/reggae ternaires ET binaires :
 socle fixe, contraintes de contretemps, variations de jeu, fills de toms
 coordonnés, grille 8ème), ghost notes (ternaire + binaire), humanisation
@@ -273,6 +282,12 @@ Surge (scan ≥ 600, best-of, résolution de chemins), SoundFonts,
 normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
+
+- **27/10/2026 — 🧹 Couche modale, snapshots et métronome de prise** : la couche
+  modale est **silencieuse** (0 warning de code mort), les snapshots dorés reggae
+  sont **ré-acceptés** après la refonte des approches modales, et le **métronome de
+  prise survit aux arrêts MIDI** avec une sortie vérifiée (le clic ne se tait plus
+  quand la lecture MIDI s'arrête). Tests : 439 serveur.
 
 - **Balises & annotations avancées (21/10/2026)** — 🏷️ **styles locaux**
   (`<REGGAE>`, `<JAZZ>`, `<SALSA>`, `DRUMS`/`BASSE`, suffixe `T`/`B`),
