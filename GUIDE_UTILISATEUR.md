@@ -39,25 +39,22 @@ automatique et l'aide intégrée à l'application couvrent le reste.
   structure).
 - **La barre de contrôle** : lecture, tempo, signature, style, export.
 
-## 4. Une seule application, trois vues
+## 4. Une seule application, six onglets
 
-Le panneau supérieur propose **trois vues** (le reste de l'écran — grille,
-pistes, transport — est commun) :
+chordZIC n'a qu'**un seul mode** : l'application **est** la vue DAW. Le panneau
+supérieur (rétractable) regroupe **six onglets**, et l'onglet actif est mémorisé :
 
-### 🎼 Vue Live — saisir une grille au clavier
-1. Jouez un accord sur votre clavier MIDI (ou cliquez sur le piano) :
-   **l'accord est reconnu et affiché en grand**.
-2. Cliquez sur l'accord affiché (ou validez) pour l'**insérer dans la grille**.
-3. Enchaînez : la grille se construit mesure après mesure.
+| Onglet | Rôle |
+|---|---|
+| 🎹 **Piano** (défaut) | reconnaissance d'accords : insertion dans la piste, ou dans la grille avec **+ Grille** |
+| 📝 **Structure** | champ d'édition des accords, réorganisation, annotations, tonalité |
+| 🧱 **Capsules** | grille d'accords en capsules groupées |
+| 🎛 **Variabilités** | sous-onglets Salsa / Reggae / Jazz |
+| 🎓 **Apprentissage** | corpus d'exemples, réapprentissage, influence |
+| 🎚 **Mixer** | faders, instruments, MUTE, effets |
 
-### 🎹 Vue Piano — insérer dans une piste
-- L'accord reconnu est inséré en **notes** dans la piste sélectionnée.
-- Le piano suit la piste jouée : les notes s'illuminent au fur et à mesure.
-- Idéal pour répéter un arrangement, travailler une partie, ou jouer par-dessus
-  l'accompagnement (le clavier fait sonner l'instrument de la piste).
-
-### 🎚 Vue Mixer
-- Réglage des pistes : nom, instrument, volume, MUTE, effets.
+> ℹ️ L'ancienne vue 🎼 Live a été supprimée : le bouton **« + Grille »** de
+> l'onglet Piano insère l'accord reconnu dans la grille.
 
 ## 5. Écrire une grille : la notation
 
