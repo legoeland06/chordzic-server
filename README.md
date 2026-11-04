@@ -283,6 +283,11 @@ normalisation anti-saturation, cycle de vie des grilles.
 
 ## Notes de version
 
+- **v2.20.0 (04/11/2026) — 📚 Documentation alignée sur le code** : tableau des
+  routes complété (`/metro-*`, `/pad-*`, `/salsa-vars`, `/jazz-vars`,
+  `/live-input-link`, `/rules-influence`), compteur de tests réel (**439**),
+  note du 27/10. Version `2.19.0` → **`2.20.0`**. 439 tests verts.
+
 - **27/10/2026 — 🧹 Couche modale, snapshots et métronome de prise** : la couche
   modale est **silencieuse** (0 warning de code mort), les snapshots dorés reggae
   sont **ré-acceptés** après la refonte des approches modales, et le **métronome de
