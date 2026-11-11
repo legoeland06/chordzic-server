@@ -80,4 +80,6 @@ pub(crate) struct AppState {
     /// par les routes /corpus et /learn. Jamais lu par le moteur tant que le
     /// branchement (phase 3) n'existe pas → aucune régression de rendu.
     pub(crate) rules: Arc<Mutex<crate::learn::RulesFile>>,
+    /// Hub WebSocket de synchronisation d'état entre clients (observation seule).
+    pub(crate) sync: Arc<crate::sync::SyncHub>,
 }

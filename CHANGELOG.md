@@ -3,6 +3,11 @@
 > Ce fichier reprend l'historique auparavant contenu dans le README.
 > Les entrées sont classées de la plus récente à la plus ancienne.
 
+- **v2.21.0 (11/11/2026) — 🔗 Relais d'état WebSocket (`/ws`)** : hub de
+  diffusion en mémoire (tokio broadcast) et relais pur des messages JSON des
+  clients. Aucune route ni aucun état métier modifié ; en poste unique,
+  l'émetteur ignore son propre écho. Tests : 439 serveur.
+
 - **v2.20.0 (04/11/2026) — 📚 Documentation alignée sur le code** : tableau des
   routes complété (`/metro-*`, `/pad-*`, `/salsa-vars`, `/jazz-vars`,
   `/live-input-link`, `/rules-influence`), compteur de tests réel (**439**),
