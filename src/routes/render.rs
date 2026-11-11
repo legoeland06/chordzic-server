@@ -406,6 +406,16 @@ pub(crate) async fn render_wav(
                 wav = render::slice_wav_from(&wav, start_sec);
             }
 
+            // ── Pistes AUDIO (prises navigateur) : mixées dans le rendu ──
+            // Envoyées par le frontend dans `audio_clips` (mode serveur et
+            // exports). Sans clip, le WAV est renvoyé tel quel.
+            if !b.audio_clips.is_empty() {
+                match crate::audio_mix::mix_audio_clips(wav.clone(), &b.audio_clips) {
+                    Ok(mixed) => wav = mixed,
+                    Err(e) => eprintln!("   ⚠️ mix audio : {e}"),
+                }
+            }
+
             // Mode clic SÉPARÉ : la réponse JSON part après le slice (le
             // main écrit reflète la section demandée).
             if let Some((main_name, click_name)) = sep_names {

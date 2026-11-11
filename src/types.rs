@@ -184,7 +184,29 @@ pub(crate) struct PlayReq {
     /// Exemple : {"9": {"engine":"sfz", "path":"/chemin/ALL.sfz"}}.
     #[serde(default)]
     pub(crate) instruments: Option<std::collections::HashMap<u8, serde_json::Value>>,
+    /// PISTES AUDIO (prises navigateur) à MIXER dans le rendu serveur.
+    /// Chaque clip pointe un fichier de `~/ChordZIC/audio/`.
+    #[serde(default)]
+    pub(crate) audio_clips: Vec<AudioClipReq>,
 }
+
+/// Un clip audio à mixer côté serveur (fichier déjà uploadé).
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug)]
+pub(crate) struct AudioClipReq {
+    pub file: String,
+    #[serde(default)]
+    pub start_sec: f64,
+    #[serde(default)]
+    pub src_start_sec: f64,
+    #[serde(default)]
+    pub duration_sec: f64,
+    #[serde(default = "un")]
+    pub volume: f32,
+    #[serde(default)]
+    pub pan: f32,
+}
+
+pub(crate) fn un() -> f32 { 1.0 }
 
 /// Paramètres du métronome externe pour un enregistrement (voir PlayReq).
 #[derive(serde::Deserialize, Serialize, Clone)]

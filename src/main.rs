@@ -26,6 +26,7 @@
 /// - `grilles`  : sauvegarde/chargement des grilles en JSON
 /// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
 mod audio;
+mod audio_mix;
 mod calib;
 mod chordtheory;
 mod click;
