@@ -22,6 +22,12 @@ pub struct OpenReq {
     pub name: String,
 }
 
+#[derive(Deserialize)]
+pub struct SetReq {
+    pub name: Option<String>,
+    pub doc: Value,
+}
+
 /// GET /session — document courant, ou `{empty:true}`.
 pub async fn get_session(State(s): State<AppState>) -> impl IntoResponse {
     let g = s.session.lock().unwrap();
@@ -55,4 +61,28 @@ pub async fn open_session(State(s): State<AppState>, Json(b): Json<OpenReq>) -> 
     );
     (StatusCode::OK, Json(json!({ "ok": true, "name": b.name, "revision": rev })))
         .into_response()
+}
+
+
+/// POST /session/set — publie un DOCUMENT complet (ouverture/import côté client).
+/// C'est ce qui permet « j'ouvre sur le PC → le Mac suit automatiquement ».
+pub async fn set_session(State(s): State<AppState>, Json(b): Json<SetReq>) -> impl IntoResponse {
+    if !b.doc.is_object() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "doc objet attendu" })))
+            .into_response();
+    }
+    let name = b
+        .name
+        .or_else(|| b.doc.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "session".to_string());
+    let rev = {
+        let mut g = s.session.lock().unwrap();
+        let rev = g.as_ref().map(|x| x.revision).unwrap_or(0) + 1;
+        *g = Some(SessionDoc { name: name.clone(), revision: rev, doc: b.doc });
+        rev
+    };
+    s.sync.publish(
+        json!({ "type": "session", "action": "open", "name": name, "revision": rev }).to_string(),
+    );
+    (StatusCode::OK, Json(json!({ "ok": true, "name": name, "revision": rev }))).into_response()
 }

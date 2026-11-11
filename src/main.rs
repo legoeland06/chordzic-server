@@ -858,6 +858,7 @@ fn build_app(state: AppState) -> Router {
         .route("/ws", get(sync::ws_handler))
         .route("/session", get(session::get_session))
         .route("/session/open", post(session::open_session))
+        .route("/session/set", post(session::set_session))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
