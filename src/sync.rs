@@ -11,6 +11,7 @@
 //! `{"type":"tempo","value":130,"origin":"<uuid>"}`.
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ConnectInfo;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -73,12 +74,14 @@ impl Default for SyncHub {
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle(socket, state))
+    ws.on_upgrade(move |socket| handle(socket, state, addr.ip().to_string()))
 }
 
-async fn handle(mut socket: WebSocket, state: AppState) {
+async fn handle(mut socket: WebSocket, state: AppState, ip: String) {
     let mut rx = state.sync.subscribe();
+    let mut client_id: Option<String> = None;
     state.sync.add_client();
     loop {
         tokio::select! {
@@ -97,9 +100,35 @@ async fn handle(mut socket: WebSocket, state: AppState) {
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Text(t))) => {
-                        if t.len() <= MAX_FRAME {
-                            state.sync.publish(t);
+                        if t.len() > MAX_FRAME {
+                            continue;
                         }
+                        // Messages de présence : consommés par le registre.
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                            match v.get("type").and_then(|x| x.as_str()) {
+                                Some("hello") => {
+                                    if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
+                                        client_id = Some(id.to_string());
+                                    }
+                                    state.clients.hello(&v, ip.clone());
+                                    continue;
+                                }
+                                Some("heartbeat") => {
+                                    state.clients.heartbeat(&v);
+                                    continue;
+                                }
+                                Some("ping") => {
+                                    let pong = serde_json::json!({
+                                        "type": "pong",
+                                        "t": v.get("t").cloned().unwrap_or(serde_json::Value::Null),
+                                    });
+                                    let _ = socket.send(Message::Text(pong.to_string())).await;
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                        }
+                        state.sync.publish(t);
                     }
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(_)) => break,
@@ -107,6 +136,9 @@ async fn handle(mut socket: WebSocket, state: AppState) {
                 }
             }
         }
+    }
+    if let Some(id) = client_id {
+        state.clients.remove(&id);
     }
     state.sync.remove_client();
 }

@@ -27,6 +27,7 @@
 /// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
 mod audio;
 mod audio_mix;
+mod clients;
 mod calib;
 mod chordtheory;
 mod click;
@@ -772,6 +773,29 @@ fn note_loop_window_ms(
 /// En mode standalone, les routes du frontend sont servies par
 /// `frontend_embed::serve`. En mode dev, la route GET / sert l'index.html
 /// statique (le frontend est servi par Vite sur :5176).
+async fn get_clients(axum::extract::State(s): axum::extract::State<AppState>) -> impl axum::response::IntoResponse {
+    axum::Json(s.clients.list())
+}
+
+#[derive(serde::Deserialize)]
+struct ClientActionReq {
+    target: String,
+    action: String,
+    #[serde(default)]
+    payload: serde_json::Value,
+}
+
+async fn client_action(axum::extract::State(s): axum::extract::State<AppState>, axum::Json(b): axum::Json<ClientActionReq>) -> impl axum::response::IntoResponse {
+    let msg = serde_json::json!({
+        "type": "client-action",
+        "target": b.target,
+        "action": b.action,
+        "payload": b.payload,
+    });
+    s.sync.publish(msg.to_string());
+    (axum::http::StatusCode::OK, axum::Json(serde_json::json!({ "ok": true })))
+}
+
 fn build_app(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/play", post(play))
@@ -857,6 +881,8 @@ fn build_app(state: AppState) -> Router {
         .route("/metro-sync", get(metro_sync))
         .route("/metro-calibrate", post(metro_calibrate))
         .route("/ws", get(sync::ws_handler))
+        .route("/clients", get(get_clients))
+        .route("/clients/action", post(client_action))
         .route("/session", get(session::get_session))
         .route("/session/open", post(session::open_session))
         .route("/session/set", post(session::set_session))
@@ -979,6 +1005,7 @@ async fn main() {
 
     let state = AppState {
         sync: Arc::new(sync::SyncHub::new()),
+        clients: Arc::new(clients::ClientsRegistry::new()),
         session: Arc::new(Mutex::new(None)),
         midi,
         midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -1199,7 +1226,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port))
         .await
         .unwrap();
-    axum::serve(listener, app).await.unwrap();
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
 }
 
 #[cfg(test)]
@@ -1646,6 +1673,7 @@ mod tests {
         use std::sync::atomic::{AtomicU16, AtomicU8};
         AppState {
             sync: Arc::new(sync::SyncHub::new()),
+            clients: Arc::new(clients::ClientsRegistry::new()),
             session: Arc::new(Mutex::new(None)),
             midi: Arc::new(Mutex::new(None)),
             midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
