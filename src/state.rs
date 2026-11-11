@@ -82,4 +82,6 @@ pub(crate) struct AppState {
     pub(crate) rules: Arc<Mutex<crate::learn::RulesFile>>,
     /// Hub WebSocket de synchronisation d'état entre clients (observation seule).
     pub(crate) sync: Arc<crate::sync::SyncHub>,
+    /// Session partagée : document courant + révision (modèle B).
+    pub(crate) session: Arc<Mutex<Option<crate::session::SessionDoc>>>,
 }

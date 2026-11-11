@@ -46,6 +46,14 @@ fn secure_path_name(name: &str) -> Option<String> {
     crate::util::secure_path_name_or(name, "grille")
 }
 
+/// Lit le document complet d'une grille sauvegardée (nom → JSON).
+pub fn read_grille_doc(name: &str) -> Option<Value> {
+    let safe = sanitize_name(name);
+    let path = grilles_dir().join(format!("{safe}.json"));
+    let txt = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&txt).ok()
+}
+
 // ─── POST /save ──────────────────────────────────────────────────────────
 /// Écrit ou écrase une grille. Le body est l'objet JSON complet
 /// (format `chordJAVA-grille` v3 + `name` + `savedAt`).

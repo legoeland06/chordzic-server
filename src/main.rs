@@ -44,6 +44,7 @@ mod pads;
 mod kits;
 mod patterns;
 mod state;
+mod session;
 mod sync;
 mod types;
 mod presets;
@@ -855,6 +856,8 @@ fn build_app(state: AppState) -> Router {
         .route("/metro-sync", get(metro_sync))
         .route("/metro-calibrate", post(metro_calibrate))
         .route("/ws", get(sync::ws_handler))
+        .route("/session", get(session::get_session))
+        .route("/session/open", post(session::open_session))
         .route("/save", post(grilles::save_grille))
         .route("/grilles", get(grilles::list_grilles))
         .route("/grilles/:name", get(grilles::get_grille).delete(grilles::delete_grille))
@@ -974,6 +977,7 @@ async fn main() {
 
     let state = AppState {
         sync: Arc::new(sync::SyncHub::new()),
+        session: Arc::new(Mutex::new(None)),
         midi,
         midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         soundfont,
@@ -1640,6 +1644,7 @@ mod tests {
         use std::sync::atomic::{AtomicU16, AtomicU8};
         AppState {
             sync: Arc::new(sync::SyncHub::new()),
+            session: Arc::new(Mutex::new(None)),
             midi: Arc::new(Mutex::new(None)),
             midi_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             soundfont: None,
