@@ -13,6 +13,8 @@
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::IntoResponse;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tokio::sync::broadcast;
 
 use crate::state::AppState;
@@ -26,12 +28,13 @@ pub const MAX_FRAME: usize = 8192;
 #[derive(Clone)]
 pub struct SyncHub {
     tx: broadcast::Sender<String>,
+    clients: Arc<AtomicUsize>,
 }
 
 impl SyncHub {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(CHANNEL_CAP);
-        Self { tx }
+        Self { tx, clients: Arc::new(AtomicUsize::new(0)) }
     }
 
     /// Diffuse un message à tous les abonnés (y compris l'émetteur).
@@ -42,6 +45,21 @@ impl SyncHub {
     /// Nouvel abonné (un par connexion WebSocket).
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.tx.subscribe()
+    }
+
+    /// Enregistre une connexion et diffuse le nouveau nombre de postes.
+    pub fn add_client(&self) -> usize {
+        let n = self.clients.fetch_add(1, Ordering::SeqCst) + 1;
+        self.publish(format!("{{\"type\":\"presence\",\"count\":{}}}", n));
+        n
+    }
+
+    /// Retire une connexion et diffuse le nouveau nombre de postes.
+    pub fn remove_client(&self) -> usize {
+        let prev = self.clients.fetch_sub(1, Ordering::SeqCst);
+        let n = prev.saturating_sub(1);
+        self.publish(format!("{{\"type\":\"presence\",\"count\":{}}}", n));
+        n
     }
 }
 
@@ -61,6 +79,7 @@ pub async fn ws_handler(
 
 async fn handle(mut socket: WebSocket, state: AppState) {
     let mut rx = state.sync.subscribe();
+    state.sync.add_client();
     loop {
         tokio::select! {
             msg = rx.recv() => {
@@ -89,4 +108,5 @@ async fn handle(mut socket: WebSocket, state: AppState) {
             }
         }
     }
+    state.sync.remove_client();
 }
