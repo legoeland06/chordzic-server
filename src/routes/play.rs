@@ -1107,3 +1107,26 @@ pub(crate) fn midi_play_custom(
         println!("🎹 Lecture MIDI Navig terminée : {} notes", sorted.len());
     });
 }
+
+/// POST /server-play — joue un WAV (corps binaire) sur la sortie du SERVEUR.
+/// Utilisé uniquement quand le réglage « Son sur le serveur » est actif.
+/// En cas d'échec, le frontend retombe sur la lecture locale.
+pub(crate) async fn server_play(body: axum::body::Bytes) -> impl IntoResponse {
+    if body.len() < 44 {
+        return (StatusCode::BAD_REQUEST, "WAV vide").into_response();
+    }
+    let path = std::env::temp_dir().join("chordzic_server_play.wav");
+    if let Err(e) = std::fs::write(&path, &body) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+    }
+    match click::play_click_wav(path.to_string_lossy().as_ref(), None, 0, 0) {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    }
+}
+
+/// POST /server-stop — arrête la lecture serveur (sans toucher au reste).
+pub(crate) async fn server_stop() -> impl IntoResponse {
+    click::stop_click();
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}

@@ -92,7 +92,7 @@ use routes::misc::idx;
 use routes::pdf_import::import_grille_pdf;
 use routes::play::{
     conf, navig_last_wav, navig_play, navig_play_midi, navig_stop_midi, note, piano_note, play,
-    stop,
+    server_play, server_stop, stop,
 };
 use routes::render::{
     annotations, export_midi, instruments_list, render_external, render_notes, render_tracks,
@@ -775,6 +775,8 @@ fn build_app(state: AppState) -> Router {
         .route("/play", post(play))
         .route("/config", post(conf))
         .route("/stop", post(stop))
+        .route("/server-play", post(server_play).layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)))
+        .route("/server-stop", post(server_stop))
         .route("/render-wav", post(render_wav))
         .route("/instruments-list", get(instruments_list))
         .route("/render-external", post(render_external))
