@@ -653,7 +653,12 @@ fn select_notes(
     let mut sorted: Vec<_> = notes
         .into_iter()
         .filter(|n| n.start_time < loop_end)
-        .filter(|n| loop_playback || n.start_time + n.duration > start_at)
+        // HORS boucle (scrub) : on ne garde QUE les notes qui commencent à
+        // partir de la tête. Avant, une note commencée avant mais finissant
+        // après était conservée avec un horodatage déjà écoulé : le scheduler
+        // l'émettait IMMÉDIATEMENT, avec toutes ses voisines → « mur de son »
+        // au déplacement de la tête (mesuré 14/11).
+        .filter(|n| loop_playback || n.start_time >= start_at - 1e-6)
         .collect();
     sorted.sort_by(|a, b| a.start_time.partial_cmp(&b.start_time).unwrap_or(std::cmp::Ordering::Equal));
     sorted
@@ -1562,6 +1567,16 @@ mod tests {
         // Avec boucle : même note gardée (elle rejouera aux cycles suivants)
         let sel = select_notes(notes, true, 12.0, 0.0, 32.0);
         assert_eq!(sel.len(), 2);
+
+        // ⚠️ NON-RÉGRESSION « mur de son » (14/11) : une note COMMENCÉE avant
+        // la tête et finissant après était conservée avec un horodatage déjà
+        // écoulé → émise immédiatement au seek. Elle doit être ignorée.
+        let chevauche = vec![note(10.0, 4.0), note(12.0, 1.0)];
+        let sel = select_notes(chevauche.clone(), false, 12.0, 0.0, 32.0);
+        assert_eq!(sel.len(), 1, "seule la note partant à la tête doit rester");
+        assert_eq!(sel[0].start_time, 12.0);
+        // En boucle, cette note reste (elle rejoue aux passes suivantes).
+        assert_eq!(select_notes(chevauche, true, 12.0, 0.0, 32.0).len(), 2);
     }
 
     /// filter_excluded : le canal exclu (play-along REC) ne sort AUCUNE note.
