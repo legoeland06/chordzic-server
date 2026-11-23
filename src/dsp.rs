@@ -523,6 +523,7 @@ pub fn apply_volume_curve(
     curve: &crate::types::AutomationCurve,
     tempo: u32,
     map: &[(f64, u32)],
+    offset_sec: f64,
 ) -> Vec<u8> {
     if !curve.enabled || curve.points.is_empty() || wav.len() < 44 || &wav[0..4] != b"RIFF" {
         return wav.to_vec();
@@ -561,7 +562,9 @@ pub fn apply_volume_curve(
     let frames = data_len / (2 * channels);
     let mut out = wav.to_vec();
     for f in 0..frames {
-        let sec = f as f64 / rate;
+        // OFFSET : un export de SECTION repart de t=0 alors que la courbe est
+        // exprimée en temps ABSOLUS (beats du morceau).
+        let sec = offset_sec + f as f64 / rate;
         let beat = sec_to_beat(sec) as f32;
         let v = match curve.value_at(beat) { Some(x) => x, None => 127.0 };
         let g = (v / 127.0).clamp(0.0, 1.0);

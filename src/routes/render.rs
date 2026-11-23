@@ -417,8 +417,10 @@ pub(crate) async fn render_wav(
             // ── Export de section [L, R[ : coupe le début (les notes avant
             // le locator gauche ne sont pas exportées — la fin est déjà
             // limitée par la durée de rendu calculée plus haut).
+            let mut section_offset_sec = 0.0f64;
             if let Some(start) = b.section_start {
                 let start_sec = start.max(0.0) * tempo_us / 1e6;
+                section_offset_sec = start_sec;
                 wav = render::slice_wav_from(&wav, start_sec);
             }
 
@@ -449,7 +451,7 @@ pub(crate) async fn render_wav(
             if let Some(auto) = b.automation.get("master") {
                 if let Some(cv) = auto.volume.as_ref() {
                     if cv.enabled && !cv.points.is_empty() {
-                        wav = crate::dsp::apply_volume_curve(&wav, cv, rcfg.tempo, &rcfg.tempo_map);
+                        wav = crate::dsp::apply_volume_curve(&wav, cv, rcfg.tempo, &rcfg.tempo_map, section_offset_sec);
                     }
                 }
             }
