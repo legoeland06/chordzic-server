@@ -436,6 +436,14 @@ pub(crate) async fn render_wav(
                 return (StatusCode::OK, axum::Json(json)).into_response();
             }
 
+            // AUTOMATION du bus master : courbe de volume appliquée au WAV final.
+            if let Some(auto) = b.automation.get("master") {
+                if let Some(cv) = auto.volume.as_ref() {
+                    if cv.enabled && !cv.points.is_empty() {
+                        wav = crate::dsp::apply_volume_curve(&wav, cv, rcfg.tempo, &rcfg.tempo_map);
+                    }
+                }
+            }
             // BUS MASTER (piste master du mixeur) : compresseur + limiteur.
             if let Some(m) = b.master.as_ref() {
                 if m.comp || m.limiter {

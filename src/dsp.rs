@@ -514,3 +514,64 @@ mod master_tests {
         let _ = p0;
     }
 }
+
+/// Applique une COURBE DE VOLUME (automation du bus master) au WAV final.
+/// `v` en 0…127 (comme CC11) → gain linéaire v/127, interpolé au beat courant
+/// (carte de tempo). Aucun effet si la courbe est inactive.
+pub fn apply_volume_curve(
+    wav: &[u8],
+    curve: &crate::types::AutomationCurve,
+    tempo: u32,
+    map: &[(f64, u32)],
+) -> Vec<u8> {
+    if !curve.enabled || curve.points.is_empty() || wav.len() < 44 || &wav[0..4] != b"RIFF" {
+        return wav.to_vec();
+    }
+    // Localisation du chunk data + format
+    let mut pos = 12usize;
+    let (mut data_off, mut data_len, mut channels, mut rate) = (0usize, 0usize, 2usize, 44100f64);
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let len = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        let body = pos + 8;
+        if id == b"fmt " && body + 16 <= wav.len() {
+            channels = u16::from_le_bytes([wav[body + 2], wav[body + 3]]) as usize;
+            rate = u32::from_le_bytes([wav[body + 4], wav[body + 5], wav[body + 6], wav[body + 7]]) as f64;
+        } else if id == b"data" {
+            data_off = body;
+            data_len = len.min(wav.len().saturating_sub(body));
+            break;
+        }
+        pos = body + len + (len & 1);
+    }
+    if data_off == 0 || channels == 0 { return wav.to_vec(); }
+
+    // sec → beat (intégration par morceaux de la carte de tempo)
+    let sec_to_beat = |sec: f64| -> f64 {
+        let (mut b, mut bpm, mut t) = (0.0f64, tempo.max(1) as f64, 0.0f64);
+        for (eb, v) in map.iter() {
+            if *eb <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+            let span = (eb - b) * 60.0 / bpm;
+            if t + span > sec { break; }
+            t += span; b = *eb; bpm = (*v).max(1) as f64;
+        }
+        b + (sec - t) * bpm / 60.0
+    };
+
+    let frames = data_len / (2 * channels);
+    let mut out = wav.to_vec();
+    for f in 0..frames {
+        let sec = f as f64 / rate;
+        let beat = sec_to_beat(sec) as f32;
+        let v = match curve.value_at(beat) { Some(x) => x, None => 127.0 };
+        let g = (v / 127.0).clamp(0.0, 1.0);
+        for c in 0..channels {
+            let o = data_off + (f * channels + c) * 2;
+            if o + 1 >= out.len() { break; }
+            let s = i16::from_le_bytes([out[o], out[o + 1]]) as f32 * g;
+            let s = s.round().clamp(-32768.0, 32767.0) as i16;
+            out[o..o + 2].copy_from_slice(&s.to_le_bytes());
+        }
+    }
+    out
+}
