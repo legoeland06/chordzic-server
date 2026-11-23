@@ -236,9 +236,13 @@ pub(crate) async fn render_wav(
     };
 
     // Utiliser la SoundFont détectée automatiquement
-    let sf_path = s.soundfont.as_deref().unwrap_or(
-        "/usr/share/sounds/sf3/MuseScore_General_Full.sf3"
-    );
+    // BANQUE : celle demandée (player / utilisateur) si elle existe, sinon
+    // celle du serveur, sinon le fallback MuseScore.
+    let sf_path = b.soundfont.as_deref()
+        .filter(|p| std::path::Path::new(p).exists())
+        .or(s.soundfont.as_deref())
+        .unwrap_or("/usr/share/sounds/sf3/MuseScore_General_Full.sf3");
+    println!("🎚 render-wav : banque {}", sf_path);
 
     // Durée totale en secondes — limitée à la section [L, R[ si demandée
     // (l'export entre les locators ne rend que la partie utile).

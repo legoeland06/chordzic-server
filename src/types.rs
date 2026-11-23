@@ -185,6 +185,11 @@ pub(crate) struct PlayReq {
     /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
     #[serde(default)]
     pub(crate) filename: Option<String>,
+    /// BANQUE DE SON utilisée pour CE rendu (chemin .sf2/.sf3). Absent =
+    /// banque du serveur (find_soundfont). Permet au player d'utiliser la
+    /// MÊME banque que le moteur live choisi par l'utilisateur.
+    #[serde(default)]
+    pub(crate) soundfont: Option<String>,
     /// BUS MASTER (piste master du mixeur) : compresseur + limiteur sur le WAV final.
     /// Absent = aucun traitement (comportement historique).
     #[serde(default)]
