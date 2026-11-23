@@ -138,6 +138,8 @@ pub(crate) async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
                 s.metro.clone(),
                 b.metro_rec.clone(),
                 rcfg.tempo_map.clone(),
+                b.automation.clone(),
+                Arc::new(std::sync::atomic::AtomicU64::new(0)),
             );
         } else if let Some(ref n) = b.notes {
             let v = n.clone();
@@ -388,6 +390,14 @@ pub(crate) async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<Pla
         return (StatusCode::BAD_REQUEST, "Aucune note à jouer").into_response();
     }
 
+    if !b.automation.is_empty() {
+        let actives: Vec<String> = b.automation.iter()
+            .filter(|(_, a)| a.pitch.as_ref().map_or(false, |p| p.enabled && !p.points.is_empty())
+                || a.volume.as_ref().map_or(false, |v| v.enabled && !v.points.is_empty()))
+            .map(|(k, _)| k.clone()).collect();
+        println!("🎛 automatisation : {} canal(aux) actif(s) {:?}", actives.len(), actives);
+    }
+
     let midi = s.midi.clone();
     let guard = midi.lock().unwrap();
     match guard.as_ref() {
@@ -402,6 +412,7 @@ pub(crate) async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<Pla
             let loop_start = b.loop_start.unwrap_or(0.0);
             let loop_end = b.loop_end.unwrap_or(0.0);
             let loop_end = if loop_end > loop_start + 0.01 { loop_end } else { total_beats };
+            let started_at = Arc::new(std::sync::atomic::AtomicU64::new(0));
             midi_play_custom(
                 link.handle.clone(),
                 all_notes.clone(),
@@ -421,15 +432,44 @@ pub(crate) async fn navig_play_midi(State(s): State<AppState>, Json(b): Json<Pla
                 s.live_input.rec.clone(),
                 // Clic serveur : coupé si le métronome EXTERNE fait le
                 // décompte et la prise (sinon deux métronomes en même temps).
-                b.metro_rec.is_none(),
+                b.metro_rec.is_none() && !b.no_click,
                 s.metro.clone(),
                 b.metro_rec.clone(),
                 rcfg.tempo_map.clone(),
+                b.automation.clone(),
+                started_at.clone(),
             );
             drop(guard);
+            // Attendre que le thread ait publié son instant de départ (≤ 200 ms).
+            // Attente de l'instant de départ (≤ 200 ms). NOTE : ce handler est
+            // async ; l'attente reste bloquante (thread::sleep) car le déporter
+            // rend le future non-Send (valeurs non-Send conservées). À
+            // restructurer (canal oneshot) dans un lot dédié.
+            let mut waited = 0u32;
+            while started_at.load(std::sync::atomic::Ordering::SeqCst) == 0 && waited < 200 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                waited += 1;
+            }
+            let started_ms = started_at.load(std::sync::atomic::Ordering::SeqCst);
+            // INSTANT RÉEL DE LA PREMIÈRE NOTE : le thread ajoute un PRÉ-ROLL
+            // (métronome externe, ~900 ms) + `rec_after_beats` avant de jouer.
+            // C'est cette référence que le client doit utiliser pour caler son
+            // décompte (sinon blanc entre le dernier clic et l'accompagnement).
+            let rec_delay_ms = b.rec_after_beats
+                .map(|rb| crate::render::beat_to_sec(rb.max(0.0), b.tempo, &rcfg.tempo_map) * 1000.0)
+                .unwrap_or(0.0);
+            let preroll_ms = b.metro_rec.as_ref()
+                .map(|m| m.preroll_ms.unwrap_or(900) as f64)
+                .unwrap_or(0.0);
+            let music_at_ms = if started_ms > 0 {
+                started_ms + preroll_ms.round() as u64 + rec_delay_ms.round() as u64
+            } else { 0 };
             let dur = all_notes.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max)
                 * tempo_us_of(b.tempo) / 1e6;
-            (StatusCode::OK, axum::Json(serde_json::json!({ "ok": true, "notes": all_notes.len(), "duration_sec": dur.round() }))).into_response()
+            (StatusCode::OK, axum::Json(serde_json::json!({
+                "ok": true, "notes": all_notes.len(), "duration_sec": dur.round(),
+                "started_at_ms": started_ms, "music_at_ms": music_at_ms
+            }))).into_response()
         }
         None => (StatusCode::INTERNAL_SERVER_ERROR, "Aucun port MIDI connecté").into_response(),
     }
@@ -748,6 +788,8 @@ pub(crate) fn midi_play_custom(
     metro: Arc<metro::MetroState>,
     metro_rec: Option<MetroRecReq>,
     tempo_map: Vec<(f64, u32)>,
+    automation: std::collections::HashMap<String, crate::types::TrackAutomation>,
+    started_at: Arc<std::sync::atomic::AtomicU64>,
 ) {
     std::thread::spawn(move || {
         use std::sync::atomic::Ordering;
@@ -964,6 +1006,99 @@ pub(crate) fn midi_play_custom(
         }
 
         let start = std::time::Instant::now();
+        // MESURE EXACTE du départ : epoch ms au moment précis où le scheduler
+        // commence. Le handler la renvoie au client, qui s'aligne dessus.
+        started_at.store(crate::util::epoch_ms(), std::sync::atomic::Ordering::SeqCst);
+        // ── AUTOMATISATION TEMPS RÉEL (pitch / volume) ──────────────────
+        // Thread séparé, calé sur la MÊME horloge `start` que les notes :
+        // il échantillonne les courbes et envoie pitch-bend / CC11 sans
+        // toucher au tas d'événements du scheduler.
+        if !automation.is_empty() {
+            let auto = automation.clone();
+            let h2 = handle.clone();
+            let gen_ref2 = gen_ref.clone();
+            let tmap = tempo_map.clone();
+            let delay_sec = start_offset_ms as f64 / 1000.0 + rec_delay_ms / 1000.0;
+            std::thread::spawn(move || {
+                use std::sync::atomic::Ordering as O;
+                let base_sec = crate::render::beat_to_sec(start_at, tempo, &tmap);
+                let loop_start_sec = crate::render::beat_to_sec(loop_start, tempo, &tmap);
+                let loop_end_sec = crate::render::beat_to_sec(loop_end, tempo, &tmap);
+                let end_sec = crate::render::beat_to_sec(total_beats, tempo, &tmap);
+                let pass0 = (loop_end_sec - base_sec).max(0.0);
+                let loop_len = (loop_end_sec - loop_start_sec).max(0.001);
+                {
+                    let mut c = h2.lock().unwrap();
+                    for (k, ta) in &auto {
+                        let has_vol = ta.volume.as_ref().map_or(false, |v| v.enabled && !v.points.is_empty());
+                        if has_vol {
+                            // PRÉCÉDENCE : la courbe pilote le niveau réel → volume
+                            // de piste (CC7) forcé au maximum, CC11 module ensuite.
+                            if let Ok(ch) = k.parse::<u8>() { if ch <= 15 { midi::snd(&mut c, &[0xB0 | ch, 7, 127]); } }
+                        }
+                        let has_pitch = ta.pitch.as_ref().map_or(false, |p| p.enabled && !p.points.is_empty());
+                        if !has_pitch { continue; }
+                        if let Ok(ch) = k.parse::<u8>() {
+                            if ch <= 15 {
+                                midi::snd(&mut c, &[0xB0 | ch, 101, 0]);
+                                midi::snd(&mut c, &[0xB0 | ch, 100, 0]);
+                                midi::snd(&mut c, &[0xB0 | ch, 6, 12]);
+                                midi::snd(&mut c, &[0xB0 | ch, 38, 0]);
+                            }
+                        }
+                    }
+                }
+                let mut last_pitch: std::collections::HashMap<u8, f32> = std::collections::HashMap::new();
+                let mut last_vol: std::collections::HashMap<u8, f32> = std::collections::HashMap::new();
+                loop {
+                    if gen_ref2.load(O::Relaxed) != gen { break; }
+                    let t = start.elapsed().as_secs_f64() - delay_sec;
+                    if t < 0.0 { std::thread::sleep(std::time::Duration::from_millis(10)); continue; }
+                    if !loop_playback && t > (end_sec - base_sec) + 0.05 {
+                        let mut c = h2.lock().unwrap();
+                        for (k, ta) in &auto {
+                            if ta.pitch.as_ref().map_or(false, |p| p.enabled && !p.points.is_empty()) {
+                                if let Ok(ch) = k.parse::<u8>() { if ch <= 15 { midi::snd(&mut c, &[0xE0 | ch, 0, 64]); } }
+                            }
+                        }
+                        break;
+                    }
+                    let beat_sec = if t <= pass0 || !loop_playback {
+                        base_sec + t
+                    } else {
+                        loop_start_sec + ((t - pass0) % loop_len)
+                    };
+                    let beat = crate::render::sec_to_beat(beat_sec, tempo, &tmap) as f32;
+                    let mut c = h2.lock().unwrap();
+                    for (k, ta) in &auto {
+                        let Ok(ch) = k.parse::<u8>() else { continue };
+                        if ch > 15 { continue; }
+                        if let Some(p) = ta.pitch.as_ref() {
+                            if let Some(v) = p.value_at(beat) {
+                                let changed = last_pitch.get(&ch).map_or(true, |l| (l - v).abs() > 0.03);
+                                if changed {
+                                    last_pitch.insert(ch, v);
+                                    let norm = (v / 12.0).clamp(-1.0, 1.0);
+                                    let val = (8192.0 + norm * 8191.0).round().clamp(0.0, 16383.0) as u16;
+                                    midi::snd(&mut c, &[0xE0 | ch, (val & 0x7F) as u8, ((val >> 7) & 0x7F) as u8]);
+                                }
+                            }
+                        }
+                        if let Some(vol) = ta.volume.as_ref() {
+                            if let Some(v) = vol.value_at(beat) {
+                                let changed = last_vol.get(&ch).map_or(true, |l| (l - v).abs() > 0.5);
+                                if changed {
+                                    last_vol.insert(ch, v);
+                                    midi::snd(&mut c, &[0xB0 | ch, 11, v.round().clamp(0.0, 127.0) as u8]);
+                                }
+                            }
+                        }
+                    }
+                    drop(c);
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            });
+        }
         let now_ms = || start.elapsed().as_secs_f64() * 1000.0;
         // Initialisation : premiers note-on + premier clic (seulement si le
         // clic est demandé — le mode Live classique n'a pas de clic serveur).

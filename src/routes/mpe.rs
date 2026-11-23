@@ -2,7 +2,7 @@
 //!
 //! Extraites de `main.rs` (découpage du 24/09/2026) — logique inchangée.
 
-use axum::{extract::State, response::IntoResponse, Json};
+use axum::{extract::{Query, State}, response::IntoResponse, Json};
 
 use serde::Deserialize;
 
@@ -286,12 +286,26 @@ pub(crate) struct RecMidiReq {
     enabled: bool,
 }
 
+/// Remet les contrôleurs à zéro sur un canal (CC121) — évite qu'un état
+/// résiduel (pédale, bend) survive d'une prise à l'autre.
+fn sx_reset_controllers(s: &AppState, ch: u8) {
+    monitor_send(s, &[0xB0 | (ch & 0x0F), 121, 0]);
+}
+
 pub(crate) async fn rec_midi(State(s): State<AppState>, Json(b): Json<RecMidiReq>) -> impl IntoResponse {
     let mut rec = s.live_input.rec.lock().unwrap();
     if b.enabled {
         if rec.is_none() {
             *rec = Some(live_input::RecSession::new());
         }
+        // RESET DES ÉTATS COLLANTS avant la prise : une pédale de sustain ou
+        // des notes laissées actives sur le canal d'écho font « brouaah »
+        // pendant tout l'enregistrement (aucun note-off ne les coupe).
+        let echo = *s.live_input.echo.lock().unwrap();
+        let ch = echo.channel.unwrap_or(0) & 0x0F;
+        monitor_send(&s, &[0xB0 | ch, 64, 0]);   // sustain OFF
+        monitor_send(&s, &[0xB0 | ch, 123, 0]);  // all notes off
+        sx_reset_controllers(&s, ch);
         axum::Json(serde_json::json!({ "ok": true }))
     } else {
         let started = rec.is_some(); // session activée par le décompte serveur ?
@@ -299,14 +313,40 @@ pub(crate) async fn rec_midi(State(s): State<AppState>, Json(b): Json<RecMidiReq
         drop(rec);
         // Fin de prise : le métronome de décompte REC n'a plus lieu de tourner.
         s.metro.stop_si_rec();
+        // FIN DE PRISE : on rend la main proprement au clavier.
+        let echo = *s.live_input.echo.lock().unwrap();
+        let ch = echo.channel.unwrap_or(0) & 0x0F;
+        monitor_send(&s, &[0xB0 | ch, 64, 0]);
+        monitor_send(&s, &[0xB0 | ch, 123, 0]);
         axum::Json(serde_json::json!({ "ok": true, "notes": notes, "expr": expr, "started": started }))
     }
 }
 
-/// GET /rec-midi-state — notes en cours d'enregistrement (polling direct pour
-/// l'affichage temps réel dans le piano roll).
-pub(crate) async fn rec_midi_state(State(s): State<AppState>) -> impl IntoResponse {
+/// GET /rec-midi-state?since=n — notes en cours d'enregistrement, INCRÉMENTAL.
+///
+/// Ne copie que les événements AJOUTÉS depuis l'index `since` : avant, on
+/// clonait tout le tableau sous verrou à chaque appel (8 Hz) — le thread
+/// d'entrée MIDI attendait ce verrou pour enregistrer les note-off, d'où des
+/// notes qui ne s'arrêtaient plus (« brouaah » pendant la prise).
+#[derive(Deserialize, Default)]
+pub(crate) struct RecStateQuery {
+    #[serde(default)]
+    since: usize,
+}
+
+pub(crate) async fn rec_midi_state(
+    State(s): State<AppState>,
+    Query(q): Query<RecStateQuery>,
+) -> impl IntoResponse {
     let rec = s.live_input.rec.lock().unwrap();
-    let notes = rec.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
-    axum::Json(serde_json::json!({ "notes": notes }))
+    let (notes, total) = match rec.as_ref() {
+        Some(r) => {
+            let total = r.notes.len();
+            let start = q.since.min(total);
+            (r.notes[start..].to_vec(), total)
+        }
+        None => (Vec::new(), 0),
+    };
+    drop(rec);
+    axum::Json(serde_json::json!({ "notes": notes, "total": total }))
 }

@@ -323,3 +323,194 @@ mod tests {
         assert!(rms(&out) > 0.0);
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// BUS MASTER — compresseur + limiteur (piste master du mixeur, 23/11/2026)
+// ═══════════════════════════════════════════════════════════════════════════
+// But : « la sortie WAV manque de pêche ». Un compresseur (seuil/ratio/
+// attaque/relâche + makeup) resserre la dynamique, un limiteur brickwall
+// (lookahead 2 ms) garantit un plafond sans écrêtage dur. Traitement
+// déterministe, sans état : même entrée → même sortie.
+
+/// Réglages du bus master — tous optionnels, défauts « punch » raisonnables.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct MasterCfg {
+    #[serde(default)]
+    pub comp: bool,
+    #[serde(default)]
+    pub limiter: bool,
+    #[serde(default = "m_thr")]
+    pub threshold_db: f32,
+    #[serde(default = "m_ratio")]
+    pub ratio: f32,
+    #[serde(default = "m_attack")]
+    pub attack_ms: f32,
+    #[serde(default = "m_release")]
+    pub release_ms: f32,
+    #[serde(default = "m_makeup")]
+    pub makeup_db: f32,
+    #[serde(default = "m_ceiling")]
+    pub ceiling_db: f32,
+}
+fn m_thr() -> f32 { -12.0 }
+fn m_ratio() -> f32 { 2.0 }
+fn m_attack() -> f32 { 15.0 }
+fn m_release() -> f32 { 150.0 }
+fn m_makeup() -> f32 { 4.0 }
+fn m_ceiling() -> f32 { -1.0 }
+
+impl Default for MasterCfg {
+    fn default() -> Self {
+        Self { comp: false, limiter: false, threshold_db: m_thr(), ratio: m_ratio(),
+               attack_ms: m_attack(), release_ms: m_release(), makeup_db: m_makeup(),
+               ceiling_db: m_ceiling() }
+    }
+}
+
+/// Applique le bus master à un WAV PCM 16 bits (stéréo 44,1 kHz).
+pub fn master_bus(wav: &[u8], cfg: &MasterCfg) -> Vec<u8> {
+    // Localise le chunk « data » (header canonique : 44 octets, mais on parcourt).
+    if wav.len() < 44 || &wav[0..4] != b"RIFF" {
+        return wav.to_vec();
+    }
+    let mut pos = 12usize;
+    let mut data_off = 0usize;
+    let mut data_len = 0usize;
+    let mut channels = 2usize;
+    let mut rate = 44100f32;
+    while pos + 8 <= wav.len() {
+        let id = &wav[pos..pos + 4];
+        let len = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        let body = pos + 8;
+        if id == b"fmt " && body + 16 <= wav.len() {
+            channels = u16::from_le_bytes([wav[body + 2], wav[body + 3]]) as usize;
+            rate = u32::from_le_bytes([wav[body + 4], wav[body + 5], wav[body + 6], wav[body + 7]]) as f32;
+        } else if id == b"data" {
+            data_off = body;
+            data_len = len.min(wav.len().saturating_sub(body));
+            break;
+        }
+        pos = body + len + (len & 1);
+    }
+    if data_off == 0 || data_len < 2 || channels == 0 {
+        return wav.to_vec();
+    }
+    let frames = data_len / (2 * channels);
+    let mut buf: Vec<f32> = Vec::with_capacity(frames * channels);
+    for i in 0..frames * channels {
+        let o = data_off + i * 2;
+        if o + 1 >= wav.len() { break; }
+        buf.push(i16::from_le_bytes([wav[o], wav[o + 1]]) as f32 / 32768.0);
+    }
+    let frames = buf.len() / channels;
+
+    let thr = 10f32.powf(cfg.threshold_db / 20.0);
+    let ratio = cfg.ratio.max(1.0);
+    let makeup = 10f32.powf(cfg.makeup_db / 20.0);
+    let ceiling = 10f32.powf(cfg.ceiling_db / 20.0);
+    let atk = (-1.0 / (cfg.attack_ms.max(0.1) * 0.001 * rate)).exp();
+    let rel = (-1.0 / (cfg.release_ms.max(1.0) * 0.001 * rate)).exp();
+
+    // 1) Compresseur (détecteur de crête stéréo-lié, gain lissé).
+    let mut env = 0.0f32;          // niveau détecté
+    let mut gr = 1.0f32;           // réduction de gain courante (linéaire)
+    if cfg.comp {
+        for f in 0..frames {
+            let base = f * channels;
+            let mut peak = 0.0f32;
+            for c in 0..channels { peak = peak.max(buf[base + c].abs()); }
+            // Détecteur d'enveloppe : montée à l'attaque, descente à la relâche.
+            env = if peak > env { atk * env + (1.0 - atk) * peak }
+                  else { rel * env + (1.0 - rel) * peak };
+            let target = if env > thr { (env / thr).powf(1.0 / ratio - 1.0) } else { 1.0 };
+            // lissage de la réduction (attaque rapide, relâche douce)
+            let coef = if target < gr { atk } else { rel };
+            gr = coef * gr + (1.0 - coef) * target;
+            for c in 0..channels { buf[base + c] *= gr; }
+        }
+    }
+
+    // 2) Makeup.
+    if cfg.comp { for s in buf.iter_mut() { *s *= makeup; } }
+
+    // 3) Limiteur brickwall à lookahead (2 ms) : jamais au-dessus du plafond.
+    if cfg.limiter {
+        let la = ((0.002 * rate) as usize).max(1);
+        let mut gains: Vec<f32> = Vec::with_capacity(frames);
+        for f in 0..frames {
+            let base = f * channels;
+            let mut peak = 0.0f32;
+            for c in 0..channels { peak = peak.max(buf[base + c].abs()); }
+            gains.push(if peak > ceiling { ceiling / peak } else { 1.0 });
+        }
+        // min glissant sur la fenêtre de lookahead
+        let mut window: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
+        let mut limit = vec![1.0f32; frames];
+        for f in 0..frames {
+            window.push_back(gains[f]);
+            while window.len() > la { window.pop_front(); }
+            let m = window.iter().cloned().fold(1.0f32, f32::min);
+            limit[f] = m;
+        }
+        let mut g = 1.0f32;
+        for f in 0..frames {
+            // relâche douce vers 1.0, attaque instantanée quand il faut limiter
+            g = if limit[f] < g { limit[f] } else { g + (limit[f] - g) * (1.0 - rel) };
+            let base = f * channels;
+            for c in 0..channels { buf[base + c] *= g; }
+        }
+    }
+
+    // 4) Réécriture 16 bits (sécurité : clamp).
+    for s in buf.iter_mut() {
+        if *s > 1.0 { *s = 1.0; }
+        if *s < -1.0 { *s = -1.0; }
+    }
+    let mut out = wav.to_vec();
+    for (i, s) in buf.iter().enumerate() {
+        let o = data_off + i * 2;
+        if o + 1 >= out.len() { break; }
+        let v = (s * 32767.0).round().clamp(-32768.0, 32767.0) as i16;
+        out[o..o + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod master_tests {
+    use super::*;
+
+    fn wav_sine(fs: f32, secs: f32, amp: f32) -> Vec<u8> {
+        let n = (fs * secs) as usize;
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            let v = amp * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / fs).sin();
+            l.push(v); r.push(v);
+        }
+        crate::engine::write_i16_wav_stereo(&l, &r, fs as u32).expect("wav")
+    }
+
+    fn stats(wav: &[u8]) -> (f32, f32) {
+        // (peak, rms) sur les échantillons après l'en-tête canonique
+        let mut peak = 0.0f32; let mut acc = 0.0f64; let mut n = 0usize;
+        let mut i = 44;
+        while i + 1 < wav.len() {
+            let v = i16::from_le_bytes([wav[i], wav[i + 1]]) as f32 / 32768.0;
+            peak = peak.max(v.abs()); acc += (v as f64) * (v as f64); n += 1; i += 2;
+        }
+        (peak, (acc / n.max(1) as f64).sqrt() as f32)
+    }
+
+    #[test]
+    fn master_bus_compresse_et_limite() {
+        let wav = wav_sine(44100.0, 0.5, 0.5);
+        let (p0, r0) = stats(&wav);
+        let cfg = MasterCfg { comp: true, limiter: true, makeup_db: 6.0, ..Default::default() };
+        let out = master_bus(&wav, &cfg);
+        let (p1, r1) = stats(&out);
+        assert!(p1 <= 10f32.powf(-1.0 / 20.0) * 1.02, "plafond dépassé : {p1}");
+        assert!(r1 > r0, "le bus master doit densifier : rms {r0} → {r1}");
+        let _ = p0;
+    }
+}

@@ -1066,6 +1066,25 @@ pub fn beat_to_sec(beat: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
     sec + (beat - b0).max(0.0) * 60.0 / bpm
 }
 
+/// INVERSE de `beat_to_sec` : secondes → temps (beats), carte des tempi incluse.
+/// Utilisé par l'automatisation temps réel (position courante → valeur de courbe).
+pub fn sec_to_beat(sec: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
+    let mut acc = 0.0f64;
+    let mut b0 = 0.0f64;
+    let mut bpm = tempo.max(1) as f64;
+    for (b, v) in map {
+        if *b <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+        let seg = (b - b0) * 60.0 / bpm;
+        if acc + seg >= sec {
+            return b0 + (sec - acc) * bpm / 60.0;
+        }
+        acc += seg;
+        b0 = *b;
+        bpm = (*v).max(1) as f64;
+    }
+    b0 + (sec - acc).max(0.0) * bpm / 60.0
+}
+
 impl RenderCfg {
     /// Démarre un `RenderCfg` depuis les DÉFAUTS (voir `RenderCfgBuilder`).
     pub fn builder() -> RenderCfgBuilder { RenderCfgBuilder { cfg: RenderCfg::default() } }
@@ -5327,6 +5346,69 @@ impl CustomNote {
 
 /// Génère un SMF à partir de notes personnalisées (PianoRoll).
 /// Remplace la génération automatique par accord.
+
+/// Ajoute au flux SMF les événements d'AUTOMATISATION d'un canal :
+///  - `pitch`  : RPN 0,0 (plage ±12 demi-tons) puis pitch-bend échantillonné
+///               toutes les 0,05 beat — glissando continu ;
+///  - `volume` : CC11 (expression) échantillonné sur la courbe.
+///
+/// Une courbe inactive ou vide n'émet RIEN : le comportement historique est
+/// strictement préservé quand l'automatisation n'est pas utilisée.
+fn push_automation_events(
+    evs: &mut Vec<Ev>,
+    automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
+    tpb: u32,
+    total_beats: f64,
+) {
+    use crate::types::AutomationCurve;
+    const STEP: f32 = 0.05;
+    let last_tick = (total_beats * tpb as f64).round() as u32;
+
+    for (key, ta) in automation {
+        let Ok(ch) = key.parse::<u8>() else { continue };
+        if ch > 15 { continue; }
+
+        if let Some(pitch) = ta.pitch.as_ref() {
+            if pitch.enabled && !pitch.points.is_empty() {
+                // Plage de pitch-bend = ±12 demi-tons (RPN 0,0).
+                e(evs, 0, &[0xB0 | ch, 101, 0]);
+                e(evs, 0, &[0xB0 | ch, 100, 0]);
+                e(evs, 0, &[0xB0 | ch, 6, 12]);
+                e(evs, 0, &[0xB0 | ch, 38, 0]);
+                let mut b = 0.0f32;
+                while b <= total_beats as f32 + 1e-6 {
+                    if let Some(v) = pitch.value_at(b) {
+                        let norm = (v / 12.0).clamp(-1.0, 1.0);
+                        let val = (8192.0 + norm * 8191.0).round().clamp(0.0, 16383.0) as u16;
+                        let tick = (b as f64 * tpb as f64).round() as u32;
+                        e(evs, tick, &[0xE0 | ch, (val & 0x7F) as u8, ((val >> 7) & 0x7F) as u8]);
+                    }
+                    b += STEP;
+                }
+                // Recentrage en fin de morceau (le canal ne reste pas bendé).
+                e(evs, last_tick, &[0xE0 | ch, 0x00, 0x40]);
+            }
+        }
+
+        if let Some(vol) = ta.volume.as_ref() {
+            if vol.enabled && !vol.points.is_empty() {
+                // PRÉCÉDENCE : le volume de piste (CC7) est poussé au maximum,
+                // la courbe pilote ensuite le niveau réel via CC11.
+                e(evs, 0, &[0xB0 | ch, 7, 127]);
+                let mut b = 0.0f32;
+                while b <= total_beats as f32 + 1e-6 {
+                    if let Some(v) = vol.value_at(b) {
+                        let tick = (b as f64 * tpb as f64).round() as u32;
+                        e(evs, tick, &[0xB0 | ch, 11, v.round().clamp(0.0, 127.0) as u8]);
+                    }
+                    b += STEP;
+                }
+            }
+        }
+        let _ = AutomationCurve::default();
+    }
+}
+
 pub fn generate_smf_from_custom(
     notes: &[CustomNote],
     tracks: &[TrackCfg],
@@ -5345,6 +5427,18 @@ pub fn generate_smf_from_custom_with_tempo(
     tempo: u16,
     use432: bool,
     tempo_map: &[(f64, u32)],
+) -> Vec<u8> {
+    generate_smf_from_custom_with_automation(notes, tracks, tempo, use432, tempo_map, &std::collections::HashMap::new())
+}
+
+/// Variante AVEC automatisation (pitch/volume) — utilisée par /render-wav.
+pub fn generate_smf_from_custom_with_automation(
+    notes: &[CustomNote],
+    tracks: &[TrackCfg],
+    tempo: u16,
+    use432: bool,
+    tempo_map: &[(f64, u32)],
+    automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
 ) -> Vec<u8> {
     let tpb = TICKS_PER_BEAT;
     let tempo_us = (60_000_000u64 / tempo.max(1) as u64) as u32;
@@ -5372,6 +5466,13 @@ pub fn generate_smf_from_custom_with_tempo(
     for tc in tracks {
         e(&mut evs, 0, &[0xC0 | tc.channel, tc.program as u8]);
     }
+
+    // AUTOMATISATION (pitch/volume) — après les program changes, avant les
+    // notes : le RPN de plage de bend doit précéder le premier pitch-bend.
+    let total_beats_auto = notes.iter()
+        .map(|n| n.start_time + n.duration)
+        .fold(0.0f64, f64::max);
+    push_automation_events(&mut evs, automation, tpb, total_beats_auto);
 
     // Appliquer les réglages de piste (mute) aux notes : une piste mutée
     // est silencieuse. Le scaling de vélocité par volume de piste est fait
@@ -9228,5 +9329,42 @@ mod tests_triolets {
         assert_eq!(notes[1].pitch, 0);
         assert_eq!(notes[2].pitch, 36);
         assert_eq!(notes[3].pitch, 127);
+    }
+}
+
+#[cfg(test)]
+mod automation_smf_tests {
+    use super::*;
+    use crate::types::{AutomationCurve, AutomationPoint, TrackAutomation};
+    use std::collections::HashMap;
+
+    fn curve(points: Vec<(f32, f32)>, enabled: bool) -> AutomationCurve {
+        AutomationCurve { enabled, points: points.into_iter().map(|(beat, value)| AutomationPoint { beat, value }).collect() }
+    }
+
+    #[test]
+    fn injecte_pitch_bend_et_cc11_quand_les_courbes_sont_actives() {
+        let mut evs = Vec::new();
+        let mut map: HashMap<String, TrackAutomation> = HashMap::new();
+        map.insert("1".to_string(), TrackAutomation {
+            pitch: Some(curve(vec![(0.0, 0.0), (4.0, 12.0)], true)),
+            volume: Some(curve(vec![(0.0, 0.0), (4.0, 127.0)], true)),
+        });
+        push_automation_events(&mut evs, &map, 480, 4.0);
+        assert!(evs.iter().any(|e| e.bytes[0] & 0xF0 == 0xE0), "pitch-bend attendu");
+        assert!(evs.iter().any(|e| e.bytes[0] & 0xF0 == 0xB0 && e.bytes[1] == 11), "CC11 attendu");
+        assert!(evs.iter().any(|e| e.bytes[0] & 0xF0 == 0xB0 && e.bytes[1] == 6 && e.bytes[2] == 12), "RPN plage ±12 attendu");
+    }
+
+    #[test]
+    fn aucune_courbe_active_aucun_evenement() {
+        let mut evs = Vec::new();
+        let mut map: HashMap<String, TrackAutomation> = HashMap::new();
+        map.insert("1".to_string(), TrackAutomation {
+            pitch: Some(curve(vec![(0.0, 3.0)], false)),
+            volume: None,
+        });
+        push_automation_events(&mut evs, &map, 480, 4.0);
+        assert!(evs.is_empty(), "courbe inactive = aucun événement");
     }
 }

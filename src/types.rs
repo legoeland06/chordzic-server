@@ -58,6 +58,54 @@ pub(crate) struct TonalityReq {
     pub(crate) mode: Option<crate::render::Mode>,
 }
 
+/// Courbe de contrôle d'une piste MIDI (pitch-glissando ou volume).
+///
+/// `beat` en temps (beats), `value` en demi-tons (−12…+12) pour `pitch` et en
+/// 0…127 (CC11 expression) pour `volume`. La courbe est interpolée linéairement
+/// entre les points ; `enabled = false` = aucun effet.
+#[derive(Deserialize, Clone, Debug)]
+pub(crate) struct AutomationPoint {
+    pub(crate) beat: f32,
+    pub(crate) value: f32,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub(crate) struct AutomationCurve {
+    #[serde(default)]
+    pub(crate) enabled: bool,
+    #[serde(default)]
+    pub(crate) points: Vec<AutomationPoint>,
+}
+
+impl AutomationCurve {
+    /// Valeur interpolée au beat donné (None si la courbe est inactive).
+    pub(crate) fn value_at(&self, beat: f32) -> Option<f32> {
+        if !self.enabled || self.points.is_empty() { return None; }
+        let first = &self.points[0];
+        if beat <= first.beat { return Some(first.value); }
+        let last = self.points.last().unwrap();
+        if beat >= last.beat { return Some(last.value); }
+        for w in self.points.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if beat <= b.beat {
+                let span = b.beat - a.beat;
+                if span <= 0.0 { return Some(b.value); }
+                let t = (beat - a.beat) / span;
+                return Some(a.value + (b.value - a.value) * t);
+            }
+        }
+        Some(last.value)
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub(crate) struct TrackAutomation {
+    #[serde(default)]
+    pub(crate) pitch: Option<AutomationCurve>,
+    #[serde(default)]
+    pub(crate) volume: Option<AutomationCurve>,
+}
+
 #[derive(Deserialize)]
 pub(crate) struct PlayReq {
     pub(crate) notes: Option<Vec<String>>,     // Notes à jouer immédiatement (pas de séquence)
@@ -96,6 +144,13 @@ pub(crate) struct PlayReq {
     pub(crate) master_vol: u8,                  // Volume master (0-127, défaut 127)
     #[serde(default)]
     pub(crate) seed: Option<u64>,               // Seed des choix musicaux (None = aléatoire)
+    /// Désactive le CLIC serveur pour cette lecture (labo patterns : le clic
+    /// est fourni par le client, aligné sur son propre flux MIDI).
+    #[serde(default)]
+    pub(crate) no_click: bool,
+    /// COURBES DE CONTRÔLE (pitch/volume) par canal — optionnel.
+    #[serde(default)]
+    pub(crate) automation: std::collections::HashMap<String, TrackAutomation>,
     #[serde(default)]
     pub(crate) custom_notes: Vec<CustomNote>,    // Notes personnalisées du PianoRoll (optionnel)
     #[serde(default)]
@@ -130,6 +185,10 @@ pub(crate) struct PlayReq {
     /// EXPORT MIDI — nom du morceau (piste conducteur + nom de fichier).
     #[serde(default)]
     pub(crate) filename: Option<String>,
+    /// BUS MASTER (piste master du mixeur) : compresseur + limiteur sur le WAV final.
+    /// Absent = aucun traitement (comportement historique).
+    #[serde(default)]
+    pub(crate) master: Option<crate::dsp::MasterCfg>,
     /// CARTE DES TEMPI (`<TEMPO n>` multiples) : la DERNIÈRE balise en vigueur
     /// à une position s'applique. Vide = tempo unique du champ `tempo`.
     #[serde(default)]

@@ -169,6 +169,13 @@ pub(crate) async fn render_wav(
     }
 
     let (notes_arrays, beats, mut rcfg) = render_inputs(&b);
+    if !b.automation.is_empty() {
+        let actives: Vec<String> = b.automation.iter()
+            .filter(|(_, a)| a.pitch.as_ref().map_or(false, |p| p.enabled && !p.points.is_empty())
+                || a.volume.as_ref().map_or(false, |v| v.enabled && !v.points.is_empty()))
+            .map(|(k, _)| k.clone()).collect();
+        println!("🎛 render-wav : automatisation reçue sur {:?}", actives);
+    }
     println!("🎚 render-wav : {} accord(s), {} temps, tempo={} BPM, tempo_map={:?}, custom_notes={}, custom_ch={:?}",
              notes_arrays.len(), beats.iter().sum::<f64>(), rcfg.tempo, rcfg.tempo_map,
              b.custom_notes.len(), b.custom_channels);
@@ -216,7 +223,7 @@ pub(crate) async fn render_wav(
         }
 
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom_with_tempo(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map);
+        let smf = render::generate_smf_from_custom_with_automation(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map, &b.automation);
         let tb = merged.iter()
             .map(|n| n.start_time + n.duration)
             .fold(0.0, f64::max);
@@ -429,6 +436,12 @@ pub(crate) async fn render_wav(
                 return (StatusCode::OK, axum::Json(json)).into_response();
             }
 
+            // BUS MASTER (piste master du mixeur) : compresseur + limiteur.
+            if let Some(m) = b.master.as_ref() {
+                if m.comp || m.limiter {
+                    wav = crate::dsp::master_bus(&wav, m);
+                }
+            }
             let mut headers = HeaderMap::new();
             headers.insert(
                 "Content-Type",
