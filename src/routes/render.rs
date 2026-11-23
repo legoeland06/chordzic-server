@@ -186,7 +186,7 @@ pub(crate) async fn render_wav(
     // ── Choix du mode de rendu ─────────────────────────────
     // Si des notes personnalisées (PianoRoll) sont fournies, on les
     // utilise directement. Sinon, rendu classique par accord.
-    let (smf, total_beats, all_notes) = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
+    let (smf, total_beats, mut all_notes) = if !b.custom_notes.is_empty() || !b.custom_channels.is_empty() {
         // Canaux en mode PianoRoll : même sans notes (pianoRoll vidé) → muets
         let custom_channels: std::collections::HashSet<u8> = b.custom_channels.iter()
             .copied()
@@ -234,6 +234,29 @@ pub(crate) async fn render_wav(
         let classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
         (smf, tb, classic)
     };
+
+    // AUTOMATION sur les MOTEURS EXTERNES (VST3/SFZ) : ces moteurs ne
+    // reçoivent PAS les CC11 du SMF → on applique la courbe de VOLUME aux
+    // VÉLOCITÉS des notes (au temps de leur attaque). Chemin FluidSynth :
+    // inchangé (CC11 dans le SMF).
+    let uses_external = b.engine.as_deref().map(|e| e != "fluidsynth").unwrap_or(false)
+        || b.instruments.as_ref().map(|m| m.values().any(|v| {
+            v.get("engine").and_then(|e| e.as_str())
+                .map(|e| e == "vst3" || e == "sfz").unwrap_or(false)
+        })).unwrap_or(false);
+    if uses_external && !b.automation.is_empty() {
+        for n in all_notes.iter_mut() {
+            if let Some(a) = b.automation.get(&n.channel.to_string()) {
+                if let Some(cv) = a.volume.as_ref() {
+                    if cv.enabled {
+                        if let Some(v) = cv.value_at(n.start_time as f32) {
+                            n.velocity = ((n.velocity as f32) * (v / 127.0)).round().clamp(1.0, 127.0) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Utiliser la SoundFont détectée automatiquement
     // BANQUE : celle demandée (player / utilisateur) si elle existe, sinon
