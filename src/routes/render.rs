@@ -238,8 +238,13 @@ pub(crate) async fn render_wav(
     // Utiliser la SoundFont détectée automatiquement
     // BANQUE : celle demandée (player / utilisateur) si elle existe, sinon
     // celle du serveur, sinon le fallback MuseScore.
+    // ORDRE : banque explicite → BANQUE DU MOTEUR LIVE (choix utilisateur) →
+    // banque du serveur → MuseScore. Garantit que le ▶ de l'app et le player
+    // :8090 rendent avec LA MÊME banque que celle que l'utilisateur a chargée.
+    let live_sf = s.live_instrument.fluid_soundfont.lock().unwrap().clone();
     let sf_path = b.soundfont.as_deref()
         .filter(|p| std::path::Path::new(p).exists())
+        .or(live_sf.as_deref().filter(|p| std::path::Path::new(p).exists()))
         .or(s.soundfont.as_deref())
         .unwrap_or("/usr/share/sounds/sf3/MuseScore_General_Full.sf3");
     println!("🎚 render-wav : banque {}", sf_path);
