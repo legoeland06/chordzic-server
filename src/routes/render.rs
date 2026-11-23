@@ -229,7 +229,7 @@ pub(crate) async fn render_wav(
             .fold(0.0, f64::max);
         (smf, tb, merged)
     } else {
-        let smf = render::generate_smf_fmt0(&notes_arrays, &beats, &rcfg);
+        let smf = render::generate_smf_fmt0(&notes_arrays, &beats, &rcfg, &b.automation);
         let tb = beats.iter().sum();
         let classic = render::generate_notes(&notes_arrays, &beats, &rcfg);
         (smf, tb, classic)

@@ -2509,6 +2509,7 @@ pub fn generate_smf_fmt0(
     notes_arrays: &[Vec<u8>],
     beats: &[f64],
     cfg: &RenderCfg,
+    automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
 ) -> Vec<u8> {
     // Tempo en microsecondes par noire (MIDI meta event 0x51)
     let tempo_us = (60_000_000u64 / cfg.tempo.max(1) as u64) as u32;
@@ -2540,6 +2541,11 @@ pub fn generate_smf_fmt0(
         // 0xC0 | channel = Program Change, suivi du numéro de program
         e(&mut evs, 0, &[0xC0 | tc.channel, tc.program as u8]);
     }
+
+    // AUTOMATISATION (pitch/volume) du chemin CLASSIQUE : elle n'était
+    // appliquée que par le chemin PianoRoll (generate_smf_from_custom_*).
+    // « sur chordzic aussi » (Eric 24/11).
+    push_automation_events(&mut evs, automation, tpb, beats.iter().sum::<f64>());
     // Fallback : si CH_LEAD n'est pas dans tracks, envoyer cfg.lead_inst
     let has_lead = cfg.tracks.iter().any(|t| t.channel == CH_LEAD);
     if !has_lead {
@@ -5918,8 +5924,8 @@ mod tests {
                 ])
                 .build()
         };
-        let smf0 = generate_smf_fmt0(&notes_arrays, &beats, &mk(0));
-        let smf12 = generate_smf_fmt0(&notes_arrays, &beats, &mk(12));
+        let smf0 = generate_smf_fmt0(&notes_arrays, &beats, &mk(0), &std::collections::HashMap::new());
+        let smf12 = generate_smf_fmt0(&notes_arrays, &beats, &mk(12), &std::collections::HashMap::new());
         let lead = |smf: &[u8]| -> Vec<u8> {
             parse_smf_notes(smf).iter().filter(|(c, _, _)| *c == 0).map(|(_, p, _)| *p).collect()
         };
@@ -6002,7 +6008,7 @@ mod tests {
         assert!(percus.iter().all(|n| (56..=74).contains(&n.pitch)), "pitchs percus GM");
         // Le SMF redirige les notes de la piste drums vers le canal 9 :
         // aucune note sur le canal 1, des notes percus sur le canal 9.
-        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg, &std::collections::HashMap::new());
         let evs = parse_smf_notes(&smf);
         assert!(evs.iter().all(|&(ch, _, _)| ch != 1),
             "aucune note ne doit rester sur le canal percus 1 (redirigée vers 9)");
@@ -6123,7 +6129,7 @@ mod tests {
         let _ = &mut cfg;
         let notes_arrays = vec![vec![48, 60, 64, 67]; 8];
         let beats = vec![4.0; 8];
-        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg, &std::collections::HashMap::new());
         let evs = parse_smf_notes(&smf);
         // Aucune note sur le canal drums de saisie 5, des notes sur le 9.
         assert!(evs.iter().all(|&(ch, _, _)| ch != 5),
@@ -6191,11 +6197,11 @@ mod tests_courtes {
 
         let mut cfg = cfg_test();
         cfg.use432 = false;
-        let off = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let off = generate_smf_fmt0(&notes_arrays, &beats, &cfg, &std::collections::HashMap::new());
         assert!(!off.windows(2).any(|w| w[0] == 0xB0 && w[1] == 101), "440 : aucun RPN attendu");
 
         cfg.use432 = true;
-        let on = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let on = generate_smf_fmt0(&notes_arrays, &beats, &cfg, &std::collections::HashMap::new());
         let msb = ((FINE_TUNING_432 >> 7) & 0x7F) as u8;
         let lsb = (FINE_TUNING_432 & 0x7F) as u8;
         let has = |smf: &[u8], ch: u8, ctl: u8, val: u8|
@@ -8940,7 +8946,7 @@ mod tests_triolets {
         let cfg = cfg_tt();
         let notes_arrays = vec![vec![48, 60, 64, 67]; 6];
         let beats: Vec<f64> = vec![4.0 / 3.0; 6];
-        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg);
+        let smf = generate_smf_fmt0(&notes_arrays, &beats, &cfg, &std::collections::HashMap::new());
         let ticks = smf_ticks(&smf, CH_BASS);
         assert_eq!(ticks, vec![0, 384, 768, 1152, 1536, 1920],
             "les triolets 3: doivent couvrir exactement 2 mesures de 4 temps");
