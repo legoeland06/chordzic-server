@@ -880,6 +880,14 @@ pub struct TrackCfg {
     pub transpose: i32,
 }
 
+/// Normalise une valeur de banque MIDI : 128 (« banque percussion » du
+/// sélecteur chordZIC) → 127, par DÉCRÉMENT. MIDI n'accepte que 0..127 sur
+/// CC0/CC32 ; un masquage `& 0x7F` transformerait 128 en 0 (banque ignorée).
+pub fn normalize_bank(v: u8) -> u8 {
+    // 1-based (sélecteur de kit) → 0-based : 1 → 0, 128 → 127.
+    if v == 0 { 0 } else { (v - 1).min(127) }
+}
+
 /// Constructeurs de piste (refacto 24/09/2026).
 ///
 /// Avant : quatorze littéraux `TrackCfg { .. }` recopiaient les mêmes sept
@@ -925,8 +933,8 @@ impl TrackCfg {
 
     /// Bank select drums (CC0 MSB / CC32 LSB) — kits alternatifs (ex. Roland).
     pub fn bank(mut self, msb: u8, lsb: u8) -> Self {
-        self.bank_msb = msb;
-        self.bank_lsb = lsb;
+        self.bank_msb = normalize_bank(msb);
+        self.bank_lsb = normalize_bank(lsb);
         self
     }
 
@@ -2538,8 +2546,16 @@ pub fn generate_smf_fmt0(
     // percussion sur d'autres canaux n'ont pas besoin de programmation
     // (leurs notes sont redirigées vers le canal drums natif 9).
     for tc in &cfg.tracks {
+        // BANK SELECT PAR PISTE (CC0 MSB / CC32 LSB) AVANT le program change :
+        // même règle que le chemin PianoRoll — la banque de la piste doit
+        // précéder le programme, sur le canal de SORTIE (drums → canal 9).
+        let out_ch = if tc.drums && tc.channel != CH_DRUMS { CH_DRUMS } else { tc.channel };
+        if tc.bank_msb != 0 || tc.bank_lsb != 0 {
+            e(&mut evs, 0, &[0xB0 | out_ch, 0, tc.bank_msb & 0x7F]);
+            e(&mut evs, 0, &[0xB0 | out_ch, 32, tc.bank_lsb & 0x7F]);
+        }
         // 0xC0 | channel = Program Change, suivi du numéro de program
-        e(&mut evs, 0, &[0xC0 | tc.channel, tc.program as u8]);
+        e(&mut evs, 0, &[0xC0 | out_ch, tc.program as u8]);
     }
 
     // AUTOMATISATION (pitch/volume) du chemin CLASSIQUE : elle n'était
@@ -5470,7 +5486,17 @@ pub fn generate_smf_from_custom_with_automation(
     // les pistes percussion sur d'autres canaux n'ont pas besoin de
     // programmation — leurs notes sont redirigées vers le canal 9).
     for tc in tracks {
-        e(&mut evs, 0, &[0xC0 | tc.channel, tc.program as u8]);
+        // BANK SELECT PAR PISTE (CC0 MSB / CC32 LSB) AVANT le program change :
+        // FluidSynth change de banque, puis choisit le programme DANS cette
+        // banque. Sans ces deux CC, une piste dont la banque diffère de la
+        // banque principale était rendue avec la banque par défaut (le rendu
+        // WAV ignorait la banque de la piste).
+        let out_ch = if tc.drums && tc.channel != CH_DRUMS { CH_DRUMS } else { tc.channel };
+        if tc.bank_msb != 0 || tc.bank_lsb != 0 {
+            e(&mut evs, 0, &[0xB0 | out_ch, 0, tc.bank_msb & 0x7F]);
+            e(&mut evs, 0, &[0xB0 | out_ch, 32, tc.bank_lsb & 0x7F]);
+        }
+        e(&mut evs, 0, &[0xC0 | out_ch, tc.program as u8]);
     }
 
     // AUTOMATISATION (pitch/volume) — après les program changes, avant les
@@ -6099,6 +6125,32 @@ mod tests {
         let evs2 = parse_smf_notes(&smf2);
         assert!(!evs2.iter().any(|&(ch, p, _)| ch == 9 && p == 64),
             "une piste drums muette ne doit pas sonner");
+    }
+
+    /// BANQUE PAR PISTE : CC0 (MSB) et CC32 (LSB) écrits AVANT le program
+    /// change, sur le canal de SORTIE. Une piste drums saisie sur le canal 1
+    /// doit écrire sa banque sur le canal 9 (celui des notes redirigées).
+    #[test]
+    fn smf_bank_select_par_piste() {
+        // Chemins RÉELS du rendu : le builder `bank()` normalise 1-based →
+        // 0-based (8 → 7, 3 → 2).
+        let tracks = vec![
+            TrackCfg::melodic(0, 51, 60).bank(8, 3),
+            TrackCfg::melodic(1, 0, 80).percus(true).bank(8, 0),
+        ];
+        let notes = vec![
+            CustomNote::note(0, 0.0, 60, 1.0, 100),
+            CustomNote::note(1, 0.0, 64, 0.5, 90),
+        ];
+        let smf = generate_smf_from_custom(&notes, &tracks, 120, false);
+        let has = |ch: u8, ctl: u8, val: u8| {
+            let status = 0xB0u8 | ch;
+            smf.windows(3).any(|w| w[0] == status && w[1] == ctl && w[2] == val)
+        };
+        assert!(has(0, 0, 7), "CC0 MSB 8 (1-based) → 7 attendu sur le canal 0");
+        assert!(has(0, 32, 2), "CC32 LSB 3 (1-based) → 2 attendu sur le canal 0");
+        assert!(has(9, 0, 7), "CC0 de la piste drums canal 1 doit viser le canal 9");
+        assert!(!has(1, 0, 7), "aucune banque sur le canal drums de saisie 1");
     }
 
     /// SMF classique (generate_smf_fmt0) : toute piste drums canal ≠ 9 de
@@ -9289,7 +9341,9 @@ mod tests_triolets {
             .fx(crate::dsp::Fx { reverb: 40, ..Default::default() });
         assert_eq!((chaine.channel, chaine.program, chaine.volume), (5, 4, 70));
         assert!(chaine.drums && chaine.mute);
-        assert_eq!((chaine.bank_msb, chaine.bank_lsb), (128, 1));
+        // `bank()` reçoit les valeurs 1-based du sélecteur de kit et les
+        // décrémente pour MIDI : 128 → 127, 1 → 0.
+        assert_eq!((chaine.bank_msb, chaine.bank_lsb), (127, 0));
         assert_eq!(chaine.transpose, 12);
         assert_ne!(chaine.fx, crate::dsp::Fx::default());
         assert_eq!(chaine.fx.reverb, 40);

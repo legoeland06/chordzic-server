@@ -73,7 +73,7 @@ use tower_http::cors::CorsLayer;
 use state::{AppState, MidiLink};
 use types::PlayReq;
 use routes::audio::{
-    audio_device, audio_devices, audio_file, audio_files, audio_in_latency_get,
+    audio_device, audio_devices, audio_file, audio_files, audio_gc, audio_in_latency_get,
     audio_in_latency_post, audio_upload, serve_rendered,
 };
 use routes::kits::{
@@ -835,6 +835,7 @@ fn build_app(state: AppState) -> Router {
         .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/audio-files", get(audio_files))
         .route("/audio-file/:name", get(audio_file))
+        .route("/audio-gc", post(audio_gc))
         .route("/audio-in-latency", get(audio_in_latency_get).post(audio_in_latency_post))
         .route("/rendered/:file", get(serve_rendered))
         .route("/audio-devices", get(audio_devices))

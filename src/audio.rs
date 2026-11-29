@@ -185,6 +185,149 @@ pub fn content_type(ext: &str) -> &'static str {
     }
 }
 
+// ─── Purge des WAV inutilisés (GC) ─────────────────────────────────────
+
+/// Plan de purge : fichiers WAV non référencés + taille récupérable.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct GcPlan {
+    pub files: Vec<String>,
+    pub count: usize,
+    pub bytes: u64,
+}
+
+fn safe_basename(f: &str) -> Option<String> {
+    let base = Path::new(f).file_name()?.to_str()?.to_string();
+    if base.is_empty() || !base.to_ascii_lowercase().ends_with(".wav") {
+        return None;
+    }
+    Some(base)
+}
+
+/// Références audio de TOUS les projets sauvegardés
+/// (`audioTracks[].clips[].file`) + les fichiers `keep` (état en cours,
+/// prises non encore sauvegardées).
+pub fn referenced_files(keep: &[String]) -> std::collections::HashSet<String> {
+    let mut refs: std::collections::HashSet<String> = keep
+        .iter()
+        .filter_map(|f| safe_basename(f))
+        .collect();
+    if let Ok(entries) = std::fs::read_dir(crate::grilles::grilles_dir()) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue; };
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { continue; };
+            if let Some(tracks) = doc.get("audioTracks").and_then(|v| v.as_array()) {
+                for t in tracks {
+                    if let Some(clips) = t.get("clips").and_then(|v| v.as_array()) {
+                        for c in clips {
+                            if let Some(f) = c.get("file").and_then(|v| v.as_str()) {
+                                if let Some(base) = safe_basename(f) {
+                                    refs.insert(base);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    refs
+}
+
+/// Plan de purge DANS un dossier donné — utilitaire de TEST (la purge
+/// réelle passe par `gc_plan_takes`, limitée au manifeste du projet).
+#[cfg(test)]
+pub fn gc_plan_in(
+    dir: &Path,
+    refs: &std::collections::HashSet<String>,
+    min_age_hours: u64,
+) -> GcPlan {
+    let now = std::time::SystemTime::now();
+    let mut files = Vec::new();
+    let mut bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            if path_for(&name).is_none() {
+                continue;
+            }
+            if refs.contains(&name) {
+                continue;
+            }
+            let Ok(meta) = e.metadata() else { continue; };
+            if min_age_hours > 0 {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = now.duration_since(modified) {
+                        if age.as_secs() < min_age_hours.saturating_mul(3600) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            files.push(name);
+            bytes += meta.len();
+        }
+    }
+    files.sort();
+    GcPlan { count: files.len(), bytes, files }
+}
+
+/// Plan de purge **PAR PROJET** : ne considère QUE les noms du manifeste
+/// `takes` (prises du projet), en excluant les références globales (clips de
+/// TOUS les projets + `keep`) et les fichiers récents. Un nom absent du
+/// disque est ignoré.
+pub fn gc_plan_takes(
+    takes: &[String],
+    refs: &std::collections::HashSet<String>,
+    min_age_hours: u64,
+) -> GcPlan {
+    let now = std::time::SystemTime::now();
+    let mut files = Vec::new();
+    let mut bytes = 0u64;
+    for t in takes {
+        let Some(name) = safe_basename(t) else { continue; };
+        if refs.contains(&name) {
+            continue;
+        }
+        let Some(path) = path_for(&name) else { continue; };
+        let Ok(meta) = std::fs::metadata(&path) else { continue; };
+        if min_age_hours > 0 {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(age) = now.duration_since(modified) {
+                    if age.as_secs() < min_age_hours.saturating_mul(3600) {
+                        continue;
+                    }
+                }
+            }
+        }
+        files.push(name);
+        bytes += meta.len();
+    }
+    files.sort();
+    GcPlan { count: files.len(), bytes, files }
+}
+
+/// Supprime les fichiers du plan (noms déjà validés par `path_for`).
+pub fn gc_delete(plan: &GcPlan) -> (usize, u64) {
+    let mut deleted = 0usize;
+    let mut freed = 0u64;
+    for name in &plan.files {
+        let Some(path) = path_for(name) else { continue; };
+        let Ok(meta) = std::fs::metadata(&path) else { continue; };
+        if std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+            freed += meta.len();
+        }
+    }
+    (deleted, freed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +373,25 @@ mod tests {
         assert!(path_for("audio_1_piste").is_none());
         assert!(path_for("audio_1_é.wav").is_none()); // non-ASCII refusé
         assert!(path_for("audio 1_piste.wav").is_none()); // espace refusé
+    }
+
+    #[test]
+    fn gc_plan_in_ignore_references_et_fichiers_recents() {
+        let dir = std::env::temp_dir().join(format!("chordzic_gc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("audio_1_prise_1.wav"), vec![0u8; 16]).unwrap();
+        std::fs::write(dir.join("audio_2_prise_2.wav"), vec![0u8; 32]).unwrap();
+        std::fs::write(dir.join("note.txt"), b"x").unwrap();
+        let mut refs = std::collections::HashSet::new();
+        refs.insert("audio_1_prise_1.wav".to_string());
+        let plan = gc_plan_in(&dir, &refs, 0);
+        assert_eq!(plan.files, vec!["audio_2_prise_2.wav"]);
+        assert_eq!(plan.count, 1);
+        assert_eq!(plan.bytes, 32);
+        // Fichier récent : exclu par l'âge minimum (prise en cours protégée).
+        assert!(gc_plan_in(&dir, &refs, 24).files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

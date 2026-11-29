@@ -113,3 +113,45 @@ pub(crate) async fn audio_in_latency_post(State(s): State<AppState>, Json(b): Js
     s.audio_in_latency_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
     axum::Json(serde_json::json!({ "ok": true, "ms": ms }))
 }
+
+/// POST /audio-gc — PLANIFIE (dry-run) ou SUPPRIME les WAV non référencés.
+///
+/// Corps : `{ keep?: string[], confirm?: bool, min_age_hours?: u64 }`.
+/// - `keep` : fichiers de l'état en cours (prises non encore sauvegardées) ;
+/// - `confirm: false` (défaut) → renvoie le plan sans rien supprimer ;
+/// - `confirm: true` → supprime les orphelins du plan.
+/// - `min_age_hours` (défaut 24) : protège les prises très récentes.
+#[derive(serde::Deserialize)]
+pub(crate) struct AudioGcReq {
+    #[serde(default)]
+    pub keep: Vec<String>,
+    /// Manifeste des prises DU PROJET (audioTakes). Si vide → aucun candidat :
+    /// jamais de purge globale implicite.
+    #[serde(default)]
+    pub takes: Vec<String>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub min_age_hours: Option<u64>,
+}
+
+pub(crate) async fn audio_gc(Json(b): Json<AudioGcReq>) -> impl IntoResponse {
+    let min_age = b.min_age_hours.unwrap_or(24);
+    let refs = audio::referenced_files(&b.keep);
+    let plan = audio::gc_plan_takes(&b.takes, &refs, min_age);
+    let (deleted, freed) = if b.confirm {
+        audio::gc_delete(&plan)
+    } else {
+        (0, 0)
+    };
+    axum::Json(serde_json::json!({
+        "ok": true,
+        "dry_run": !b.confirm,
+        "count": plan.count,
+        "bytes": plan.bytes,
+        "files": plan.files,
+        "deleted": deleted,
+        "freed_bytes": freed,
+        "min_age_hours": min_age,
+    }))
+}
