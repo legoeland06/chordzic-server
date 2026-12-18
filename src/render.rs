@@ -5104,6 +5104,29 @@ pub fn render_tracks_individual(
     soundfont: &str,
     duration_sec: f64,
 ) -> Result<Vec<RenderedTrack>, String> {
+    render_tracks_individual_with(
+        all_notes, cfg, soundfont, duration_sec,
+        &std::collections::HashMap::new(), 0.0, f64::INFINITY, 0.0,
+    )
+}
+
+/// Variante du bounce multitrack :
+///  - `automation` : courbes pitch/volume par canal (appliquées dans le SMF
+///    de la piste : CC11 volume + pitch-bend) ;
+///  - `[from_beat, to_beat[` : seules les notes qui INTERSECTENT la section
+///    sont prises en compte — une piste sans note dans la section est omise ;
+///  - `slice_from_sec` : début de la section en secondes — chaque WAV rendu
+///    (0 → to_beat) est coupé à partir de `slice_from_sec`.
+pub fn render_tracks_individual_with(
+    all_notes: &[CustomNote],
+    cfg: &RenderCfg,
+    soundfont: &str,
+    duration_sec: f64,
+    automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
+    from_beat: f64,
+    to_beat: f64,
+    slice_from_sec: f64,
+) -> Result<Vec<RenderedTrack>, String> {
     // Delay musical : une croche (0.5 beat) → 30000/tempo ms
     let delay_ms = (30_000u32 / cfg.tempo.max(20)).max(1);
     let tempo = cfg.tempo.max(20) as u16;
@@ -5114,14 +5137,28 @@ pub fn render_tracks_individual(
         let notes: Vec<CustomNote> = all_notes
             .iter()
             .filter(|n| n.channel == t.channel)
+            // [from_beat, to_beat[ — piste vide dans la section → omise
+            .filter(|n| n.start_time + n.duration > from_beat + 1e-6 && n.start_time < to_beat - 1e-6)
             .cloned()
             .collect();
         if notes.is_empty() {
             continue;
         }
+        let out_ch = if t.drums && t.channel != CH_DRUMS { CH_DRUMS } else { t.channel };
+        // Courbe de CETTE piste (clé canal ; piste drums redirigée → clé 9).
+        let mut track_auto: std::collections::HashMap<String, crate::types::TrackAutomation> =
+            std::collections::HashMap::new();
+        let orig_key = t.channel.to_string();
+        let eff_key = out_ch.to_string();
+        if let Some(ta) = automation.get(&orig_key).or_else(|| automation.get(&eff_key)) {
+            track_auto.insert(eff_key.clone(), ta.clone());
+        }
 
-        // SMF de la piste seule (program change + notes du canal)
-        let smf = generate_smf_from_custom(&notes, std::slice::from_ref(t), tempo, cfg.use432);
+        // SMF de la piste seule (program change + notes du canal + AUTOMATION
+        // pitch/volume : pitch-bend + CC11, comme /render-wav).
+        let smf = generate_smf_from_custom_with_automation(
+            &notes, std::slice::from_ref(t), tempo, cfg.use432, &cfg.tempo_map, &track_auto,
+        );
         // 🥁 Kit de batterie PERSO : TOUTE piste de percussion (canal 9 ET
         // pistes `drums: true`, ex. la piste Percus du canal 1) est MIXÉE
         // depuis les échantillons du kit (v1.1) au lieu d'être synthétisée
@@ -5152,7 +5189,18 @@ pub fn render_tracks_individual(
                     duration_sec,
                     44100,
                 ) {
-                    Ok(w) => w,
+                    Ok(w) => {
+                        // Kit sampler : pas de SMF → courbe VOLUME appliquée au WAV.
+                        let mut w = w;
+                        if let Some(ta) = track_auto.get(&eff_key) {
+                            if let Some(cv) = ta.volume.as_ref() {
+                                if cv.enabled && !cv.points.is_empty() {
+                                    w = crate::dsp::apply_volume_curve(&w, cv, cfg.tempo, &cfg.tempo_map, 0.0);
+                                }
+                            }
+                        }
+                        w
+                    }
                     Err(_) => render_wav_raw(&smf, soundfont, duration_sec)?,
                 }
             }
@@ -5161,6 +5209,8 @@ pub fn render_tracks_individual(
 
         // Chaîne d'effets de la piste (si réglée)
         let wav = if t.fx.is_off() { wav } else { crate::dsp::apply_fx(&wav, &t.fx, delay_ms) };
+        // SECTION : ne garde que [slice_from_sec, fin[ (le rendu allait jusqu'à to_beat)
+        let wav = if slice_from_sec > 0.0 { slice_wav_from(&wav, slice_from_sec) } else { wav };
 
         out.push(RenderedTrack { channel: t.channel, wav });
     }

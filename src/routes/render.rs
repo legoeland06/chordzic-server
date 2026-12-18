@@ -563,10 +563,33 @@ pub(crate) async fn render_tracks(
     let sf_path = s.soundfont.as_deref().unwrap_or(
         "/usr/share/sounds/sf3/MuseScore_General_Full.sf3"
     );
-    let duration_sec = crate::render::beat_to_sec(total_beats, rcfg.tempo, &rcfg.tempo_map);
-
-    match render::render_tracks_individual(&all_notes, &rcfg, sf_path, duration_sec) {
+    // SECTION [L, R[ (locators) : on rend jusqu'à R puis on coupe avant L —
+    // même logique que /render-wav. Sans locators : morceau entier.
+    let from_beat = b.section_start.unwrap_or(0.0).max(0.0);
+    let mut end_beats = b.section_end.map(|e| e.min(total_beats).max(0.0)).unwrap_or(total_beats);
+    if end_beats < from_beat { end_beats = from_beat; }
+    let render_sec = crate::render::beat_to_sec(end_beats, rcfg.tempo, &rcfg.tempo_map);
+    let start_sec = crate::render::beat_to_sec(from_beat, rcfg.tempo, &rcfg.tempo_map);
+    let section_dur = (render_sec - start_sec).max(0.0);
+    let mut tracks_res = render::render_tracks_individual_with(
+        &all_notes, &rcfg, sf_path, render_sec, &b.automation, from_beat, end_beats, start_sec,
+    );
+    // COURBE MASTER : appliquée à CHAQUE piste (équivalent à l'appliquer au
+    // mix avant somme) pour que le bounce PostProd la respecte.
+    if let Ok(ref mut trs) = tracks_res {
+        if let Some(auto) = b.automation.get("master") {
+            if let Some(cv) = auto.volume.as_ref() {
+                if cv.enabled && !cv.points.is_empty() {
+                    for rt in trs.iter_mut() {
+                        rt.wav = crate::dsp::apply_volume_curve(&rt.wav, cv, rcfg.tempo, &rcfg.tempo_map, start_sec);
+                    }
+                }
+            }
+        }
+    }
+    match tracks_res {
         Ok(tracks) => {
+            let duration_sec = section_dur;
             // Répertoire temporaire + purge des fichiers > 30 min
             let dir = std::env::temp_dir().join("chordj_rendered");
             let _ = std::fs::create_dir_all(&dir);
