@@ -74,7 +74,7 @@ use state::{AppState, MidiLink};
 use types::PlayReq;
 use routes::audio::{
     audio_device, audio_devices, audio_file, audio_files, audio_gc, audio_in_latency_get,
-    audio_in_latency_post, audio_upload, serve_rendered,
+    audio_in_latency_post, audio_upload, detect_tempo, serve_rendered,
 };
 use routes::kits::{
     drum_map, kit_delete, kit_delete_sample, kit_duplicate, kit_file, kit_load, kit_save,
@@ -834,6 +834,7 @@ fn build_app(state: AppState) -> Router {
         .route("/pad-stop", post(pad_stop))
         .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
         .route("/audio-files", get(audio_files))
+        .route("/detect-tempo", post(detect_tempo))
         .route("/audio-file/:name", get(audio_file))
         .route("/audio-gc", post(audio_gc))
         .route("/audio-in-latency", get(audio_in_latency_get).post(audio_in_latency_post))
