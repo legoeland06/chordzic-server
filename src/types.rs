@@ -63,10 +63,14 @@ pub(crate) struct TonalityReq {
 /// `beat` en temps (beats), `value` en demi-tons (−12…+12) pour `pitch` et en
 /// 0…127 (CC11 expression) pour `volume`. La courbe est interpolée linéairement
 /// entre les points ; `enabled = false` = aucun effet.
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, Default)]
 pub(crate) struct AutomationPoint {
     pub(crate) beat: f32,
     pub(crate) value: f32,
+    /// Forme d'interpolation VERS le point suivant : absent/linear, s,
+    /// concave, convex, step (mêmes noms que le frontend).
+    #[serde(default)]
+    pub(crate) interp: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default)]
@@ -75,6 +79,19 @@ pub(crate) struct AutomationCurve {
     pub(crate) enabled: bool,
     #[serde(default)]
     pub(crate) points: Vec<AutomationPoint>,
+}
+
+/// Progression normalisée (0→1) d'un segment — MIROIR exact de
+/// interpProgress() côté frontend (automation.ts).
+fn automation_progress(t: f32, interp: Option<&str>) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    match interp.unwrap_or("linear") {
+        "s" => u * u * (3.0 - 2.0 * u),
+        "concave" => 1.0 - (1.0 - u) * (1.0 - u),
+        "convex" => u * u,
+        "step" => if u >= 1.0 { 1.0 } else { 0.0 },
+        _ => u,
+    }
 }
 
 impl AutomationCurve {
@@ -91,7 +108,8 @@ impl AutomationCurve {
                 let span = b.beat - a.beat;
                 if span <= 0.0 { return Some(b.value); }
                 let t = (beat - a.beat) / span;
-                return Some(a.value + (b.value - a.value) * t);
+                let f = automation_progress(t, a.interp.as_deref());
+                return Some(a.value + (b.value - a.value) * f);
             }
         }
         Some(last.value)
@@ -314,3 +332,36 @@ pub(crate) fn nv() -> u8 { 100 }
 pub(crate) fn nd() -> u64 { 400 }
 
 pub(crate) fn mv127() -> u8 { 127 }
+
+#[cfg(test)]
+mod automation_tests {
+    use super::*;
+
+    fn curve(interp: &str) -> AutomationCurve {
+        AutomationCurve {
+            enabled: true,
+            points: vec![
+                AutomationPoint { beat: 0.0, value: 0.0, interp: Some(interp.to_string()) },
+                AutomationPoint { beat: 4.0, value: 100.0, interp: None },
+            ],
+        }
+    }
+
+    #[test]
+    fn value_at_respecte_les_formes_d_interpolation() {
+        assert!((curve("linear").value_at(1.0).unwrap() - 25.0).abs() < 1e-4);
+        // S (smoothstep) : à t=0,25 → 0,15625 ×100
+        assert!((curve("s").value_at(1.0).unwrap() - 15.625).abs() < 1e-3);
+        // concave : 1-(1-0,25)^2 = 0,4375
+        assert!((curve("concave").value_at(1.0).unwrap() - 43.75).abs() < 1e-3);
+        // convexe : 0,25^2 = 0,0625
+        assert!((curve("convex").value_at(1.0).unwrap() - 6.25).abs() < 1e-3);
+        // palier : reste à 0 jusqu'à l'arrivée, puis 100
+        assert_eq!(curve("step").value_at(3.9).unwrap(), 0.0);
+        assert_eq!(curve("step").value_at(4.0).unwrap(), 100.0);
+        // absent = linéaire
+        let mut c = curve("linear");
+        c.points[0].interp = None;
+        assert!((c.value_at(2.0).unwrap() - 50.0).abs() < 1e-4);
+    }
+}

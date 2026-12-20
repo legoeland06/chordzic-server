@@ -9473,7 +9473,7 @@ mod automation_smf_tests {
     use std::collections::HashMap;
 
     fn curve(points: Vec<(f32, f32)>, enabled: bool) -> AutomationCurve {
-        AutomationCurve { enabled, points: points.into_iter().map(|(beat, value)| AutomationPoint { beat, value }).collect() }
+        AutomationCurve { enabled, points: points.into_iter().map(|(beat, value)| AutomationPoint { beat, value, interp: None }).collect() }
     }
 
     #[test]
