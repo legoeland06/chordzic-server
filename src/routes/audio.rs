@@ -156,6 +156,59 @@ pub(crate) async fn audio_gc(Json(b): Json<AudioGcReq>) -> impl IntoResponse {
     }))
 }
 
+/// POST /audio-stretch — étire un bloc audio SANS changer le pitch (WSOLA).
+///
+/// Corps : { file, src_start_sec, src_end_sec, ratio }.
+/// Lit la fenêtre source du WAV stocké, l'étire du facteur ratio (durée ×
+/// ratio, bornes 0.25–4.00), écrit un NOUVEAU WAV dans ~/ChordZIC/audio/ et
+/// renvoie { ok, file, duration_sec, ratio }. L'original reste intact.
+#[derive(serde::Deserialize)]
+pub(crate) struct AudioStretchReq {
+    file: String,
+    #[serde(default)]
+    src_start_sec: f64,
+    #[serde(default)]
+    src_end_sec: f64,
+    ratio: f64,
+}
+
+pub(crate) async fn audio_stretch(Json(b): Json<AudioStretchReq>) -> impl IntoResponse {
+    let err = |code: StatusCode, msg: String| {
+        (code, Json(serde_json::json!({ "ok": false, "error": msg }))).into_response()
+    };
+    let Some(path) = audio::path_for(&b.file) else {
+        return err(StatusCode::BAD_REQUEST, "nom de fichier invalide".into());
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(v) => v,
+        Err(_) => return err(StatusCode::NOT_FOUND, "piste audio introuvable".into()),
+    };
+    let wav = match crate::audio_stretch::decode(&bytes) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, format!("lecture WAV impossible : {e}")),
+    };
+    let out = match crate::audio_stretch::stretch_window(&wav, b.src_start_sec, b.src_end_sec, b.ratio) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    let duration_sec = out.duration_sec();
+    let wav_bytes = match crate::audio_stretch::encode(&out) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("encodage WAV impossible : {e}")),
+    };
+    let tag = format!("{:.2}", b.ratio).replace('.', "_");
+    let name = match audio::save(&wav_bytes, &format!("stretch_{tag}")) {
+        Ok(v) => v,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    (StatusCode::OK, Json(serde_json::json!({
+        "ok": true,
+        "file": name,
+        "duration_sec": duration_sec,
+        "ratio": b.ratio,
+    }))).into_response()
+}
+
 // ─── POST /detect-tempo ─────────────────────────────────────────────────────
 /// Détecte le tempo d'une piste audio enregistrée dans ~/ChordZIC/audio/
 /// avec **beat_this** (venv Python dédié). Le BPM est calculé depuis

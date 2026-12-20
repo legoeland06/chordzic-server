@@ -27,6 +27,7 @@
 /// - `audio`    : pistes audio enregistrées (upload WAV, liste, service)
 mod audio;
 mod audio_mix;
+mod audio_stretch;
 mod clients;
 mod calib;
 mod chordtheory;
@@ -74,7 +75,7 @@ use state::{AppState, MidiLink};
 use types::PlayReq;
 use routes::audio::{
     audio_device, audio_devices, audio_file, audio_files, audio_gc, audio_in_latency_get,
-    audio_in_latency_post, audio_upload, detect_tempo, serve_rendered,
+    audio_in_latency_post, audio_stretch, audio_upload, detect_tempo, serve_rendered,
 };
 use routes::kits::{
     drum_map, kit_delete, kit_delete_sample, kit_duplicate, kit_file, kit_load, kit_save,
@@ -833,6 +834,7 @@ fn build_app(state: AppState) -> Router {
         .route("/pad-trigger", post(pad_trigger))
         .route("/pad-stop", post(pad_stop))
         .route("/audio-upload", post(audio_upload).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
+        .route("/audio-stretch", post(audio_stretch))
         .route("/audio-files", get(audio_files))
         .route("/detect-tempo", post(detect_tempo))
         .route("/audio-file/:name", get(audio_file))
@@ -2149,6 +2151,66 @@ mod tests {
     /// Kit perso (🥁 sampler) : cycle complet — mapping (POST/GET), upload
     /// flac/wav, service audio, liste, suppression échantillon + kit,
     /// sécurité (extensions refusées, traversée bloquée).
+    /// POST /audio-stretch : étire une fenêtre WAV (WSOLA) -> nouveau fichier
+    /// audio_*.wav servi par /audio-file ; l'original reste intact.
+    #[tokio::test]
+    async fn api_audio_stretch_etire_et_cree_un_nouveau_wav() {
+        let _guard = AUDIO_DIR_LOCK.lock().unwrap();
+        let test_dir = std::env::temp_dir().join("chordj_audio_test_stretch");
+        let _ = std::fs::remove_dir_all(&test_dir);
+        std::fs::create_dir_all(&test_dir).unwrap();
+        let old_dir = std::env::var("AUDIO_DIR").ok();
+        std::env::set_var("AUDIO_DIR", &test_dir);
+        let result = async {
+            let app = build_app(test_state());
+            // WAV de test : sinus 440 Hz, 0,5 s, 8 kHz, mono 16 bits.
+            let spec = hound::WavSpec { channels: 1, sample_rate: 8000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut wav = Vec::new();
+            {
+                let mut w = hound::WavWriter::new(std::io::Cursor::new(&mut wav), spec).unwrap();
+                for i in 0..4000u32 {
+                    let x = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 8000.0).sin() * 0.5;
+                    w.write_sample((x * 32767.0) as i16).unwrap();
+                }
+                w.finalize().unwrap();
+            }
+            let rb = axum::http::Request::builder()
+                .method("POST").uri("/audio-upload")
+                .header("content-type", "application/octet-stream")
+                .header("x-filename", "prise.wav");
+            let resp = app.clone().oneshot(rb.body(axum::body::Body::from(wav)).unwrap()).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let v: serde_json::Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            let orig = v["name"].as_str().unwrap().to_string();
+
+            let (s, body) = req(&app, "POST", "/audio-stretch", Some(serde_json::json!({
+                "file": orig, "src_start_sec": 0.0, "src_end_sec": 0.5, "ratio": 1.5
+            }))).await;
+            assert_eq!(s, StatusCode::OK, "audio-stretch doit réussir : {body}");
+            let j: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let new_file = j["file"].as_str().unwrap().to_string();
+            assert!(new_file.starts_with("audio_") && new_file.ends_with(".wav"));
+            assert!((j["duration_sec"].as_f64().unwrap() - 0.75).abs() < 0.01);
+            // Le nouveau fichier est servi et l'original reste présent.
+            let (s, bytes) = req(&app, "GET", &format!("/audio-file/{new_file}"), None).await;
+            assert_eq!(s, StatusCode::OK);
+            assert!(bytes.starts_with("RIFF"));
+            let (s, _) = req(&app, "GET", &format!("/audio-file/{orig}"), None).await;
+            assert_eq!(s, StatusCode::OK);
+            // Ratio invalide -> 400
+            let (s, _) = req(&app, "POST", "/audio-stretch", Some(serde_json::json!({
+                "file": orig, "src_start_sec": 0.0, "src_end_sec": 0.5, "ratio": 9.0
+            }))).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST);
+        }.await;
+        match old_dir {
+            Some(d) => std::env::set_var("AUDIO_DIR", d),
+            None => std::env::remove_var("AUDIO_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&test_dir);
+        result
+    }
+
     #[tokio::test]
     async fn api_kits_cycle_de_vie() {
         let _g = KITS_DIR_LOCK.lock().unwrap();
