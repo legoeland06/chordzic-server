@@ -131,7 +131,7 @@ pub async fn list_grilles() -> impl IntoResponse {
                 .get("name").and_then(|v| v.as_str())
                 .unwrap_or(file.trim_end_matches(".json"))
                 .to_string();
-            let tempo = obj.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+            let tempo = obj.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let sig = obj.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let input = obj.get("input").and_then(|v| v.as_str()).unwrap_or("").to_string();
             // ⚠️ Jamais le vrai `input` ici : un aperçu tronqué à 120 chars

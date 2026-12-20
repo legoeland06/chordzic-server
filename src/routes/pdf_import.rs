@@ -199,7 +199,7 @@ pub fn metadata_payload(pdfinfo: &str) -> Option<serde_json::Value> {
 
 /// Repère « Tempo 132 BPM » / « Signature 4/4 » dans le texte d'une chart
 /// (l'export chordZIC les imprime sur la ligne de métadonnées).
-pub fn tempo_sig(texte: &str) -> (Option<u32>, Option<String>) {
+pub fn tempo_sig(texte: &str) -> (Option<f64>, Option<String>) {
     let (mut tempo, mut sig) = (None, None);
     for line in texte.lines() {
         if tempo.is_none() && line.contains("Tempo") {
@@ -216,17 +216,31 @@ pub fn tempo_sig(texte: &str) -> (Option<u32>, Option<String>) {
     (tempo, sig)
 }
 
-/// Premier entier d'une ligne (pour « Tempo 132 BPM »).
-fn first_number(line: &str) -> Option<u32> {
-    let mut cur = String::new();
-    for c in line.chars() {
-        if c.is_ascii_digit() {
-            cur.push(c);
-        } else if !cur.is_empty() {
-            return cur.parse().ok();
-        }
+/// Premier nombre (entier ou décimal) d'une ligne (pour « Tempo 132 BPM » ou
+/// « Tempo 172.65 BPM »). Accepte le point ou la virgule comme séparateur.
+fn first_number(line: &str) -> Option<f64> {
+    let b: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < b.len() && !b[i].is_ascii_digit() {
+        i += 1;
     }
-    cur.parse().ok()
+    if i >= b.len() {
+        return None;
+    }
+    let mut j = i;
+    while j < b.len() && b[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j + 1 < b.len() && (b[j] == '.' || b[j] == ',') && b[j + 1].is_ascii_digit() {
+        let mut k = j + 1;
+        while k < b.len() && b[k].is_ascii_digit() {
+            k += 1;
+        }
+        let txt: String = b[i..k].iter().map(|c| if *c == ',' { '.' } else { *c }).collect();
+        return txt.parse::<f64>().ok();
+    }
+    let txt: String = b[i..j].iter().collect();
+    txt.parse::<f64>().ok()
 }
 
 /// Premier motif `n/m` d'une ligne (pour « Signature 4/4 »).
@@ -501,9 +515,13 @@ mod tests {
     #[test]
     fn tempo_et_signature_lus_du_texte() {
         let t = "After You\nTempo 132 BPM  ·  Signature 4/4  ·  73 accords\nG/A Bm7";
-        assert_eq!(tempo_sig(t), (Some(132), Some("4/4".to_string())));
+        assert_eq!(tempo_sig(t), (Some(132.0), Some("4/4".to_string())));
         assert_eq!(tempo_sig("rien ici"), (None, None));
         assert_eq!(first_time_signature("Signature 12/8"), Some("12/8".to_string()));
+        let td = "Tempo 172.65 BPM  ·  Signature 4/4";
+        assert_eq!(tempo_sig(td), (Some(172.65), Some("4/4".to_string())));
+        let tc = "Tempo 172,65 BPM";
+        assert_eq!(tempo_sig(tc).0, Some(172.65));
     }
 
     #[test]

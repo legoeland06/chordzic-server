@@ -25,7 +25,7 @@ pub fn drum_dir() -> String {
 /// Appelé par GET /samples-list (le frontend reconstruit le nom complet
 /// `<clé>_<tempo>.wav` pour GET /sample-file).
 pub fn get_available() -> serde_json::Value {
-    let mut map: HashMap<u16, Vec<String>> = HashMap::new();
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
     let dir_str = drum_dir();
     let dir = Path::new(&dir_str);
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -39,19 +39,26 @@ pub fn get_available() -> serde_json::Value {
             };
             // <nom>_<tempo> — le suffixe après le dernier '_' doit être un BPM
             let Some(us) = fname.rfind('_') else { continue };
-            let Ok(bpm) = fname[us + 1..].parse::<u16>() else { continue };
-            map.entry(bpm).or_default().push(fname[..us].to_string());
+            let Ok(bpm) = fname[us + 1..].parse::<f64>() else { continue };
+            if !bpm.is_finite() || bpm <= 0.0 { continue; }
+            // Normalise à 2 décimales : « 160 » reste « 160 », « 172.65 » reste « 172.65 ».
+            let bpm = (bpm * 100.0).round() / 100.0;
+            map.entry(bpm.to_string()).or_default().push(fname[..us].to_string());
         }
     }
 
-    let mut tempos: Vec<u16> = map.keys().copied().collect();
-    tempos.sort();
+    let mut tempos: Vec<String> = map.keys().cloned().collect();
+    tempos.sort_by(|a, b| {
+        let fa = a.parse::<f64>().unwrap_or(0.0);
+        let fb = b.parse::<f64>().unwrap_or(0.0);
+        fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
+    });
     let mut out = serde_json::Map::new();
     for t in tempos {
         let mut names = map.remove(&t).unwrap_or_default();
         names.sort();
         out.insert(
-            t.to_string(),
+            t,
             serde_json::Value::Array(
                 names
                     .into_iter()
@@ -80,7 +87,7 @@ mod tests {
     fn get_available_groupe_par_tempo_et_trie() {
         let dir = std::env::temp_dir().join(format!("samples_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["snap5_160.wav", "snap6_160.wav", "kick_90.wav", "ignore.txt", "sans_tempo.wav"] {
+        for f in ["snap5_160.wav", "snap6_160.wav", "kick_90.wav", "snap7_172.65.wav", "ignore.txt", "sans_tempo.wav"] {
             std::fs::write(dir.join(f), b"data").unwrap();
         }
         std::env::set_var("SAMPLES_DIR", &dir);
@@ -89,6 +96,7 @@ mod tests {
         assert_eq!(v["90"][0], "kick");
         assert_eq!(v["160"][0], "snap5");
         assert_eq!(v["160"][1], "snap6");
+        assert_eq!(v["172.65"][0], "snap7");
         assert!(v.get("120").is_none());
         std::env::remove_var("SAMPLES_DIR");
         std::fs::remove_dir_all(&dir).ok();

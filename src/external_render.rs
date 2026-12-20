@@ -29,8 +29,8 @@ pub struct TimedEv {
 }
 
 /// Durée totale du morceau en secondes (max des fins de notes).
-pub fn total_duration_sec(notes: &[CustomNote], tempo: u32) -> f64 {
-    let tempo_ms = (60_000_000u64 / tempo.max(1) as u64) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
+pub fn total_duration_sec(notes: &[CustomNote], tempo: f64) -> f64 {
+    let tempo_ms = crate::render::tempo_micros(tempo) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
     notes
         .iter()
         .map(|n| n.start_time + n.duration)
@@ -42,8 +42,8 @@ pub fn total_duration_sec(notes: &[CustomNote], tempo: u32) -> f64 {
 /// Programme les événements note-on/off de toutes les notes, triés par temps
 /// absolu (ms). Deux événements au même temps gardent l'ordre on → off
 /// (l'off d'une note très courte ne coupe pas le on suivant au même instant).
-pub fn plan_events(notes: &[CustomNote], tempo: u32) -> Vec<TimedEv> {
-    let tempo_ms = (60_000_000u64 / tempo.max(1) as u64) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
+pub fn plan_events(notes: &[CustomNote], tempo: f64) -> Vec<TimedEv> {
+    let tempo_ms = crate::render::tempo_micros(tempo) as f64 / 1000.0; // grille EFFECTIVE (tempo MIDI µs arrondi) — même grille que le rendu FluidSynth
     let mut evs: Vec<TimedEv> = Vec::with_capacity(notes.len() * 2);
     for n in notes {
         evs.push(TimedEv {
@@ -213,7 +213,7 @@ pub fn trim_silence(wav: &[u8], threshold: f64, keep_sec: f64) -> Vec<u8> {
 
 /// Options du rendu externe.
 pub struct ExternalOptions {
-    pub tempo: u32,
+    pub tempo: f64,
     pub master_vol: u8,
     /// Clic métronome déjà rendu en WAV (FluidSynth) à mixer après capture.
     pub click_wav: Option<Vec<u8>>,
@@ -395,15 +395,15 @@ mod tests {
 
     #[test]
     fn duree_totale_prend_le_max_des_fins() {
-        assert_eq!(total_duration_sec(&[], 120), 0.0);
+        assert_eq!(total_duration_sec(&[], 120.0), 0.0);
         // 4 beats à 120 BPM = 2 s ; note qui finit à 8 beats = 4 s
         let notes = vec![
             note(0, 0.0, 60, 4.0),
             note(0, 4.0, 64, 4.0),
         ];
-        assert!((total_duration_sec(&notes, 120) - 4.0).abs() < 1e-9);
+        assert!((total_duration_sec(&notes, 120.0) - 4.0).abs() < 1e-9);
         // tempo nul → protégé par max(1) : 8 beats × 60 s = 480 s (pas de panique)
-        assert!((total_duration_sec(&notes, 0) - 480.0).abs() < 1e-6);
+        assert!((total_duration_sec(&notes, 0.0) - 480.0).abs() < 1e-6);
     }
 
     #[test]
@@ -412,7 +412,7 @@ mod tests {
             note(1, 0.0, 60, 4.0), // on à 0 ms, off à 2000 ms (120 BPM)
             note(2, 2.0, 65, 2.0), // on à 1000 ms, off à 2000 ms
         ];
-        let evs = plan_events(&notes, 120);
+        let evs = plan_events(&notes, 120.0);
         assert_eq!(evs.len(), 4);
         // triés par temps
         for w in evs.windows(2) {
@@ -435,7 +435,7 @@ mod tests {
     #[test]
     fn plan_events_velocite_minimale() {
         let n = CustomNote { channel: 0, start_time: 0.0, pitch: 60, duration: 1.0, velocity: 0 };
-        let evs = plan_events(&[n], 120);
+        let evs = plan_events(&[n], 120.0);
         assert_eq!(evs[0].velocity, 1); // jamais 0 au note-on
     }
 

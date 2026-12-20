@@ -20,7 +20,7 @@
 ///   de temps près (≈ 20 ms à 120 BPM), au lieu de ±1/8 avec l'ancien pas 1/4.
 use midir::{MidiOutput, MidiOutputConnection};
 use serde::Deserialize;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::walking::MIN_NOTE;
@@ -82,7 +82,7 @@ pub struct Live {
     /// lu une fois par lecture (références gardées sous le guard).
     pub tracks: Mutex<Vec<LiveTrack>>,
     pub pattern: AtomicU8,                // Pattern de batterie (PAT_ROCK, etc.)
-    pub tempo: AtomicU16,                 // BPM actuel
+    pub tempo: AtomicU32,                 // BPM actuel × 100 (centi-BPM)
     pub stop: AtomicBool,                 // Flag d'arrêt — thread audio vérifie à chaque beat
     pub sig: AtomicU16,                   // Signature rythmique encodée (ex: 44 = 4/4)
     pub walking: AtomicBool,              // Walking bass activée/désactivée
@@ -446,7 +446,7 @@ mod tests {
         Live {
             tracks: Mutex::new(tracks),
             pattern: AtomicU8::new(0),
-            tempo: AtomicU16::new(120),
+            tempo: AtomicU32::new(12000),
             stop: AtomicBool::new(false),
             sig: AtomicU16::new(44),
             walking: AtomicBool::new(false),

@@ -521,8 +521,8 @@ mod master_tests {
 pub fn apply_volume_curve(
     wav: &[u8],
     curve: &crate::types::AutomationCurve,
-    tempo: u32,
-    map: &[(f64, u32)],
+    tempo: f64,
+    map: &[(f64, f64)],
     offset_sec: f64,
 ) -> Vec<u8> {
     if !curve.enabled || curve.points.is_empty() || wav.len() < 44 || &wav[0..4] != b"RIFF" {
@@ -549,12 +549,12 @@ pub fn apply_volume_curve(
 
     // sec → beat (intégration par morceaux de la carte de tempo)
     let sec_to_beat = |sec: f64| -> f64 {
-        let (mut b, mut bpm, mut t) = (0.0f64, tempo.max(1) as f64, 0.0f64);
+        let (mut b, mut bpm, mut t) = (0.0f64, tempo.max(1.0), 0.0f64);
         for (eb, v) in map.iter() {
-            if *eb <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+            if *eb <= 0.0 { bpm = (*v).max(1.0); continue; }
             let span = (eb - b) * 60.0 / bpm;
             if t + span > sec { break; }
-            t += span; b = *eb; bpm = (*v).max(1) as f64;
+            t += span; b = *eb; bpm = (*v).max(1.0);
         }
         b + (sec - t) * bpm / 60.0
     };

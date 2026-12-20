@@ -120,8 +120,8 @@ fn parse_sig(sig: &str) -> (u8, u8) {
     (num, dd)
 }
 
-fn tempo_event(tempo: u32) -> Vec<u8> {
-    let us = (60_000_000u64 / tempo.max(1) as u64) as u32;
+fn tempo_event(tempo: f64) -> Vec<u8> {
+    let us = crate::render::tempo_micros(tempo);
     vec![0xFF, 0x51, 0x03, ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]
 }
 
@@ -186,7 +186,7 @@ use crate::util::write_vlq;
 /// SMF FORMAT 1 : piste conducteur (nom du morceau, tempo, signature) puis une
 /// piste par piste du projet. Chaque piste est nommée → le DAW retrouve les
 /// libellés (Lead, Bass, Drums…).
-pub fn smf_format1(tracks: &[ExportTrack], tempo: u32, sig: &str, song_name: &str) -> Vec<u8> {
+pub fn smf_format1(tracks: &[ExportTrack], tempo: f64, sig: &str, song_name: &str) -> Vec<u8> {
     let mut out = header(1, (tracks.len() + 1) as u16);
 
     // Piste conducteur (aucune note) : nom + tempo + signature.
@@ -205,7 +205,7 @@ pub fn smf_format1(tracks: &[ExportTrack], tempo: u32, sig: &str, song_name: &st
 
 /// SMF FORMAT 0 avec UNE seule piste (export « par piste ») — tempo,
 /// signature et nom du morceau inclus dans le même MTrk.
-pub fn smf_single(t: &ExportTrack, tempo: u32, sig: &str, song_name: &str) -> Vec<u8> {
+pub fn smf_single(t: &ExportTrack, tempo: f64, sig: &str, song_name: &str) -> Vec<u8> {
     let mut evs: Vec<Ev> = Vec::new();
     push_meta(&mut evs, 0, 0x03, song_name.as_bytes());
     evs.push(Ev { tick: 0, bytes: tempo_event(tempo) });
@@ -360,7 +360,7 @@ mod tests {
         let notes = vec![note(0, 0.0, 60), note(2, 0.0, 40), note(2, 1.0, 43)];
         let tracks = vec![t(0, false, false), t(2, false, false)];
         let ex = build_export_tracks(&notes, &tracks, false, &lb(&[(0, "Lead"), (2, "Bass")]));
-        let smf = smf_format1(&ex, 120, "4/4", "Mon Morceau");
+        let smf = smf_format1(&ex, 120.0, "4/4", "Mon Morceau");
         let (format, ntrks, div) = read_header(&smf);
         assert_eq!(format, 1);
         assert_eq!(ntrks, 3, "conducteur + Lead + Bass");
@@ -388,7 +388,7 @@ mod tests {
         let notes = vec![note(0, 2.0, 60)]; // 2 noires → 576 ticks
         let tracks = vec![t(0, false, false)];
         let ex = build_export_tracks(&notes, &tracks, false, &lb(&[(0, "Lead")]));
-        let smf = smf_format1(&ex, 120, "4/4", "T");
+        let smf = smf_format1(&ex, 120.0, "4/4", "T");
         let ch = chunks(&smf);
         // 576 = 0b1001000000 → VLQ 0x84 0x40
         assert!(has(&ch[1], &[0x84, 0x40, 0x90, 60, 100]), "note-on à 576 ticks");
@@ -399,7 +399,7 @@ mod tests {
         let notes = vec![note(2, 0.0, 40)];
         let tracks = vec![t(2, false, false)];
         let ex = build_export_tracks(&notes, &tracks, false, &lb(&[(2, "Bass")]));
-        let smf = smf_single(&ex[0], 90, "3/4", "Morceau");
+        let smf = smf_single(&ex[0], 90.0, "3/4", "Morceau");
         let (format, ntrks, _) = read_header(&smf);
         assert_eq!(format, 0);
         assert_eq!(ntrks, 1);
@@ -418,7 +418,7 @@ mod tests {
         let notes = vec![note(1, 0.0, 38)];
         let tracks = vec![t(1, true, false)];
         let ex = build_export_tracks(&notes, &tracks, false, &lb(&[(1, "Percus")]));
-        let smf = smf_single(&ex[0], 120, "4/4", "T");
+        let smf = smf_single(&ex[0], 120.0, "4/4", "T");
         let ch = chunks(&smf);
         // Redirigé sur le canal 9 : pas de program change (0xC9), mais CC7.
         assert!(!has(&ch[0], &[0xC9, 33]));

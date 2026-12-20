@@ -267,7 +267,7 @@ impl StructFlags {
 /// champ par champ avec les défauts) et au débogage.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RenderCfg {
-    pub tempo: u32,                 // BPM (120 par défaut)
+    pub tempo: f64,                 // BPM (120 par défaut)
     pub pattern: String,            // Pattern drums : "rock"|"reggae"|"jazz"|"pop"|"bossa"|"onedrop"
     pub walking: bool,              // Walking bass activée ?
     pub sig: String,                // Signature rythmique, ex "4/4"
@@ -280,7 +280,7 @@ pub struct RenderCfg {
     pub groove: String,
     /// CARTE DES TEMPI : `(beat, bpm)` triée par beat (vide = tempo unique).
     /// La DERNIÈRE entrée de beat ≤ position donne le tempo en vigueur.
-    pub tempo_map: Vec<(f64, u32)>,
+    pub tempo_map: Vec<(f64, f64)>,
     /// Seed des choix musicaux (walking bass, comping piano, ghost notes).
     /// `None` = seed ALEATOIRE à chaque rendu (variété d'une écoute à
     /// l'autre) ; `Some(n)` = rendu déterministe reproductible.
@@ -985,7 +985,7 @@ pub fn apply_transpose(notes: &mut [CustomNote], tracks: &[TrackCfg]) {
 impl Default for RenderCfg {
     fn default() -> Self {
         Self {
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120.0, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: None,
             structure: Vec::new(),
             tempo_map: Vec::new(),
@@ -1024,10 +1024,10 @@ pub struct RenderCfgBuilder {
 }
 
 impl RenderCfgBuilder {
-    pub fn tempo(mut self, v: u32) -> Self { self.cfg.tempo = v; self }
+    pub fn tempo(mut self, v: f64) -> Self { self.cfg.tempo = v; self }
     pub fn pattern(mut self, v: impl Into<String>) -> Self { self.cfg.pattern = v.into(); self }
     pub fn groove(mut self, v: impl Into<String>) -> Self { self.cfg.groove = v.into(); self }
-    pub fn tempo_map(mut self, v: Vec<(f64, u32)>) -> Self { self.cfg.tempo_map = v; self }
+    pub fn tempo_map(mut self, v: Vec<(f64, f64)>) -> Self { self.cfg.tempo_map = v; self }
     pub fn walking(mut self, v: bool) -> Self { self.cfg.walking = v; self }
     pub fn sig(mut self, v: impl Into<String>) -> Self { self.cfg.sig = v.into(); self }
     pub fn lead_inst(mut self, v: u16) -> Self { self.cfg.lead_inst = v; self }
@@ -1054,41 +1054,53 @@ impl RenderCfgBuilder {
 /// BPM en vigueur au beat donné : dernier événement de beat ≤ position.
 /// Sert au DÉCOMPTE d'enregistrement (le décompte doit être au tempo qui
 /// s'appliquera à la tête de lecture, pas au tempo du début du morceau).
-pub fn bpm_at(beat: f64, tempo: u32, map: &[(f64, u32)]) -> u32 {
-    let mut bpm = tempo.max(1);
-    for (b, v) in map { if *b <= beat + 1e-9 && *v > 0 { bpm = *v; } }
+pub fn bpm_at(beat: f64, tempo: f64, map: &[(f64, f64)]) -> f64 {
+    let mut bpm = tempo.max(1.0);
+    for (b, v) in map { if *b <= beat + 1e-9 && *v > 0.0 { bpm = *v; } }
     bpm
 }
 
-pub fn beat_to_sec(beat: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
+/// Microsecondes par noire pour le meta-event MIDI 0x51.
+/// Grille EFFECTIVE historique : floor(60e6 / bpm). Pour un BPM entier, le
+/// résultat est identique à l'ancienne division entière (133 → 451127 µs).
+/// Pour un BPM décimal (ex. 172.65 → 347523 µs), l'erreur est < 1 µs/noire.
+pub fn tempo_micros(bpm: f64) -> u32 {
+    // Compatibilité historique : tempo nul/invalide → repli 1 BPM (max(1)),
+    // comme l'ancienne division entière. Les bornes UI empêchent ce cas.
+    let b = if bpm.is_finite() && bpm > 0.0 { bpm } else { 1.0 };
+    let us = (60_000_000.0 / b).floor();
+    us.max(1.0) as u32
+}
+
+pub fn beat_to_sec(beat: f64, tempo: f64, map: &[(f64, f64)]) -> f64 {
     let mut sec = 0.0;
     let mut b0 = 0.0;
-    let mut bpm = tempo.max(1) as f64;
+    let mut bpm = tempo.max(1.0);
     for (b, v) in map {
-        if *b <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+        if *b <= 0.0 { bpm = (*v).max(1.0); continue; }
         if *b >= beat { break; }
         sec += (b - b0) * 60.0 / bpm;
         b0 = *b;
-        bpm = (*v).max(1) as f64;
+        bpm = (*v).max(1.0);
     }
     sec + (beat - b0).max(0.0) * 60.0 / bpm
 }
 
 /// INVERSE de `beat_to_sec` : secondes → temps (beats), carte des tempi incluse.
 /// Utilisé par l'automatisation temps réel (position courante → valeur de courbe).
-pub fn sec_to_beat(sec: f64, tempo: u32, map: &[(f64, u32)]) -> f64 {
+pub fn sec_to_beat(sec: f64, tempo: f64, map: &[(f64, f64)]) -> f64 {
     let mut acc = 0.0f64;
     let mut b0 = 0.0f64;
-    let mut bpm = tempo.max(1) as f64;
+    let mut bpm = tempo.max(1.0);
     for (b, v) in map {
-        if *b <= 0.0 { bpm = (*v).max(1) as f64; continue; }
+        if *b <= 0.0 { bpm = (*v).max(1.0); continue; }
         let seg = (b - b0) * 60.0 / bpm;
         if acc + seg >= sec {
             return b0 + (sec - acc) * bpm / 60.0;
         }
         acc += seg;
         b0 = *b;
-        bpm = (*v).max(1) as f64;
+        bpm = (*v).max(1.0);
     }
     b0 + (sec - acc).max(0.0) * bpm / 60.0
 }
@@ -2520,7 +2532,7 @@ pub fn generate_smf_fmt0(
     automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
 ) -> Vec<u8> {
     // Tempo en microsecondes par noire (MIDI meta event 0x51)
-    let tempo_us = (60_000_000u64 / cfg.tempo.max(1) as u64) as u32;
+    let tempo_us = tempo_micros(cfg.tempo);
     let tpb = TICKS_PER_BEAT;      // Ticks par noire
 
     let mut evs: Vec<Ev> = Vec::new();
@@ -2535,7 +2547,7 @@ pub fn generate_smf_fmt0(
     //  sandbox d'exec qui tuait le groupe de processus — pas ce code.)
     for (tb, tv) in cfg.tempo_map.iter() {
         if *tb <= 0.0 { continue; }
-        let us = (60_000_000u64 / (*tv).max(1) as u64) as u32;
+        let us = tempo_micros(*tv);
         let tick = (*tb * TICKS_PER_BEAT as f64).round().max(0.0) as u32;
         e(&mut evs, tick, &[0xFF, 0x51, 0x03,
             ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]);
@@ -5128,8 +5140,8 @@ pub fn render_tracks_individual_with(
     slice_from_sec: f64,
 ) -> Result<Vec<RenderedTrack>, String> {
     // Delay musical : une croche (0.5 beat) → 30000/tempo ms
-    let delay_ms = (30_000u32 / cfg.tempo.max(20)).max(1);
-    let tempo = cfg.tempo.max(20) as u16;
+    let delay_ms = (30_000.0 / cfg.tempo.max(20.0)).max(1.0).round() as u32;
+    let tempo = cfg.tempo.max(20.0);
 
     let mut out: Vec<RenderedTrack> = Vec::new();
     let tracks = render_tracks_list(cfg, all_notes);
@@ -5313,7 +5325,7 @@ pub fn render_wav_mixed(
 /// synchronisation échantillon-parfaite par construction.
 /// `sound` : 0 = métronome GM (percussion 33/34), 1 = Woodblock (115),
 /// 2 = Agogo (114), 3 = Taiko (116). L'accent est sur le 1ᵉʳ temps de mesure.
-pub fn generate_click_smf(tempo: u16, beats_per_bar: u64, total_beats: f64, accent: bool, sound: u8) -> Vec<u8> {
+pub fn generate_click_smf(tempo: f64, beats_per_bar: u64, total_beats: f64, accent: bool, sound: u8) -> Vec<u8> {
     let total = total_beats.ceil() as u64;
     let mut notes: Vec<CustomNote> = Vec::new();
     for b in 0..total {
@@ -5484,7 +5496,7 @@ fn push_automation_events(
 pub fn generate_smf_from_custom(
     notes: &[CustomNote],
     tracks: &[TrackCfg],
-    tempo: u16,
+    tempo: f64,
     use432: bool,
 ) -> Vec<u8> {
     generate_smf_from_custom_with_tempo(notes, tracks, tempo, use432, &[])
@@ -5496,9 +5508,9 @@ pub fn generate_smf_from_custom(
 pub fn generate_smf_from_custom_with_tempo(
     notes: &[CustomNote],
     tracks: &[TrackCfg],
-    tempo: u16,
+    tempo: f64,
     use432: bool,
-    tempo_map: &[(f64, u32)],
+    tempo_map: &[(f64, f64)],
 ) -> Vec<u8> {
     generate_smf_from_custom_with_automation(notes, tracks, tempo, use432, tempo_map, &std::collections::HashMap::new())
 }
@@ -5507,13 +5519,13 @@ pub fn generate_smf_from_custom_with_tempo(
 pub fn generate_smf_from_custom_with_automation(
     notes: &[CustomNote],
     tracks: &[TrackCfg],
-    tempo: u16,
+    tempo: f64,
     use432: bool,
-    tempo_map: &[(f64, u32)],
+    tempo_map: &[(f64, f64)],
     automation: &std::collections::HashMap<String, crate::types::TrackAutomation>,
 ) -> Vec<u8> {
     let tpb = TICKS_PER_BEAT;
-    let tempo_us = (60_000_000u64 / tempo.max(1) as u64) as u32;
+    let tempo_us = tempo_micros(tempo);
     let mut evs: Vec<Ev> = Vec::new();
 
     // Tempo meta event
@@ -5526,7 +5538,7 @@ pub fn generate_smf_from_custom_with_automation(
     // PianoRoll (custom notes) respecte les changements de tempo.
     for (tb, tv) in tempo_map.iter() {
         if *tb <= 0.0 { continue; }
-        let us = (60_000_000u64 / (*tv).max(1) as u64) as u32;
+        let us = tempo_micros(*tv);
         let tick = (*tb * tpb as f64).round().max(0.0) as u32;
         e(&mut evs, tick, &[0xFF, 0x51, 0x03,
             ((us >> 16) & 0xFF) as u8, ((us >> 8) & 0xFF) as u8, (us & 0xFF) as u8]);
@@ -5716,7 +5728,7 @@ mod tests {
     fn render_tracks_synthetise_la_piste_drums_manquante() {
         let cfg = RenderCfg {
             tempo_map: Vec::new(),
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120.0, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
@@ -5739,7 +5751,7 @@ mod tests {
         // Piste native canal 9 présente → rien d'ajouté
         let cfg2 = RenderCfg {
             tempo_map: Vec::new(),
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120.0, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
@@ -5937,25 +5949,37 @@ mod tests {
         out
     }
 
+    /// generate_smf_from_custom : tempo décimal dans le meta-event 0x51.
+    #[test]
+    fn smf_tempo_decimal_meta_event() {
+        let smf = generate_smf_from_custom(&[], &[], 172.65, false);
+        // 347523 = 0x054D83 → FF 51 03 05 4D 83
+        assert!(smf.windows(6).any(|w| w == [0xFF, 0x51, 0x03, 0x05, 0x4D, 0x83]),
+            "meta-event tempo décimal attendu (347523 µs)");
+        // Non-régression : 120 BPM → 500000 = 0x07A120
+        let smf120 = generate_smf_from_custom(&[], &[], 120.0, false);
+        assert!(smf120.windows(6).any(|w| w == [0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20]));
+    }
+
     /// generate_click_smf : une note par battement, accent (vel 127) sur
     /// chaque début de mesure — exactement le comportement du métronome
     /// rendu dans le WAV.
     #[test]
     fn generate_click_smf_notes_et_accents() {
         // 4/4, 8 battements → 8 notes, accents aux beats 0 et 4
-        let smf = generate_click_smf(120, 4, 8.0, true, 0);
+        let smf = generate_click_smf(120.0, 4, 8.0, true, 0);
         assert!(smf.starts_with(b"MThd"));
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs.len(), 8);
         let accented = evs.iter().filter(|(_, _, v)| *v == 127).count();
         assert_eq!(accented, 2, "2 débuts de mesure sur 8 battements en 4/4");
         // Sans accent : aucune vélocité 127
-        let smf = generate_click_smf(120, 4, 8.0, false, 0);
+        let smf = generate_click_smf(120.0, 4, 8.0, false, 0);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs.len(), 8);
         assert!(evs.iter().all(|(_, _, v)| *v == 120));
         // 7/8 : accent au beat 0 seulement (mesures de 7 battements)
-        let smf = generate_click_smf(120, 7, 14.0, true, 0);
+        let smf = generate_click_smf(120.0, 7, 14.0, true, 0);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs.len(), 14);
         let accented = evs.iter().filter(|(_, _, v)| *v == 127).count();
@@ -5967,17 +5991,17 @@ mod tests {
     #[test]
     fn generate_click_smf_sons_et_pitches() {
         // Métronome GM : canal 9, cloche 34 (accent) / clic 33 (normal)
-        let smf = generate_click_smf(120, 4, 4.0, true, 0);
+        let smf = generate_click_smf(120.0, 4, 4.0, true, 0);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs.len(), 4);
         assert_eq!(evs[0], (9, 34, 127));
         assert_eq!(evs[1], (9, 33, 120));
         // Woodblock : canal 15, pitch 72
-        let smf = generate_click_smf(120, 4, 1.0, true, 1);
+        let smf = generate_click_smf(120.0, 4, 1.0, true, 1);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs[0], (15, 72, 127));
         // Taiko : canal 15, pitch 55
-        let smf = generate_click_smf(120, 4, 1.0, true, 3);
+        let smf = generate_click_smf(120.0, 4, 1.0, true, 3);
         let evs = parse_smf_notes(&smf);
         assert_eq!(evs[0], (15, 55, 127));
     }
@@ -5991,7 +6015,7 @@ mod tests {
         let beats = vec![4.0];
         let mk = |semi: i32| {
             RenderCfg::builder()
-                .tempo(120).pattern("rock").groove("ternaire").sig("4/4")
+                .tempo(120.0).pattern("rock").groove("ternaire").sig("4/4")
                 .seed(Some(0))
                 .tracks(vec![
                     TrackCfg::melodic(0, 51, 100).transpose(semi),
@@ -6026,7 +6050,7 @@ mod tests {
         let beats = vec![4.0];
         let mk = |semi: i32| {
             RenderCfg::builder()
-                .tempo(120).pattern("rock").groove("ternaire").sig("4/4").seed(Some(0))
+                .tempo(120.0).pattern("rock").groove("ternaire").sig("4/4").seed(Some(0))
                 .tracks(vec![
                     TrackCfg::melodic(0, 51, 100).transpose(semi),
                     TrackCfg::melodic(2, 33, 100),
@@ -6059,7 +6083,7 @@ mod tests {
     fn percus_piste_automatique_sur_canal_drums_non_9() {
         let cfg = RenderCfg {
             tempo_map: Vec::new(),
-            tempo: 104, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 104.0, pattern: "reggae".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
@@ -6151,7 +6175,7 @@ mod tests {
             CustomNote::note(1, 0.5, 67, 0.5, 90),
             CustomNote::note(5, 1.0, 72, 0.5, 80),
         ];
-        let smf = generate_smf_from_custom(&notes, &tracks, 120, false);
+        let smf = generate_smf_from_custom(&notes, &tracks, 120.0, false);
         let evs = parse_smf_notes(&smf);
         // Aucune note ne reste sur les canaux drums de saisie (1, 5).
         assert!(evs.iter().all(|&(ch, _, _)| ch != 1 && ch != 5),
@@ -6171,7 +6195,7 @@ mod tests {
         // Piste drums MUTÉE : ses notes sont filtrées (silence).
         let mut muted = tracks.clone();
         muted[1].mute = true; // piste Percus canal 1 muette
-        let smf2 = generate_smf_from_custom(&notes, &muted, 120, false);
+        let smf2 = generate_smf_from_custom(&notes, &muted, 120.0, false);
         let evs2 = parse_smf_notes(&smf2);
         assert!(!evs2.iter().any(|&(ch, p, _)| ch == 9 && p == 64),
             "une piste drums muette ne doit pas sonner");
@@ -6192,7 +6216,7 @@ mod tests {
             CustomNote::note(0, 0.0, 60, 1.0, 100),
             CustomNote::note(1, 0.0, 64, 0.5, 90),
         ];
-        let smf = generate_smf_from_custom(&notes, &tracks, 120, false);
+        let smf = generate_smf_from_custom(&notes, &tracks, 120.0, false);
         let has = |ch: u8, ctl: u8, val: u8| {
             let status = 0xB0u8 | ch;
             smf.windows(3).any(|w| w[0] == status && w[1] == ctl && w[2] == val)
@@ -6213,7 +6237,7 @@ mod tests {
         // pattern reggae + une piste drums sur un canal arbitraire (5).
         let mut cfg = RenderCfg {
             tempo_map: Vec::new(),
-            tempo: 120, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120.0, pattern: "reggae".into(), groove: "ternaire".into(), walking: true, sig: "4/4".into(), lead_inst: 51,
             seed: Some(7),
             structure: Vec::new(),
             reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,
@@ -6249,7 +6273,7 @@ mod tests_courtes {
         // Builder : seuls les champs UTILES au test sont nommés, le reste
         // garde les défauts cohérents (voir `RenderCfgBuilder`).
         RenderCfg::builder()
-            .tempo(120).pattern("rock").groove("ternaire").walking(true)
+            .tempo(120.0).pattern("rock").groove("ternaire").walking(true)
             .sig("4/4").lead_inst(51)
             .seed(Some(0)) // déterministe pour les tests
             .tracks(vec![
@@ -6269,7 +6293,7 @@ mod tests_courtes {
     #[test]
     fn accord_de_plusieurs_mesures_couvre_toutes_les_mesures() {
         let cfg = RenderCfg::builder()
-            .tempo(120).pattern("reggae").groove("binaire").sig("4/4")
+            .tempo(120.0).pattern("reggae").groove("binaire").sig("4/4")
             .seed(Some(7))
             .tracks(vec![
                 TrackCfg { channel: CH_DRUMS, program: 1, volume: 100, mute: false, drums: true, bank_msb: 0, bank_lsb: 0, transpose: 0, fx: Default::default() },
@@ -8950,7 +8974,7 @@ mod tests_triolets {
     fn cfg_tt() -> RenderCfg {
         RenderCfg {
             tempo_map: Vec::new(),
-            tempo: 120, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
+            tempo: 120.0, pattern: "rock".into(), groove: "ternaire".into(), walking: false, sig: "4/4".into(), lead_inst: 51,
             seed: Some(0),
             structure: Vec::new(),
             reggae: Default::default(), salsa: Default::default(), jazz: Default::default(), mode: None, kit: None, kits: Default::default(), tonality: None,

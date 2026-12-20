@@ -36,8 +36,9 @@ pub(crate) async fn play(State(s): State<AppState>, Json(b): Json<PlayReq>) -> i
     let lv = &s.live;
 
     // ── Config ──────────────────────────────────────────────────
-    if b.tempo > 0 {
-        lv.tempo.store(b.tempo as u16, std::sync::atomic::Ordering::Relaxed);
+    if b.tempo > 0.0 {
+        // État live : centi-BPM (BPM × 100) pour préserver 2 décimales.
+        lv.tempo.store((b.tempo * 100.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
     }
     lv.sig.store(sig_code(&b.sig), std::sync::atomic::Ordering::Relaxed);
     lv.pattern.store(pat(&b.pattern), std::sync::atomic::Ordering::Relaxed);
@@ -194,7 +195,7 @@ pub(crate) async fn conf(State(s): State<AppState>, Json(b): Json<Cfg>) -> impl 
         lv.groove.store(groove_code(g), std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(t) = b.tempo {
-        lv.tempo.store(t, std::sync::atomic::Ordering::Relaxed);
+        lv.tempo.store((t.max(0.0) * 100.0).round() as u32, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(ref sg) = b.sig {
         lv.sig.store(sig_code(sg), std::sync::atomic::Ordering::Relaxed);
@@ -358,7 +359,7 @@ pub(crate) struct Cfg {
     nappes: Option<bool>,
     pattern: Option<String>,
     groove: Option<String>,
-    tempo: Option<u16>,
+    tempo: Option<f64>,
     sig: Option<String>,
     instrument: Option<u16>,
     tracks: Option<Vec<MidiTrackCfg>>,
@@ -602,7 +603,7 @@ pub(crate) async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>
             });
         }
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom_with_tempo(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map);
+        let smf = render::generate_smf_from_custom_with_tempo(&merged, &tracks, b.tempo, rcfg.use432, &rcfg.tempo_map);
         let tb = merged.iter().map(|n| n.start_time + n.duration).fold(0.0, f64::max);
         (smf, tb, merged)
     } else {
@@ -643,7 +644,7 @@ pub(crate) async fn navig_play(State(s): State<AppState>, Json(b): Json<PlayReq>
 
     // 3. Rendu du clic
     let bars = (sig_code(&b.sig) / 10).max(1) as u64;
-    let click_smf = render::generate_click_smf(b.tempo.max(1) as u16, bars, total_beats, cfg.accent, cfg.sound);
+    let click_smf = render::generate_click_smf(b.tempo.max(1.0), bars, total_beats, cfg.accent, cfg.sound);
     let click_wav = match render::render_wav(&click_smf, sf_path, duration_sec, 127) {
         Ok(c) => c,
         Err(e) => {
@@ -771,7 +772,7 @@ pub(crate) fn midi_play_custom(
     handle: midi::MidiHandle,
     notes: Vec<render::CustomNote>,
     tracks: Vec<render::TrackCfg>,
-    tempo: u32,
+    tempo: f64,
     start_at: f64,
     gen: u64,
     gen_ref: Arc<std::sync::atomic::AtomicU64>,
@@ -787,7 +788,7 @@ pub(crate) fn midi_play_custom(
     click_enabled: bool,
     metro: Arc<metro::MetroState>,
     metro_rec: Option<MetroRecReq>,
-    tempo_map: Vec<(f64, u32)>,
+    tempo_map: Vec<(f64, f64)>,
     automation: std::collections::HashMap<String, crate::types::TrackAutomation>,
     started_at: Arc<std::sync::atomic::AtomicU64>,
 ) {

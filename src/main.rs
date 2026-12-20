@@ -421,7 +421,7 @@ fn render_inputs(b: &PlayReq) -> (Vec<Vec<u8>>, Vec<f64>, render::RenderCfg) {
             starts.push(acc);
             acc += b;
         }
-        let mut snapped: Vec<(f64, u32)> = Vec::with_capacity(rcfg.tempo_map.len());
+        let mut snapped: Vec<(f64, f64)> = Vec::with_capacity(rcfg.tempo_map.len());
         for (bt, v) in rcfg.tempo_map.iter() {
             let s = starts.iter().rev().copied()
                 .find(|s| *s <= *bt + 1e-9).unwrap_or(0.0);
@@ -471,8 +471,8 @@ fn render_cfg_from_req(b: &PlayReq) -> render::RenderCfg {
     };
 
     // CARTE DES TEMPI : triée par beat (la dernière en vigueur s'applique).
-    let mut tempo_map: Vec<(f64, u32)> = b.tempo_map.iter()
-        .map(|e| (e.beat.max(0.0), e.bpm.max(1)))
+    let mut tempo_map: Vec<(f64, f64)> = b.tempo_map.iter()
+        .map(|e| (e.beat.max(0.0), e.bpm.max(1.0)))
         .collect();
     tempo_map.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
@@ -625,13 +625,13 @@ fn filter_excluded(
 /// la durée du morceau n'est pas un multiple exact de la mesure effective et
 /// la boucle sample décroche à la fin du morceau et à chaque répétition (le
 /// décalage s'accumule à chaque wrap — le bug « se décale à long terme »).
-fn tempo_us_of(tempo: u32) -> f64 {
-    (60_000_000u64 / tempo.max(1) as u64) as f64
+fn tempo_us_of(tempo: f64) -> f64 {
+    crate::render::tempo_micros(tempo) as f64
 }
 
 /// Conversion start_at (beats) → secondes pour navig-play (offset de
 /// lecture du rendu WAV, main + clic alignés).
-fn start_sec_from_beats(start_at: Option<f64>, tempo: u32) -> f64 {
+fn start_sec_from_beats(start_at: Option<f64>, tempo: f64) -> f64 {
     match start_at {
         Some(ba) if ba > 0.0 => (ba * tempo_us_of(tempo)) / 1e6,
         _ => 0.0,
@@ -948,7 +948,7 @@ fn render_vst3_worker_main(args: &[String]) -> i32 {
                 }
             }
         }
-        let tempo: u32 = args[1].parse().map_err(|_| "tempo invalide".to_string())?;
+        let tempo: f64 = args[1].parse().map_err(|_| "tempo invalide".to_string())?;
         let duration: f64 = args[4].parse().map_err(|_| "durée invalide".to_string())?;
         let wav = engine::render_vst3_offline(&notes, tempo, &args[2], duration)?;
         std::fs::write(&args[3], &wav).map_err(|e| format!("écriture WAV : {e}"))?;
@@ -992,7 +992,7 @@ async fn main() {
     let midi = Arc::new(Mutex::new(init_midi().map(|(handle, port)| MidiLink { handle, port })));
 
     use patterns::PAT_ROCK;
-    use std::sync::atomic::{AtomicU16, AtomicU8};
+    use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU8};
     use std::sync::Mutex;
 
     // PROFILS DE SECTION dérivés du corpus (couche de base) : installer
@@ -1026,7 +1026,7 @@ async fn main() {
                 LiveTrack::new(4, 2, 50),
             ]),
             pattern: AtomicU8::new(PAT_ROCK),
-            tempo: AtomicU16::new(120),
+            tempo: AtomicU32::new(12000),
             stop: AtomicBool::new(false),
             sig: AtomicU16::new(44),
             walking: AtomicBool::new(false),
@@ -1374,7 +1374,25 @@ mod tests {
         }))
         .expect("PlayReq de test");
         let (_n, _b, cfg) = render_inputs(&b);
-        assert_eq!(cfg.tempo_map, vec![(0.0, 140), (4.0, 170)]);
+        assert_eq!(cfg.tempo_map, vec![(0.0, 140.0), (4.0, 170.0)]);
+    }
+
+    /// Tempo DÉCIMAL : le contrat JSON accepte un BPM réel, la carte de tempi
+    /// aussi, et la conversion MIDI suit la grille effective (floor µs).
+    #[test]
+    fn tempo_decimal_contrat_et_grille_midi() {
+        let b: PlayReq = serde_json::from_value(serde_json::json!({
+            "tempo": 172.65,
+            "tempo_map": [{ "beat": 0.0, "bpm": 172.65 }, { "beat": 4.0, "bpm": 160.5 }]
+        }))
+        .expect("PlayReq décimal");
+        assert!((b.tempo - 172.65).abs() < 1e-12);
+        assert_eq!(b.tempo_map.len(), 2);
+        assert!((b.tempo_map[1].bpm - 160.5).abs() < 1e-12);
+        // 60e6 / 172.65 = 347523,89 → floor 347523 µs (identique au frontend)
+        assert_eq!(tempo_us_of(172.65), 347_523.0);
+        // Non-régression entiers : 133 → 451127 µs (floor historique)
+        assert_eq!(tempo_us_of(133.0), 451_127.0);
     }
 
     /// TRANSPOSITION GLOBALE (12/10/2026) : `render_cfg_from_req` reporte le
@@ -1427,13 +1445,13 @@ mod tests {
 
     #[test]
     fn start_sec_from_beats_conversion() {
-        assert_eq!(start_sec_from_beats(None, 120), 0.0);
-        assert_eq!(start_sec_from_beats(Some(0.0), 120), 0.0);
-        assert_eq!(start_sec_from_beats(Some(4.0), 120), 2.0);
-        assert_eq!(start_sec_from_beats(Some(1.0), 60), 1.0);
+        assert_eq!(start_sec_from_beats(None, 120.0), 0.0);
+        assert_eq!(start_sec_from_beats(Some(0.0), 120.0), 0.0);
+        assert_eq!(start_sec_from_beats(Some(4.0), 120.0), 2.0);
+        assert_eq!(start_sec_from_beats(Some(1.0), 60.0), 1.0);
         // Grille EFFECTIVE (tempo MIDI µs arrondi) : 123 BPM → 487804 µs/noire
         // (pas 60/123 = 487804,878 µs) — la durée réelle du rendu FluidSynth.
-        assert!((start_sec_from_beats(Some(2.5), 123) - 1.21951).abs() < 1e-9);
+        assert!((start_sec_from_beats(Some(2.5), 123.0) - 1.21951).abs() < 1e-9);
     }
 
     /// La durée d'une mesure (4 noires) sur la grille effective : 133 BPM →
@@ -1442,7 +1460,7 @@ mod tests {
     /// le sample recadré sur cette grille ne décroche ni à la fin ni au wrap).
     #[test]
     fn duree_morceau_multiple_de_la_mesure_effective() {
-        let tempo = 133u32;
+        let tempo = 133.0;
         let tus = tempo_us_of(tempo);
         assert_eq!(tus, 451_127.0); // floor(60e6/133)
         let measure = 4.0 * tus / 1e6;
@@ -1452,11 +1470,11 @@ mod tests {
         assert!((dur32 / measure - 8.0).abs() < 1e-12);
         // L'ancienne grille (60/tempo) donnait 14,4360902 s — PAS multiple :
         // la différence (26 µs par boucle du morceau) s'accumulait au wrap.
-        let old = 32.0 * 60.0 / tempo as f64;
+        let old = 32.0 * 60.0 / tempo;
         assert!((old - dur32).abs() > 1e-6);
         // Tempos diviseurs exacts de 60e6 : aucune différence (120 BPM).
-        assert_eq!(tempo_us_of(120), 500_000.0);
-        assert_eq!(tempo_us_of(160), 375_000.0);
+        assert_eq!(tempo_us_of(120.0), 500_000.0);
+        assert_eq!(tempo_us_of(160.0), 375_000.0);
     }
 
     /// Boucle MIDI : fenêtre temporelle (cible du note-on, fin de passe pour
@@ -1672,7 +1690,7 @@ mod tests {
     /// État de test : pas de connexion MIDI, pas de SoundFont, config par
     /// défaut — les routes de validation pure sont testables sans matériel.
     fn test_state() -> AppState {
-        use std::sync::atomic::{AtomicU16, AtomicU8};
+        use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU8};
         AppState {
             sync: Arc::new(sync::SyncHub::new()),
             clients: Arc::new(clients::ClientsRegistry::new()),
@@ -1694,7 +1712,7 @@ mod tests {
                     LiveTrack::new(4, 2, 50),
                 ]),
                 pattern: AtomicU8::new(patterns::PAT_ROCK),
-                tempo: AtomicU16::new(120),
+                tempo: AtomicU32::new(12000),
                 stop: AtomicBool::new(false),
                 sig: AtomicU16::new(44),
                 walking: AtomicBool::new(false),
@@ -2591,6 +2609,29 @@ mod tests {
     /// pas tuer le serveur (crash différé observé) et doit renvoyer un WAV
     /// valide. Tant que la carte est désactivée au rendu, la durée suit le
     /// tempo unique.
+    /// Tempo DÉCIMAL : /render-wav accepte 172.65 (et une carte de tempi
+    /// décimale) et produit un WAV valide (contrat JSON + SMF 0x51 en µs).
+    #[tokio::test]
+    async fn api_render_wav_tempo_decimal() {
+        let app = build_app(test_state());
+        let body = serde_json::json!({
+            "sequence": [
+                {"notes": ["C4", "E4", "G4"], "beats": 4.0},
+                {"notes": ["F4", "A4", "C5"], "beats": 4.0}
+            ],
+            "tempo": 172.65,
+            "pattern": "rock",
+            "walking": false,
+            "sig": "4/4",
+            "master_vol": 127,
+            "tempo_map": [{"beat": 0.0, "bpm": 172.65}, {"beat": 4.0, "bpm": 160.5}]
+        });
+        let (s, body) = req(&app, "POST", "/render-wav", Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "render-wav décimal doit réussir : {body}");
+        assert!(body.starts_with("RIFF"), "réponse WAV attendue");
+        assert!(body.len() > 10_000, "WAV non vide");
+    }
+
     #[tokio::test]
     async fn api_render_wav_avec_tempo_map_ne_plante_pas() {
         let app = build_app(test_state());

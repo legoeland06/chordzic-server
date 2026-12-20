@@ -223,7 +223,7 @@ pub(crate) async fn render_wav(
         }
 
         let tracks: Vec<render::TrackCfg> = rcfg.tracks.to_vec();
-        let smf = render::generate_smf_from_custom_with_automation(&merged, &tracks, b.tempo as u16, rcfg.use432, &rcfg.tempo_map, &b.automation);
+        let smf = render::generate_smf_from_custom_with_automation(&merged, &tracks, b.tempo, rcfg.use432, &rcfg.tempo_map, &b.automation);
         let tb = merged.iter()
             .map(|n| n.start_time + n.duration)
             .fold(0.0, f64::max);
@@ -397,7 +397,7 @@ pub(crate) async fn render_wav(
             if mix_click || sep_click {
                 let bars = (sig_code(&b.sig) / 10).max(1) as u64;
                 let click_smf = render::generate_click_smf(
-                    b.tempo.max(1) as u16,
+                    b.tempo.max(1.0),
                     bars,
                     total_beats,
                     click_cfg.accent,
@@ -646,7 +646,7 @@ pub(crate) async fn render_tracks(
             axum::Json(RenderTracksResp {
                 tracks: files,
                 duration_sec,
-                tempo: b.tempo.max(1) as u16,
+                tempo: b.tempo.max(1.0),
                 sig: b.sig.clone(),
                 master_gain,
             })
@@ -669,7 +669,7 @@ pub(crate) struct RenderedTrackFile {
 pub(crate) struct RenderTracksResp {
     tracks: Vec<RenderedTrackFile>,
     duration_sec: f64,
-    tempo: u16,
+    tempo: f64,
     sig: String,
     /// Gain master par défaut (normalisation au pic du mix Navig) : le
     /// frontend PostProd l'applique pour retrouver le même niveau qu'en
@@ -720,8 +720,8 @@ pub(crate) async fn render_external(
     let click_wav = if b.click_in_render {
         let dur = external_render::total_duration_sec(&all_notes, b.tempo) + 2.0;
         let bars = (sig_code(&b.sig) / 10).max(1) as u64;
-        let total_beats = (dur * b.tempo.max(1) as f64 / 60.0).ceil();
-        let smf = render::generate_click_smf(b.tempo as u16, bars, total_beats, true, 0);
+        let total_beats = (dur * b.tempo.max(1.0) / 60.0).ceil();
+        let smf = render::generate_click_smf(b.tempo, bars, total_beats, true, 0);
         s.soundfont
             .as_ref()
             .and_then(|sf| render::render_wav_raw(&smf, sf, dur).ok())

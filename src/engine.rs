@@ -63,11 +63,11 @@ pub fn find_sfizz_render() -> Result<String, String> {
 
 /// Génère un SMF format 0 (midly — encodage standard éprouvé) depuis des
 /// notes, avec tempo meta et EndOfTrack. Utilisé par le moteur Sfz.
-pub fn smf_from_notes(notes: &[CustomNote], tempo: u32) -> Vec<u8> {
+pub fn smf_from_notes(notes: &[CustomNote], tempo: f64) -> Vec<u8> {
     let mut track: Vec<TrackEvent> = Vec::new();
 
     // Tempo : µs par noire (60 000 000 / BPM), clampé ≥ 1 BPM.
-    let tempo_us = (60_000_000u64 / tempo.max(1) as u64) as u32;
+    let tempo_us = crate::render::tempo_micros(tempo);
     track.push(TrackEvent {
         delta: 0.into(),
         kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::from(tempo_us))),
@@ -193,7 +193,7 @@ pub fn fit_duration(wav: &[u8], duration_sec: f64) -> Vec<u8> {
 /// Rendu SFZ : notes → SMF (midly) → `sfizz_render` → WAV 44,1 kHz.
 pub fn render_sfz(
     notes: &[CustomNote],
-    tempo: u32,
+    tempo: f64,
     sfz_path: &str,
     duration_sec: f64,
 ) -> Result<Vec<u8>, String> {
@@ -296,7 +296,7 @@ fn resample_linear(
 /// extraire le XML depuis `<?xml` et passer par `load_state`).
 pub fn render_vst3(
     notes: &[CustomNote],
-    tempo: u32,
+    tempo: f64,
     plugin_path: &str,
     duration_sec: f64,
 ) -> Result<Vec<u8>, String> {
@@ -354,7 +354,7 @@ pub fn render_vst3(
 /// via `Plugin::send_midi_event_at`.
 pub fn render_vst3_offline(
     notes: &[CustomNote],
-    tempo: u32,
+    tempo: f64,
     plugin_path: &str,
     duration_sec: f64,
 ) -> Result<Vec<u8>, String> {
@@ -395,7 +395,7 @@ pub fn render_vst3_offline(
 
     let out_channels = plugin.output_channel_count().max(1);
     let total_frames = (duration_sec * sample_rate).round() as usize;
-    let spb = sample_rate * 60.0 / tempo.max(1) as f64; // samples per beat (VST3)
+    let spb = sample_rate * 60.0 / tempo.max(1.0); // samples per beat (VST3)
 
     // Événements datés en frames absolus (beat → frame), triés.
     let mut events_by_frame: Vec<(u64, MidiEvent)> = Vec::new();
@@ -485,8 +485,8 @@ pub fn render_wav_with_engine(
 ) -> Result<Vec<u8>, String> {
     use crate::render::RenderedTrack;
 
-    let delay_ms = (30_000u32 / cfg.tempo.max(20)).max(1);
-    let tempo = cfg.tempo.max(20) as u32;
+    let delay_ms = (30_000.0 / cfg.tempo.max(20.0)).max(1.0).round() as u32;
+    let tempo = cfg.tempo.max(20.0);
 
     // Pistes actives (non mutées) + drums par défaut si besoin (même logique
     // que render_tracks_list — dupliquée ici pour rester autonome).
@@ -513,13 +513,13 @@ pub fn render_wav_with_engine(
             .unwrap_or(Engine::FluidSynth); // piste sans instrument → FluidSynth
         let wav = match &engine {
             Engine::FluidSynth => {
-                let smf = crate::render::generate_smf_from_custom_with_tempo(&notes, std::slice::from_ref(t), tempo as u16, cfg.use432, &cfg.tempo_map);
+                let smf = crate::render::generate_smf_from_custom_with_tempo(&notes, std::slice::from_ref(t), tempo, cfg.use432, &cfg.tempo_map);
                 crate::render::render_wav_raw(&smf, soundfont, duration_sec)?
             }
             Engine::Sfz(p) => render_sfz(&notes, tempo, p.as_str(), duration_sec)?,
             Engine::Vst3(p) => render_vst3(&notes, tempo, p.as_str(), duration_sec)?,
             Engine::Sf2(p) => {
-                let smf = crate::render::generate_smf_from_custom_with_tempo(&notes, std::slice::from_ref(t), tempo as u16, cfg.use432, &cfg.tempo_map);
+                let smf = crate::render::generate_smf_from_custom_with_tempo(&notes, std::slice::from_ref(t), tempo, cfg.use432, &cfg.tempo_map);
                 crate::render::render_wav_raw(&smf, p.as_str(), duration_sec)?
             }
         };

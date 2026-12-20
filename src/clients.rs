@@ -26,7 +26,7 @@ pub struct ClientInfo {
     pub session: String,
     pub revision: u64,
     pub transport: String,
-    pub tempo: u32,
+    pub tempo: f64,
     pub tab: String,
     pub track: Option<i64>,
     pub rtt_ms: Option<u64>,
@@ -85,7 +85,7 @@ impl ClientsRegistry {
                 session: s(v, "session"),
                 revision: u(v, "revision"),
                 transport: s(v, "transport"),
-                tempo: u(v, "tempo") as u32,
+                tempo: v.get("tempo").and_then(|x| x.as_f64()).unwrap_or(0.0),
                 tab: s(v, "tab"),
                 track: v.get("track").and_then(|x| x.as_i64()),
                 rtt_ms: v.get("rtt_ms").and_then(|x| x.as_u64()),
@@ -111,7 +111,7 @@ impl ClientsRegistry {
             if let Some(x) = v.get("transport").and_then(|x| x.as_str()) { c.transport = x.to_string(); }
             if let Some(x) = v.get("tab").and_then(|x| x.as_str()) { c.tab = x.to_string(); }
             if let Some(x) = v.get("revision").and_then(|x| x.as_u64()) { c.revision = x; }
-            if let Some(x) = v.get("tempo").and_then(|x| x.as_u64()) { c.tempo = x as u32; }
+            if let Some(x) = v.get("tempo").and_then(|x| x.as_f64()) { c.tempo = x; }
             if let Some(x) = v.get("rtt_ms").and_then(|x| x.as_u64()) { c.rtt_ms = Some(x); }
             if let Some(x) = v.get("audio_tracks").and_then(|x| x.as_u64()) { c.audio_tracks = x as u32; }
             if let Some(x) = v.get("volume").and_then(|x| x.as_u64()) { c.volume = x as u32; }

@@ -1010,7 +1010,7 @@ pub fn list_corpus() -> Vec<serde_json::Value> {
             Some(d) if d.is_object() => {
                 let p = d.get("pattern").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let g = d.get("groove").and_then(|v| v.as_str()).unwrap_or("ternaire").to_string();
-                let t = d.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0) as i64;
+                let t = d.get("tempo").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let s = d.get("sig").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let mut perc: Vec<u8> = percussive_channels(d);
                 perc.retain(|c| {
@@ -1042,7 +1042,7 @@ pub fn list_corpus() -> Vec<serde_json::Value> {
                 }
                 (true, p, g, t, s, m, perc)
             }
-            _ => (false, String::new(), String::new(), 0, String::new(), 0, Vec::new()),
+            _ => (false, String::new(), String::new(), 0.0, String::new(), 0, Vec::new()),
         };
         let style = forced_style.unwrap_or_else(|| pattern_doc.clone());
         out.push(serde_json::json!({

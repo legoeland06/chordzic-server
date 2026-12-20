@@ -31,7 +31,7 @@ pub(crate) struct StructEvReq {
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct TempoEvReq {
     pub(crate) beat: f64,
-    pub(crate) bpm: u32,
+    pub(crate) bpm: f64,
 }
 
 /// Note personnalisée issue du PianoRoll frontend.
@@ -114,7 +114,7 @@ pub(crate) struct PlayReq {
     #[serde(default)]
     pub(crate) sequence: Vec<ChordEv>,          // Séquence d'accords (alias, pour compatibilité)
     #[serde(default = "t120")]
-    pub(crate) tempo: u32,                      // BPM (120 par défaut)
+    pub(crate) tempo: f64,                      // BPM (120 par défaut)
     #[serde(default)]
     pub(crate) click_in_render: bool,           // Clic intégré au rendu WAV (mode Navig)
     #[serde(default)]
@@ -295,7 +295,7 @@ pub(crate) struct Rsp {
     pub(crate) status: String,
 }
 
-pub(crate) fn t120() -> u32 { 120 }
+pub(crate) fn t120() -> f64 { 120.0 }
 
 pub(crate) fn y() -> bool { true }
 
